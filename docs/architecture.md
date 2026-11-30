@@ -59,7 +59,8 @@ centre to the target centre, moves the remaining route and queued waypoints by
 the same delta, and either pans the camera smoothly when the halves are offset
 or leaves it still when they overlap, so a stairwell pair passes the player
 through without a visible jump. Each half draws its shared pair number in its
-border colour at its centre. If the
+border colour at its centre. In play mode the rectangles stay hidden unless D
+toggles debug drawing. If the
 halves are on different floors, ownership of the single player marker moves
 with the player and the viewed floor follows. A hold flag keeps an overlapping
 pair from bouncing the player back before it leaves the destination rectangle. Every object also carries a session-only

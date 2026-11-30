@@ -178,6 +178,7 @@ or write `0`. Older files with five fields still load.
 | Drag on empty canvas | Marquee select; Full (default) selects whole walls and objects, Partial marks crossed wall sections. Shift adds to the selection |
 | M | Arm the next marquee so it can start inside a closed shape |
 | P | Toggle play mode; click to queue waypoints, double-click to walk |
+| D | In play mode, toggle debug drawing of teleport rectangles |
 | C | Recentre the camera on the player at the current zoom |
 | Esc | In play mode, stop the player and clear queued waypoints |
 | Ctrl+S | Save, including in play mode; it does not toggle Snap |

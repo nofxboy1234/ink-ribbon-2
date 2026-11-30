@@ -368,6 +368,9 @@ struct Editor {
     /* Runtime player state: one marker in the level, an A* grid over the
        walls, and the current path. */
     bool play_mode;
+    /* Play-mode debugging reveals editor-only teleport rectangles. D toggles
+       it while play mode is active. */
+    bool play_debug;
     bool player_place_pending;
     bool nav_ready;
     NavGrid nav;
@@ -1553,6 +1556,7 @@ static void recenter_player_camera(Editor* e) {
 static void set_play_mode(Editor* e, bool on) {
     if (e->play_mode == on) return;
     e->play_mode = on;
+    e->play_debug = false;
     e->player_place_pending = false;
     e->player_moving = false;
     e->player_pivot = false;
@@ -2705,7 +2709,7 @@ static void draw_stairs(const Editor* e) {
    (and on the floor onion) but never in play mode. */
 static void draw_teleports_level(const Editor* e, const Level* level,
                                  float alpha_scale) {
-    if (e->play_mode) return;
+    if (e->play_mode && !e->play_debug) return;
     ImDrawList* dl = igGetWindowDrawList();
     unsigned alpha = (unsigned)(255.0f * alpha_scale + 0.5f);
     for (int i = 0; i < level->teleport_count; i++) {
@@ -6038,6 +6042,7 @@ static void draw_inspector(Editor* e) {
         igTextDisabled("Ctrl+Z undo, Ctrl+Shift+Z redo");
         igTextDisabled("Ctrl+S save, Ctrl+O open");
         igTextDisabled("P play mode   C center player   Esc stop");
+        igTextDisabled("D in play mode toggles teleport debug drawing");
         igTextDisabled("Play: click waypoints, double-click to walk");
         igTextDisabled("Middle-drag or Space+drag pans");
         igTextDisabled("Wheel zooms around the cursor");
@@ -6708,6 +6713,11 @@ static void handle_shortcuts(Editor* e) {
             e->snap = !e->snap;
         } else if (igIsKeyPressedEx(ImGuiKey_H, false)) {
             open_path_modal(e, MODAL_HELP);
+        } else if (igIsKeyPressedEx(ImGuiKey_D, false)) {
+            e->play_debug = !e->play_debug;
+            set_status(e, false, e->play_debug
+                                     ? "Debug mode: teleports shown"
+                                     : "Debug mode off");
         }
         return;
     }
