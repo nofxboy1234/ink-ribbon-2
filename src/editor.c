@@ -409,14 +409,14 @@ static const char* TOOL_HINTS[TOOL_COUNT] = {
     "hover a wall and click to place a door; drag its ends with Select to resize",
     "drag a rectangle for a stair run; Flip reverses the fade",
     "click to place a label, then type its text",
-    "drag a green teleport rectangle, then draw the purple match on any floor",
+    "drag a green rectangle, then click to place the same-size purple match on any floor",
 };
 static bool save_all_floors(Editor* e);
 static bool enter_floor(Editor* e, int index);
 static void copy_selection(Editor* e);
 static void paste_clipboard(Editor* e);
-static bool find_teleport(Editor* e, int link, bool green, int* out_floor,
-                          int* out_index);
+static bool find_teleport(const Editor* e, int link, bool green,
+                          int* out_floor, int* out_index);
 static Level* player_move_level(Editor* e);
 static Vec2 draw_snap_point(const Editor* e, Vec2 p);
 static Vec2 draw_snap_line_point(const Editor* e, Vec2 anchor, Vec2 cursor);
@@ -4646,8 +4646,8 @@ static int next_teleport_link(Editor* e) {
 }
 
 /* Finds either half of a pair by its shared link, on any floor. */
-static bool find_teleport(Editor* e, int link, bool green, int* out_floor,
-                          int* out_index) {
+static bool find_teleport(const Editor* e, int link, bool green,
+                          int* out_floor, int* out_index) {
     if (link <= 0) return false;
     for (int f = 0; f < e->floor_count; f++) {
         const Level* level = f == e->floor_index ? &e->level
@@ -4665,9 +4665,48 @@ static bool find_teleport(Editor* e, int link, bool green, int* out_floor,
     return false;
 }
 
-static bool teleport_pending_green(Editor* e, int* floor, int* index) {
+static bool teleport_pending_green(const Editor* e, int* floor, int* index) {
     return e->teleport_pending_link > 0 &&
            find_teleport(e, e->teleport_pending_link, true, floor, index);
+}
+
+/* The green half's footprint is the template for the purple match. */
+static bool teleport_pending_shape(const Editor* e, Rect* out, int* out_link) {
+    int floor = -1;
+    int index = -1;
+    if (!teleport_pending_green(e, &floor, &index)) return false;
+    const Level* level =
+        floor == e->floor_index ? &e->level : &e->floor_levels[floor];
+    if (!level || index < 0 || index >= level->teleport_count) return false;
+    if (out) *out = level->teleports[index].rect;
+    if (out_link) *out_link = level->teleports[index].link;
+    return true;
+}
+
+/* Clicking with a green half pending places the purple half at the snapped
+   pointer, with exactly the same width and height as the green one. */
+static void place_teleport_match(Editor* e, Vec2 world) {
+    Rect src;
+    int link = 0;
+    if (!teleport_pending_shape(e, &src, &link)) {
+        set_status(e, true, "No green teleport is waiting for a match");
+        return;
+    }
+    float width = src.max.x - src.min.x;
+    float height = src.max.y - src.min.y;
+    Vec2 min = draw_snap_point(e, world);
+    Rect r = { min, v2(min.x + width, min.y + height) };
+    int idx = level_add_teleport(&e->level, r, link, false);
+    if (idx < 0) {
+        set_status(e, true, "Could not add the purple teleport (limit reached?)");
+        return;
+    }
+    e->teleport_pending_link = 0;
+    sel_only(e, SEL_TELEPORT, idx);
+    cancel_gesture(e);
+    commit(e, "Teleport pair linked");
+    set_status(e, false, "Purple teleport placed at the green size");
+    auto_select_after_action(e);
 }
 
 static void begin_teleport_drag(Editor* e, Vec2 world, ImVec2 mouse) {
@@ -4712,7 +4751,7 @@ static void finish_teleport_drag(Editor* e, bool have_pointer) {
         e->teleport_pending_link = link;
         commit(e, "Green teleport placed");
         set_status(e, false,
-                   "Draw the purple match anywhere, including another floor");
+                   "Click to place the same-size purple match anywhere, including another floor");
         e->tool = TOOL_TELEPORT;
     } else {
         e->teleport_pending_link = 0;
@@ -4739,6 +4778,35 @@ static void update_shape_drag(Editor* e, bool have_pointer) {
 
 static void draw_shape_preview(const Editor* e) {
     const Gesture* g = &e->gesture;
+    if (g->kind == GESTURE_NONE && e->tool == TOOL_TELEPORT &&
+        e->cursor_valid && !e->play_mode) {
+        Rect src;
+        int link = 0;
+        if (teleport_pending_shape(e, &src, &link)) {
+            Vec2 min = draw_snap_point(e, e->cursor_world);
+            Rect r = { min, v2(min.x + src.max.x - src.min.x,
+                              min.y + src.max.y - src.min.y) };
+            ImDrawList* dl = igGetWindowDrawList();
+            ImVec2 a = world_to_screen(e, r.min);
+            ImVec2 b = world_to_screen(e, r.max);
+            ImDrawList_AddRectEx(dl, a, b, col32(TELEPORT_PURPLE_COL), 0.0f,
+                                 2.0f, 0);
+            char number[16];
+            snprintf(number, sizeof number, "%d", link);
+            float font_size = clampf(12.0f * e->camera.zoom, 10.0f, 24.0f);
+            ImVec2 center = world_to_screen(
+                e, v2((r.min.x + r.max.x) * 0.5f,
+                      (r.min.y + r.max.y) * 0.5f));
+            ImVec2 text_size = ImFont_CalcTextSizeA(igGetFont(), font_size,
+                                                    FLT_MAX, 0.0f, number);
+            ImVec2 text_pos = { center.x - text_size.x * 0.5f,
+                                center.y - text_size.y * 0.5f };
+            ImDrawList_AddTextImFontPtrEx(dl, igGetFont(), font_size, text_pos,
+                                          col32(TELEPORT_PURPLE_COL), number,
+                                          NULL, 0.0f, NULL);
+            return;
+        }
+    }
     if (g->kind != GESTURE_RECT_DRAW && g->kind != GESTURE_STAIRS_DRAW &&
         g->kind != GESTURE_TELEPORT_DRAW) {
         return;
@@ -5228,7 +5296,13 @@ static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
             case TOOL_DOOR: begin_door_click(e, world); break;
             case TOOL_STAIRS: begin_stairs_drag(e, world, io->MousePos); break;
             case TOOL_LABEL: begin_label_click(e, world); break;
-            case TOOL_TELEPORT: begin_teleport_drag(e, world, io->MousePos); break;
+            case TOOL_TELEPORT:
+                if (teleport_pending_shape(e, NULL, NULL)) {
+                    place_teleport_match(e, world);
+                } else {
+                    begin_teleport_drag(e, world, io->MousePos);
+                }
+                break;
             default: break;
         }
     }
@@ -5612,7 +5686,7 @@ static void draw_left_panel(Editor* e) {
             igDummy((ImVec2){ 0.0f, 3.0f });
             if (e->teleport_pending_link > 0) {
                 igTextColored(v4c(TELEPORT_PURPLE_COL, 1.0f),
-                              "Pair %d: draw the purple match",
+                              "Pair %d: click to place the purple match",
                               e->teleport_pending_link);
                 if (igButtonEx("Cancel pair", (ImVec2){ -FLT_MIN, 0.0f })) {
                     e->teleport_pending_link = 0;
@@ -5622,7 +5696,7 @@ static void draw_left_panel(Editor* e) {
                 igTextColored(v4c(TELEPORT_GREEN_COL, 1.0f),
                               "Next drag places green");
             }
-            small_note("Green and purple halves link across floors. Touching either one in play mode moves the player to the other.");
+            small_note("The purple half uses the green half's size. Both link across floors; touching either one in play mode moves the player to the other.");
             break;
         case TOOL_SELECT: {
             igDummy((ImVec2){ 0.0f, 3.0f });

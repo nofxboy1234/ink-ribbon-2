@@ -49,7 +49,7 @@ explicit min-corner box, so its edges can be dragged, and `dir`, `steps`, the
 fade-end flag, the falloff curve, and the faint/bright end opacities are stored
 fields rather than derived UI state.
 
-A teleport half is a rectangle, a positive shared `link`, and a `green` role.
+A teleport half is a rectangle, a positive shared `link`, and a `green` role. The first half is dragged; its width and height become the template for the purple match, which is placed with one click.
 Both floors of a pair carry the same link but opposite roles. Each floor stores
 its own halves, so a link may span floor files. The editor draws them only in
 edit mode: green `#50fa7b` for the first half and purple `#bd93f9` for its
