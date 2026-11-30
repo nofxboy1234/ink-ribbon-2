@@ -1834,18 +1834,25 @@ static void enforce_single_player(Editor* e, int keep_floor) {
     e->player_floor = keep_floor;
 }
 
-static void teleport_clear_motion(Editor* e) {
-    e->player_moving = false;
-    e->player_path_count = 0;
-    e->player_path_index = 0;
+/* Carry the rest of the route across a teleport by the same world delta as
+   the player. With overlaid stairwell halves the delta is zero, so the path
+   and queued waypoints continue untouched. */
+static void teleport_shift_route(Editor* e, Vec2 delta) {
+    if (fabsf(delta.x) < 0.0001f && fabsf(delta.y) < 0.0001f) return;
+    for (int i = e->player_path_index; i < e->player_path_count; i++) {
+        e->player_path[i] = v2_add(e->player_path[i], delta);
+    }
+    for (int i = 0; i < e->player_waypoint_count; i++) {
+        e->player_waypoints[i] = v2_add(e->player_waypoints[i], delta);
+    }
     e->preview_count = 0;
-    e->player_pivot = false;
-    clear_waypoints(e);
 }
 
-/* Touching either half of a teleport pair moves the player to the centre of
-   the other half. A pair may span floors, in which case ownership of the
-   player marker moves with it and the viewed floor follows. */
+/* Touching either half of a teleport pair moves the player to the other half
+   while keeping the player's offset from the source centre. Movement and the
+   camera are carried by the same delta, so two halves placed on top of each
+   other pass the player through without a visible jump. A pair may span
+   floors; ownership of the player marker and the viewed floor follow. */
 static void update_teleports(Editor* e) {
     if (!e->play_mode || e->player_floor < 0) {
         e->teleport_hold = false;
@@ -1884,19 +1891,31 @@ static void update_teleports(Editor* e) {
                                                : &e->floor_levels[dest_floor];
     if (dest_index < 0 || dest_index >= dest->teleport_count) return;
     Rect dr = dest->teleports[dest_index].rect;
-    Vec2 to = v2((dr.min.x + dr.max.x) * 0.5f,
-                 (dr.min.y + dr.max.y) * 0.5f);
+    Rect sr = source->teleports[hit].rect;
+    Vec2 src_center = v2((sr.min.x + sr.max.x) * 0.5f,
+                         (sr.min.y + sr.max.y) * 0.5f);
+    Vec2 dst_center = v2((dr.min.x + dr.max.x) * 0.5f,
+                         (dr.min.y + dr.max.y) * 0.5f);
+    Vec2 offset = v2_sub(p, src_center);
+    Vec2 to = v2_add(dst_center, offset);
+    Vec2 delta = v2_sub(to, p);
+    float heading = source->player_heading;
+    bool was_follow = e->follow_player;
+    bool was_pan = e->camera_pan_active;
+    Vec2 pan_target = e->camera_pan_target;
+    Vec2 camera_before = e->camera.center;
 
-    teleport_clear_motion(e);
+    /* The heading, the remaining route, and queued waypoints all continue; a
+       zero delta (overlaid halves) leaves them exactly as they were. */
+    teleport_shift_route(e, delta);
     if (dest_floor == e->player_floor && dest == source) {
         source->player_pos = to;
-        source->player_heading = 0.0f;
         enforce_single_player(e, dest_floor);
     } else {
         source->player_present = false;
         dest->player_present = true;
         dest->player_pos = to;
-        dest->player_heading = 0.0f;
+        dest->player_heading = heading;
         e->player_floor = dest_floor;
         enforce_single_player(e, dest_floor);
         if (dest_floor != e->floor_index) {
@@ -1906,6 +1925,9 @@ static void update_teleports(Editor* e) {
                 source->player_present = true;
                 source->player_pos = p;
                 e->player_floor = e->floor_index;
+                if (fabsf(delta.x) > 0.0001f || fabsf(delta.y) > 0.0001f) {
+                    teleport_shift_route(e, v2_scale(delta, -1.0f));
+                }
                 return;
             }
         } else {
@@ -1914,9 +1936,16 @@ static void update_teleports(Editor* e) {
     }
     e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
                              PLAYER_RADIUS);
-    e->camera.center = to;
-    e->camera_pan_active = false;
-    e->follow_player = true;
+    /* When the halves are offset, pan smoothly to the destination exactly like
+       C does. Overlaid halves keep the camera completely still. */
+    if (fabsf(delta.x) > 0.0001f || fabsf(delta.y) > 0.0001f) {
+        start_camera_pan_to_player(e);
+    } else {
+        e->camera.center = camera_before;
+        e->camera_pan_active = was_pan;
+        e->camera_pan_target = pan_target;
+        e->follow_player = was_follow;
+    }
     e->teleport_hold = true;
     set_status(e, false, "Teleported to %s", FLOOR_LABELS[e->player_floor]);
 }
@@ -2684,7 +2713,20 @@ static void draw_teleports_level(const Editor* e, const Level* level,
         unsigned rgb = t->green ? TELEPORT_GREEN_COL : TELEPORT_PURPLE_COL;
         ImVec2 a = world_to_screen(e, t->rect.min);
         ImVec2 b = world_to_screen(e, t->rect.max);
-        ImDrawList_AddRectEx(dl, a, b, col32a(rgb, alpha), 0.0f, 2.0f, 0);
+        ImU32 border = col32a(rgb, alpha);
+        ImDrawList_AddRectEx(dl, a, b, border, 0.0f, 2.0f, 0);
+        char number[16];
+        snprintf(number, sizeof number, "%d", t->link);
+        float font_size = clampf(12.0f * e->camera.zoom, 10.0f, 24.0f);
+        ImVec2 center = world_to_screen(
+            e, v2((t->rect.min.x + t->rect.max.x) * 0.5f,
+                  (t->rect.min.y + t->rect.max.y) * 0.5f));
+        ImVec2 text_size = ImFont_CalcTextSizeA(igGetFont(), font_size,
+                                                FLT_MAX, 0.0f, number);
+        ImVec2 text_pos = { center.x - text_size.x * 0.5f,
+                            center.y - text_size.y * 0.5f };
+        ImDrawList_AddTextImFontPtrEx(dl, igGetFont(), font_size, text_pos,
+                                      border, number, NULL, 0.0f, NULL);
     }
 }
 
@@ -5980,7 +6022,7 @@ static void draw_inspector(Editor* e) {
         heading("Controls");
         igPushFontFloat(igGetFont(), 12.0f);
         igTextDisabled("1 Select, 2 Line, 3 Rectangle, 4 Door, 5 Stairs, 6 Label, 7 Teleport");
-        igTextDisabled("Up/Down arrow changes floors in edit mode");
+        igTextDisabled("Up/Down arrow changes floors in edit mode (wraps)");
         igTextDisabled("F fit level, G toggle grid");
         igTextDisabled("Shift-click adds; Ctrl-click toggles");
         igTextDisabled("Drag a box to mark wall sections for cutting");
@@ -6671,13 +6713,12 @@ static void handle_shortcuts(Editor* e) {
     }
     if (e->floor_count > 1) {
         if (igIsKeyPressedEx(ImGuiKey_UpArrow, false)) {
-            if (e->floor_index + 1 < e->floor_count) {
-                enter_floor(e, e->floor_index + 1);
-            }
+            enter_floor(e, (e->floor_index + 1) % e->floor_count);
             return;
         }
         if (igIsKeyPressedEx(ImGuiKey_DownArrow, false)) {
-            if (e->floor_index > 0) enter_floor(e, e->floor_index - 1);
+            enter_floor(e, (e->floor_index + e->floor_count - 1) %
+                               e->floor_count);
             return;
         }
     }

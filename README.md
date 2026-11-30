@@ -66,8 +66,8 @@ The built executables live in `.fibs/dist/<config>/`; `./fibs config --get` prin
 ## What you can do
 
 - Press 1 to 7 for Select, Line, Rectangle, Door, Stairs, Label, and Teleport. After a drawing action the editor returns to Select. Hold Q while the action completes to keep the tool.
-- Draw a teleport with the Teleport tool. The first drag places a Dracula-green rectangle and leaves the tool ready; the next drag places the Dracula-purple match on any floor. Touching either half in play mode moves the player to the centre of the other, switching floors when the halves are on different levels. Teleport rectangles draw in edit mode only. Esc cancels a half-finished pair.
-- In edit mode the Up and Down arrow keys move between 1F, 2F, and 3F without changing the camera zoom.
+- Draw a teleport with the Teleport tool. The first drag places a Dracula-green rectangle and leaves the tool ready; the next drag places the Dracula-purple match on any floor. Touching either half in play mode transfers the player’s offset and heading from the source centre to the target centre, so the walk carries straight through; overlaid halves such as a stairwell produce no visible jump. The remaining route and queued waypoints translate with the player. When the halves are offset, the camera pans smoothly to the destination like C recentring; when they overlap, it stays still. Floors switch when the halves are on different levels. Each half shows its pair number in its border colour at the rectangle centre. Teleport rectangles draw in edit mode only. Esc cancels a half-finished pair.
+- In edit mode the Up and Down arrow keys move between 1F, 2F, and 3F without changing the camera zoom. The order wraps: Up from 3F goes to 1F, and Down from 1F goes to 3F.
 - Drag a rectangle with the Rectangle tool. A rectangle that overlaps or shares an edge with a shape joins it. The outline is rebuilt as one closed loop, so a plus or L shaped room built from several rectangles has no interior lines and no doubled walls. A rectangle that only touches a corner starts a new shape, and a rectangle drawn fully inside another stays as a separate nested outline.
 - Hover a wall with the Door tool. A white ghost shows the door at the panel width, centred on the point projected onto the wall and snapped along it. Click to place the door. Drag either end with Select to change its length.
 - Drag a rectangle with the Stairs tool. New runs start Vertical, Smooth, and 0.00 min opacity; the run takes the panel's direction, step count, falloff, and faint/bright opacities. Flip reverses which end the tread fade starts from, and all of it is saved with the level. Drag any stair edge with Select to resize the footprint.
@@ -165,7 +165,7 @@ or write `0`. Older files with five fields still load.
 | Input | Action |
 | --- | --- |
 | 1, 2, 3, 4, 5, 6, 7 | Select, Line, Rectangle, Door, Stairs, Label, Teleport. Select is the default |
-| Up / Down | Next higher / next lower floor in edit mode (1F through 3F) |
+| Up / Down | Next higher / next lower floor in edit mode, wrapping 3F to 1F and 1F to 3F |
 | Q | Toggle keeping the active drawing tool after an action |
 | Left click | Use the active tool |
 | Click a 3F / 2F / 1F tab | Switch floors in edit or play mode |

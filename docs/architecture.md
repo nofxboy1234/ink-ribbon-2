@@ -54,7 +54,12 @@ Both floors of a pair carry the same link but opposite roles. Each floor stores
 its own halves, so a link may span floor files. The editor draws them only in
 edit mode: green `#50fa7b` for the first half and purple `#bd93f9` for its
 match. In play mode the rectangles are invisible and act as trigger volumes;
-entering either moves the player to the centre of the opposite half. If the
+entering either transfers the player’s offset and heading from the source
+centre to the target centre, moves the remaining route and queued waypoints by
+the same delta, and either pans the camera smoothly when the halves are offset
+or leaves it still when they overlap, so a stairwell pair passes the player
+through without a visible jump. Each half draws its shared pair number in its
+border colour at its centre. If the
 halves are on different floors, ownership of the single player marker moves
 with the player and the viewed floor follows. A hold flag keeps an overlapping
 pair from bouncing the player back before it leaves the destination rectangle. Every object also carries a session-only

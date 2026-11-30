@@ -176,7 +176,7 @@ At most one player record exists. The Player section at the bottom of the left p
 
 The Teleport tool draws linked travel rectangles. The first drag places a green half (`#50fa7b`) and sets a pending link, then keeps the tool active. Drag again, on the same or another floor, to place the purple half (`#bd93f9`) with the same link; the pair completes and the tool returns to Select unless Q is locked. `Esc` or the panel's Cancel pair button drops a pending green half. A full marquee, Delete, drag, Ctrl+D, copy, and paste all understand teleport halves.
 
-Teleport rectangles draw only in edit mode, including their colour on the floor onion. They never draw in play mode. Entering either half moves the player to the centre of the other half. If the halves are on different floors, the single player marker moves to the destination floor and the floor selector follows. A hold flag ignores teleports until the player leaves the destination rectangle, so overlapping halves cannot ping-pong.
+Teleport rectangles draw only in edit mode, including their colour on the floor onion. They never draw in play mode. Entering either half transfers the player’s offset and heading from the source centre to the target centre, so the remaining walk continues. Offset halves start the same smooth camera pan as C; overlaid halves produce a zero delta and leave the camera still. Each half shows its shared pair number in its border colour at its centre. If the halves are on different floors, the single player marker moves to the destination floor and the floor selector follows. A hold flag ignores teleports until the player leaves the destination rectangle, so overlapping halves cannot ping-pong.
 
 ## Tool options in the left panel
 
@@ -210,7 +210,7 @@ Use `igInputText` with a stable `char` buffer in the editor. Do not use native f
 
 ## Keyboard summary
 
-1 to 7 tools, Up/Down changes floors in edit mode, `Q` toggles the lock that keeps the drawing tool (and keeps the Line tool through `Esc`), `L` lock/unlock the selection, `M` arm the next marquee, `P` play mode, `C` recentre the player, `N` toggle the nav-cell overlay in edit mode, `Ctrl+A` select all, `Ctrl+D` duplicate, `Delete` cut the marked sections and delete selected objects, `Shift` plus click add to selection, `Ctrl` plus click toggle, drag a box on empty canvas to marquee (Full selects whole walls and objects; Partial marks sections), drag a wall corner or edge to resize, `Esc` cancel/deselect, `Enter` close, `Backspace` undo last chain wall, `F` fit, `G` toggle grid, `S` toggle grid snapping, `Shift+S` toggle object snapping, `Ctrl+Z/Y` undo/redo, `Ctrl+S/O` save/open, `H` help.
+1 to 7 tools, Up/Down changes floors in edit mode and wraps 3F to 1F and 1F to 3F, `Q` toggles the lock that keeps the drawing tool (and keeps the Line tool through `Esc`), `L` lock/unlock the selection, `M` arm the next marquee, `P` play mode, `C` recentre the player, `N` toggle the nav-cell overlay in edit mode, `Ctrl+A` select all, `Ctrl+D` duplicate, `Delete` cut the marked sections and delete selected objects, `Shift` plus click add to selection, `Ctrl` plus click toggle, drag a box on empty canvas to marquee (Full selects whole walls and objects; Partial marks sections), drag a wall corner or edge to resize, `Esc` cancel/deselect, `Enter` close, `Backspace` undo last chain wall, `F` fit, `G` toggle grid, `S` toggle grid snapping, `Shift+S` toggle object snapping, `Ctrl+Z/Y` undo/redo, `Ctrl+S/O` save/open, `H` help.
 
 ## Acceptance checks
 
