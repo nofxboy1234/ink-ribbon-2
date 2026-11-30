@@ -81,6 +81,8 @@ static const char* FLOOR_LABELS[FLOOR_MAX] = { "1F", "2F", "3F" };
 #define VERTEX_SELECT_COL 0xe0a33c
 /* Dracula purple marks the live snap point while a tool draws. */
 #define SNAP_DOT_COL 0xbd93f9
+#define TELEPORT_GREEN_COL 0x50fa7b
+#define TELEPORT_PURPLE_COL 0xbd93f9
 #define TEXT_COL 0xd9dadd
 #define MUTED_COL 0x7f868e
 #define ERROR_COL 0xd07373
@@ -90,11 +92,12 @@ static const char* FLOOR_LABELS[FLOOR_MAX] = { "1F", "2F", "3F" };
 #define BORDER_COL 0x2a2e34
 #define ACCENT_UI 0x4e7f9e
 
-/* Six tools own the mouse, in this order and on keys 1 to 6. Select edits
+/* Seven tools own the mouse, in this order and on keys 1 to 7. Select edits
    what is there, Line draws walls, Rectangle unions rectangles into outlines,
-   Door places a door on a hovered wall, Stairs drags a stair footprint, and
-   Label places text. The tool is the only owner of which gesture a press
-   starts, so there is no second mode flag to keep in sync. */
+   Door places a door on a hovered wall, Stairs drags a stair footprint, Label
+   places text, and Teleport draws linked green/purple travel rectangles. The
+   tool is the only owner of which gesture a press starts, so there is no
+   second mode flag to keep in sync. */
 typedef enum {
     TOOL_SELECT = 0,
     TOOL_LINE,
@@ -102,6 +105,7 @@ typedef enum {
     TOOL_DOOR,
     TOOL_STAIRS,
     TOOL_LABEL,
+    TOOL_TELEPORT,
     TOOL_COUNT,
 } Tool;
 
@@ -111,6 +115,7 @@ typedef enum {
     SEL_DOOR,
     SEL_LABEL,
     SEL_STAIRS,
+    SEL_TELEPORT,
     SEL_KIND_COUNT,
 } SelKind;
 
@@ -121,6 +126,7 @@ typedef enum {
     HIT_DOOR,
     HIT_LABEL,
     HIT_STAIRS,
+    HIT_TELEPORT,
 } HitKind;
 
 typedef enum {
@@ -147,6 +153,7 @@ typedef enum {
        footprint. */
     GESTURE_RECT_DRAW,
     GESTURE_STAIRS_DRAW,
+    GESTURE_TELEPORT_DRAW,
     /* A Line press waits for the release to tell a click from a plain drag. */
     GESTURE_LINE_PENDING,
 } GestureKind;
@@ -231,6 +238,7 @@ typedef struct {
     bool doors[LEVEL_MAX_DOORS];
     bool labels[LEVEL_MAX_LABELS];
     bool stairs[LEVEL_MAX_STAIRS];
+    bool teleports[LEVEL_MAX_TELEPORTS];
     SelRef primary;
 } Selection;
 
@@ -321,6 +329,13 @@ struct Editor {
     bool show_grid;
     bool marquee_armed;
     MarqueeMode marquee_mode;
+    /* A green teleport rectangle waits for its purple mate. The link is shared
+       across floors, so the mate may be drawn after switching floors. Zero
+       means no pair is half-finished. */
+    int teleport_pending_link;
+    /* Set right after a teleport until the player steps out of every teleport
+       rectangle, so an overlapping pair cannot ping-pong. */
+    bool teleport_hold;
     /* Creation settings for the next object, shown only by the tool that
        uses them. */
     float door_width;
@@ -381,7 +396,7 @@ struct Editor {
 };
 
 static const char* TOOL_NAMES[TOOL_COUNT] = {
-    "Select", "Line", "Rectangle", "Door", "Stairs", "Label",
+    "Select", "Line", "Rectangle", "Door", "Stairs", "Label", "Teleport",
 };
 
 static const char* TOOL_HINTS[TOOL_COUNT] = {
@@ -391,11 +406,15 @@ static const char* TOOL_HINTS[TOOL_COUNT] = {
     "hover a wall and click to place a door; drag its ends with Select to resize",
     "drag a rectangle for a stair run; Flip reverses the fade",
     "click to place a label, then type its text",
+    "drag a green teleport rectangle, then draw the purple match on any floor",
 };
 static bool save_all_floors(Editor* e);
 static bool enter_floor(Editor* e, int index);
 static void copy_selection(Editor* e);
 static void paste_clipboard(Editor* e);
+static bool find_teleport(Editor* e, int link, bool green, int* out_floor,
+                          int* out_index);
+static Level* player_move_level(Editor* e);
 static Vec2 draw_snap_point(const Editor* e, Vec2 p);
 static Vec2 draw_snap_line_point(const Editor* e, Vec2 anchor, Vec2 cursor);
 static float screen_dist(ImVec2 a, ImVec2 b);
@@ -478,6 +497,12 @@ static bool primary_anchor(const Editor* e, Vec2* out) {
         case SEL_STAIRS:
             if (ref.index < 0 || ref.index >= e->level.stairs_count) return false;
             *out = e->level.stairs[ref.index].pos;
+            return true;
+        case SEL_TELEPORT:
+            if (ref.index < 0 || ref.index >= e->level.teleport_count) {
+                return false;
+            }
+            *out = e->level.teleports[ref.index].rect.min;
             return true;
         case SEL_WALL:
             if (ref.index < 0 || ref.index >= e->level.wall_count) return false;
@@ -919,6 +944,7 @@ static bool gesture_is_drag(const Editor* e) {
            e->gesture.kind == GESTURE_STAIRS_RESIZE ||
            e->gesture.kind == GESTURE_RECT_DRAW ||
            e->gesture.kind == GESTURE_STAIRS_DRAW ||
+           e->gesture.kind == GESTURE_TELEPORT_DRAW ||
            e->gesture.kind == GESTURE_LINE_PENDING ||
            e->gesture.kind == GESTURE_MARQUEE;
 }
@@ -993,6 +1019,7 @@ static bool* sel_pool(Selection* s, SelKind kind) {
         case SEL_DOOR: return s->doors;
         case SEL_LABEL: return s->labels;
         case SEL_STAIRS: return s->stairs;
+        case SEL_TELEPORT: return s->teleports;
         case SEL_NONE:
         default: return NULL;
     }
@@ -1004,6 +1031,7 @@ static const bool* sel_pool_const(const Selection* s, SelKind kind) {
         case SEL_DOOR: return s->doors;
         case SEL_LABEL: return s->labels;
         case SEL_STAIRS: return s->stairs;
+        case SEL_TELEPORT: return s->teleports;
         case SEL_NONE:
         default: return NULL;
     }
@@ -1015,6 +1043,7 @@ static int sel_cap(SelKind kind) {
         case SEL_DOOR: return LEVEL_MAX_DOORS;
         case SEL_LABEL: return LEVEL_MAX_LABELS;
         case SEL_STAIRS: return LEVEL_MAX_STAIRS;
+        case SEL_TELEPORT: return LEVEL_MAX_TELEPORTS;
         case SEL_NONE:
         default: return 0;
     }
@@ -1060,6 +1089,9 @@ static bool object_locked(const Editor* e, SelKind kind, int index) {
         case SEL_STAIRS:
             return index >= 0 && index < e->level.stairs_count &&
                    e->level.stairs[index].locked;
+        case SEL_TELEPORT:
+            return index >= 0 && index < e->level.teleport_count &&
+                   e->level.teleports[index].locked;
         case SEL_NONE:
         default:
             return false;
@@ -1119,6 +1151,7 @@ static void set_selection_locked(Editor* e, bool locked) {
                 case SEL_DOOR: e->level.doors[i].locked = locked; break;
                 case SEL_LABEL: e->level.labels[i].locked = locked; break;
                 case SEL_STAIRS: e->level.stairs[i].locked = locked; break;
+                case SEL_TELEPORT: e->level.teleports[i].locked = locked; break;
                 case SEL_NONE:
                 default: break;
             }
@@ -1183,6 +1216,8 @@ static bool sel_valid(const Editor* e, SelRef ref) {
             return ref.index >= 0 && ref.index < e->level.label_count;
         case SEL_STAIRS:
             return ref.index >= 0 && ref.index < e->level.stairs_count;
+        case SEL_TELEPORT:
+            return ref.index >= 0 && ref.index < e->level.teleport_count;
         case SEL_NONE:
         default:
             return false;
@@ -1277,6 +1312,9 @@ static void select_all(Editor* e) {
     for (int i = 0; i < e->level.door_count; i++) sel_add(e, SEL_DOOR, i);
     for (int i = 0; i < e->level.label_count; i++) sel_add(e, SEL_LABEL, i);
     for (int i = 0; i < e->level.stairs_count; i++) sel_add(e, SEL_STAIRS, i);
+    for (int i = 0; i < e->level.teleport_count; i++) {
+        sel_add(e, SEL_TELEPORT, i);
+    }
     int n = sel_count(&e->selection);
     if (n == 0) set_status(e, false, "Nothing to select");
     else set_status(e, false, "%d object%s selected", n, n == 1 ? "" : "s");
@@ -1363,6 +1401,7 @@ static void target_from_hit(const Editor* e, Hit hit, Target* out) {
         case HIT_DOOR: out->kind = SEL_DOOR; out->index = hit.index; break;
         case HIT_LABEL: out->kind = SEL_LABEL; out->index = hit.index; break;
         case HIT_STAIRS: out->kind = SEL_STAIRS; out->index = hit.index; break;
+        case HIT_TELEPORT: out->kind = SEL_TELEPORT; out->index = hit.index; break;
         case HIT_NONE:
         default: out->kind = SEL_NONE; break;
     }
@@ -1785,6 +1824,103 @@ static void player_click_play(Editor* e, Vec2 world, bool double_click) {
     add_waypoint(e, cell);
 }
 
+/* The editor keeps at most one player marker across the floor set. */
+static void enforce_single_player(Editor* e, int keep_floor) {
+    for (int i = 0; i < e->floor_count; i++) {
+        if (i == keep_floor) continue;
+        Level* level = i == e->floor_index ? &e->level : &e->floor_levels[i];
+        level->player_present = false;
+    }
+    e->player_floor = keep_floor;
+}
+
+static void teleport_clear_motion(Editor* e) {
+    e->player_moving = false;
+    e->player_path_count = 0;
+    e->player_path_index = 0;
+    e->preview_count = 0;
+    e->player_pivot = false;
+    clear_waypoints(e);
+}
+
+/* Touching either half of a teleport pair moves the player to the centre of
+   the other half. A pair may span floors, in which case ownership of the
+   player marker moves with it and the viewed floor follows. */
+static void update_teleports(Editor* e) {
+    if (!e->play_mode || e->player_floor < 0) {
+        e->teleport_hold = false;
+        return;
+    }
+    Level* source = player_move_level(e);
+    if (!source->player_present) return;
+    Vec2 p = source->player_pos;
+
+    int hit = -1;
+    for (int i = source->teleport_count - 1; i >= 0; i--) {
+        Rect r = source->teleports[i].rect;
+        r.min.x -= PLAYER_RADIUS;
+        r.min.y -= PLAYER_RADIUS;
+        r.max.x += PLAYER_RADIUS;
+        r.max.y += PLAYER_RADIUS;
+        if (rect_contains(r, p)) {
+            hit = i;
+            break;
+        }
+    }
+    if (hit < 0) {
+        e->teleport_hold = false;
+        return;
+    }
+    if (e->teleport_hold) return;
+
+    const Teleport* half = &source->teleports[hit];
+    int dest_floor = -1;
+    int dest_index = -1;
+    if (!find_teleport(e, half->link, !half->green, &dest_floor,
+                       &dest_index)) {
+        return;
+    }
+    Level* dest = dest_floor == e->floor_index ? &e->level
+                                               : &e->floor_levels[dest_floor];
+    if (dest_index < 0 || dest_index >= dest->teleport_count) return;
+    Rect dr = dest->teleports[dest_index].rect;
+    Vec2 to = v2((dr.min.x + dr.max.x) * 0.5f,
+                 (dr.min.y + dr.max.y) * 0.5f);
+
+    teleport_clear_motion(e);
+    if (dest_floor == e->player_floor && dest == source) {
+        source->player_pos = to;
+        source->player_heading = 0.0f;
+        enforce_single_player(e, dest_floor);
+    } else {
+        source->player_present = false;
+        dest->player_present = true;
+        dest->player_pos = to;
+        dest->player_heading = 0.0f;
+        e->player_floor = dest_floor;
+        enforce_single_player(e, dest_floor);
+        if (dest_floor != e->floor_index) {
+            if (!enter_floor(e, dest_floor)) {
+                /* enter_floor can refuse an unloaded floor; leave the player
+                   on the source half rather than losing the marker. */
+                source->player_present = true;
+                source->player_pos = p;
+                e->player_floor = e->floor_index;
+                return;
+            }
+        } else {
+            e->nav_ready = false;
+        }
+    }
+    e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
+                             PLAYER_RADIUS);
+    e->camera.center = to;
+    e->camera_pan_active = false;
+    e->follow_player = true;
+    e->teleport_hold = true;
+    set_status(e, false, "Teleported to %s", FLOOR_LABELS[e->player_floor]);
+}
+
 static void place_player_click(Editor* e, Vec2 world) {
     if (!e->nav_ready) {
         e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
@@ -1799,10 +1935,7 @@ static void place_player_click(Editor* e, Vec2 world) {
         set_status(e, true, "Could not place the player");
         return;
     }
-    if (e->player_floor >= 0 && e->player_floor != e->floor_index) {
-        e->floor_levels[e->player_floor].player_present = false;
-    }
-    e->player_floor = e->floor_index;
+    enforce_single_player(e, e->floor_index);
     e->player_place_pending = false;
     e->follow_player = false;
     commit(e, "Player placed");
@@ -1981,6 +2114,16 @@ static Hit hit_test(const Editor* e, Vec2 world) {
             return hit;
         }
     }
+    for (int i = e->level.teleport_count - 1; i >= 0; i--) {
+        Rect r = e->level.teleports[i].rect;
+        r.min.x -= tol; r.min.y -= tol;
+        r.max.x += tol; r.max.y += tol;
+        if (rect_contains(r, world)) {
+            hit.kind = HIT_TELEPORT;
+            hit.index = i;
+            return hit;
+        }
+    }
     /* A small stair inside a big room loses to the room's interior hit unless
        its box is grabbable from just outside, so the box is inflated by the
        hit tolerance before the containment test. */
@@ -2036,6 +2179,11 @@ static void delete_selected_objects(Editor* e, bool with_walls, int* doors,
     }
     for (int i = e->level.stairs_count - 1; i >= 0; i--) {
         if (s->stairs[i] && level_delete_stairs(&e->level, i)) (*objects)++;
+    }
+    for (int i = e->level.teleport_count - 1; i >= 0; i--) {
+        if (s->teleports[i] && level_delete_teleport(&e->level, i)) {
+            (*objects)++;
+        }
     }
     for (int i = e->level.wall_count - 1; i >= 0; i--) {
         if (wall_delete[i] && level_delete_wall(&e->level, i)) (*objects)++;
@@ -2173,7 +2321,7 @@ static void delete_selection(Editor* e) {
 }
 
 typedef struct {
-    int walls, shapes, doors, labels, stairs;
+    int walls, shapes, doors, labels, stairs, teleports;
 } LevelCounts;
 
 static LevelCounts level_counts(const Level* level) {
@@ -2183,12 +2331,14 @@ static LevelCounts level_counts(const Level* level) {
         level->door_count,
         level->label_count,
         level->stairs_count,
+        level->teleport_count,
     };
 }
 
 static bool counts_equal(LevelCounts a, LevelCounts b) {
     return a.walls == b.walls && a.shapes == b.shapes &&
-           a.doors == b.doors && a.labels == b.labels && a.stairs == b.stairs;
+           a.doors == b.doors && a.labels == b.labels &&
+           a.stairs == b.stairs && a.teleports == b.teleports;
 }
 
 static void sel_after_history(Editor* e, LevelCounts before) {
@@ -2244,6 +2394,9 @@ static void new_level(Editor* e) {
     e->floor_index = 0;
     e->floor_loaded[0] = true;
     e->player_floor = -1;
+    e->teleport_pending_link = 0;
+    e->teleport_hold = false;
+    e->marquee_mode = MARQUEE_FULL;
     level_init(&e->level);
     reset_onion_editor(e);
     history_reset(&e->floor_history[e->floor_index], &e->level);
@@ -2291,6 +2444,9 @@ static bool open_level(Editor* e, const char* path) {
     e->floor_index = 0;
     e->floor_loaded[0] = true;
     e->player_floor = e->level.player_present ? 0 : -1;
+    e->teleport_pending_link = 0;
+    e->teleport_hold = false;
+    e->marquee_mode = MARQUEE_FULL;
     snprintf(e->floor_paths[0], sizeof e->floor_paths[0], "%s", path);
     history_reset(&e->floor_history[e->floor_index], &e->level);
     restore_onion_state(e);
@@ -2514,6 +2670,22 @@ static void draw_stairs_level(const Editor* e, const Level* level,
 
 static void draw_stairs(const Editor* e) {
     draw_stairs_level(e, &e->level, 1.0f);
+}
+
+/* Teleport halves are authoring guides only. They are visible in edit mode
+   (and on the floor onion) but never in play mode. */
+static void draw_teleports_level(const Editor* e, const Level* level,
+                                 float alpha_scale) {
+    if (e->play_mode) return;
+    ImDrawList* dl = igGetWindowDrawList();
+    unsigned alpha = (unsigned)(255.0f * alpha_scale + 0.5f);
+    for (int i = 0; i < level->teleport_count; i++) {
+        const Teleport* t = &level->teleports[i];
+        unsigned rgb = t->green ? TELEPORT_GREEN_COL : TELEPORT_PURPLE_COL;
+        ImVec2 a = world_to_screen(e, t->rect.min);
+        ImVec2 b = world_to_screen(e, t->rect.max);
+        ImDrawList_AddRectEx(dl, a, b, col32a(rgb, alpha), 0.0f, 2.0f, 0);
+    }
 }
 
 static void draw_door_bar(ImDrawList* dl, const Editor* e, const Wall* wall,
@@ -2773,6 +2945,7 @@ static void draw_onion_skin(const Editor* e) {
                              ? &e->level
                              : &e->floor_levels[e->onion_floor];
     draw_stairs_level(e, level, alpha);
+    draw_teleports_level(e, level, alpha);
     draw_walls_level(e, level, alpha);
     draw_doors_level(e, level, alpha);
     draw_labels_level(e, level, alpha);
@@ -2976,6 +3149,14 @@ static void draw_snap_indicator(const Editor* e) {
             p = draw_snap_point(e, e->cursor_world);
             show = true;
             break;
+        case TOOL_TELEPORT:
+            if (g->kind == GESTURE_TELEPORT_DRAW) {
+                p = g->cur_world;
+            } else {
+                p = draw_snap_point(e, e->cursor_world);
+            }
+            show = true;
+            break;
         case TOOL_DOOR: {
             int wall = -1;
             float t = 0.0f;
@@ -3067,6 +3248,16 @@ static void draw_selection_object(const Editor* e, SelKind kind, int index, bool
             pmin.y -= 3.0f;
             pmax.x += 3.0f;
             pmax.y += 3.0f;
+            if (primary) draw_selection_handles(dl, pmin, pmax);
+            else ImDrawList_AddRectEx(dl, pmin, pmax, col, 0.0f, 2.0f, 0);
+            break;
+        }
+        case SEL_TELEPORT: {
+            Rect r = e->level.teleports[index].rect;
+            ImVec2 pmin = world_to_screen(e, r.min);
+            ImVec2 pmax = world_to_screen(e, r.max);
+            pmin.x -= 3.0f; pmin.y -= 3.0f;
+            pmax.x += 3.0f; pmax.y += 3.0f;
             if (primary) draw_selection_handles(dl, pmin, pmax);
             else ImDrawList_AddRectEx(dl, pmin, pmax, col, 0.0f, 2.0f, 0);
             break;
@@ -3610,6 +3801,11 @@ static void marquee_select(Editor* e, Rect rect, bool additive) {
             sel_add(e, SEL_STAIRS, i);
         }
     }
+    for (int i = 0; i < e->level.teleport_count; i++) {
+        if (rect_overlaps(e->level.teleports[i].rect, rect)) {
+            sel_add(e, SEL_TELEPORT, i);
+        }
+    }
     if (!sel_has(&e->selection, e->selection.primary.kind, e->selection.primary.index)) {
         sel_promote(e);
     }
@@ -3930,6 +4126,15 @@ static void update_drag(Editor* e, bool have_pointer) {
                         if (!sel_has(&e->selection, SEL_STAIRS, i)) continue;
                         if (level_move_stairs(&e->level, i,
                                               v2_add(e->level.stairs[i].pos, step))) {
+                            moved_any = true;
+                        }
+                    }
+                    for (int i = 0; i < e->level.teleport_count; i++) {
+                        if (!sel_has(&e->selection, SEL_TELEPORT, i)) continue;
+                        Rect r = e->level.teleports[i].rect;
+                        r.min = v2_add(r.min, step);
+                        r.max = v2_add(r.max, step);
+                        if (level_set_teleport_rect(&e->level, i, r)) {
                             moved_any = true;
                         }
                     }
@@ -4378,9 +4583,102 @@ static void finish_stairs_drag(Editor* e, bool have_pointer) {
     auto_select_after_action(e);
 }
 
+/* The link id for a new pair is one past every half on every floor. */
+static int next_teleport_link(Editor* e) {
+    int max_link = 0;
+    for (int f = 0; f < e->floor_count; f++) {
+        const Level* level = f == e->floor_index ? &e->level
+                                                 : &e->floor_levels[f];
+        if (f != e->floor_index && !e->floor_loaded[f]) continue;
+        for (int i = 0; i < level->teleport_count; i++) {
+            if (level->teleports[i].link > max_link) {
+                max_link = level->teleports[i].link;
+            }
+        }
+    }
+    return max_link + 1;
+}
+
+/* Finds either half of a pair by its shared link, on any floor. */
+static bool find_teleport(Editor* e, int link, bool green, int* out_floor,
+                          int* out_index) {
+    if (link <= 0) return false;
+    for (int f = 0; f < e->floor_count; f++) {
+        const Level* level = f == e->floor_index ? &e->level
+                                                 : &e->floor_levels[f];
+        if (f != e->floor_index && !e->floor_loaded[f]) continue;
+        for (int i = 0; i < level->teleport_count; i++) {
+            const Teleport* t = &level->teleports[i];
+            if (t->link == link && t->green == green) {
+                if (out_floor) *out_floor = f;
+                if (out_index) *out_index = i;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool teleport_pending_green(Editor* e, int* floor, int* index) {
+    return e->teleport_pending_link > 0 &&
+           find_teleport(e, e->teleport_pending_link, true, floor, index);
+}
+
+static void begin_teleport_drag(Editor* e, Vec2 world, ImVec2 mouse) {
+    Gesture* g = &e->gesture;
+    cancel_gesture(e);
+    g->kind = GESTURE_TELEPORT_DRAW;
+    g->press_world = draw_snap_point(e, world);
+    g->cur_world = g->press_world;
+    g->press_screen = v2(mouse.x, mouse.y);
+    set_status(e, false, teleport_pending_green(e, NULL, NULL)
+                            ? "Drag the purple teleport match"
+                            : "Drag a green teleport rectangle");
+}
+
+static void finish_teleport_drag(Editor* e, bool have_pointer) {
+    Gesture* g = &e->gesture;
+    if (g->kind != GESTURE_TELEPORT_DRAW) return;
+    if (have_pointer) {
+        g->cur_world =
+            draw_snap_point(e, screen_to_world(e, igGetIO()->MousePos));
+    }
+    Rect r = rect_from_points(g->press_world, g->cur_world);
+    float min_size = e->snap ? fmaxf(TELEPORT_MIN_SIZE, e->grid_size)
+                             : TELEPORT_MIN_SIZE;
+    if (r.max.x - r.min.x < min_size || r.max.y - r.min.y < min_size) {
+        set_status(e, true, "Teleport needs one grid cell on each axis");
+        cancel_gesture(e);
+        return;
+    }
+
+    bool green = !teleport_pending_green(e, NULL, NULL);
+    int link = green ? next_teleport_link(e) : e->teleport_pending_link;
+    int idx = level_add_teleport(&e->level, r, link, green);
+    if (idx < 0) {
+        set_status(e, true, "Could not add the teleport (limit reached?)");
+        cancel_gesture(e);
+        return;
+    }
+    sel_only(e, SEL_TELEPORT, idx);
+    cancel_gesture(e);
+    if (green) {
+        e->teleport_pending_link = link;
+        commit(e, "Green teleport placed");
+        set_status(e, false,
+                   "Draw the purple match anywhere, including another floor");
+        e->tool = TOOL_TELEPORT;
+    } else {
+        e->teleport_pending_link = 0;
+        commit(e, "Teleport pair linked");
+        auto_select_after_action(e);
+    }
+}
+
 static void update_shape_drag(Editor* e, bool have_pointer) {
     Gesture* g = &e->gesture;
-    if (g->kind != GESTURE_RECT_DRAW && g->kind != GESTURE_STAIRS_DRAW) {
+    if (g->kind != GESTURE_RECT_DRAW && g->kind != GESTURE_STAIRS_DRAW &&
+        g->kind != GESTURE_TELEPORT_DRAW) {
         return;
     }
     if (have_pointer && igGetIO()->MouseDown[0]) {
@@ -4389,12 +4687,14 @@ static void update_shape_drag(Editor* e, bool have_pointer) {
         return;
     }
     if (g->kind == GESTURE_STAIRS_DRAW) finish_stairs_drag(e, have_pointer);
+    else if (g->kind == GESTURE_TELEPORT_DRAW) finish_teleport_drag(e, have_pointer);
     else finish_rect_drag(e, have_pointer);
 }
 
 static void draw_shape_preview(const Editor* e) {
     const Gesture* g = &e->gesture;
-    if (g->kind != GESTURE_RECT_DRAW && g->kind != GESTURE_STAIRS_DRAW) {
+    if (g->kind != GESTURE_RECT_DRAW && g->kind != GESTURE_STAIRS_DRAW &&
+        g->kind != GESTURE_TELEPORT_DRAW) {
         return;
     }
     Rect r = rect_from_points(g->press_world, g->cur_world);
@@ -4650,7 +4950,9 @@ static void begin_select(Editor* e, Vec2 world, ImVec2 mouse) {
     if (!primary_anchor(e, &anchor)) return;
     begin_move(e, world, anchor);
     set_status(e, false, "%s selected",
-               target.kind == SEL_LABEL ? "Label" : "Stairs");
+               target.kind == SEL_LABEL ? "Label"
+               : target.kind == SEL_TELEPORT ? "Teleport"
+                                             : "Stairs");
 }
 
 static void begin_wall_click(Editor* e, Vec2 world, ImVec2 mouse) {
@@ -4880,6 +5182,7 @@ static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
             case TOOL_DOOR: begin_door_click(e, world); break;
             case TOOL_STAIRS: begin_stairs_drag(e, world, io->MousePos); break;
             case TOOL_LABEL: begin_label_click(e, world); break;
+            case TOOL_TELEPORT: begin_teleport_drag(e, world, io->MousePos); break;
             default: break;
         }
     }
@@ -5047,6 +5350,7 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     draw_stairs(e);
     draw_walls(e);
     draw_doors(e);
+    draw_teleports_level(e, &e->level, 1.0f);
     draw_spans(e);
     draw_vertex_handles(e);
     if (e->tool == TOOL_DOOR && e->cursor_valid && !gesture_active(e)) {
@@ -5120,7 +5424,8 @@ static void draw_menu(Editor* e) {
                                  (e->level.wall_count > 0 ||
                                   e->level.door_count > 0 ||
                                   e->level.label_count > 0 ||
-                                  e->level.stairs_count > 0))) {
+                                  e->level.stairs_count > 0 ||
+                                  e->level.teleport_count > 0))) {
                 select_all(e);
             }
             igSeparator();
@@ -5257,6 +5562,22 @@ static void draw_left_panel(Editor* e) {
             igSliderFloatEx("Label size", &e->label_size, 8.0f, 48.0f, "%.1f", 0);
             small_note("Click the canvas to place a label, then type its text.");
             break;
+        case TOOL_TELEPORT:
+            igDummy((ImVec2){ 0.0f, 3.0f });
+            if (e->teleport_pending_link > 0) {
+                igTextColored(v4c(TELEPORT_PURPLE_COL, 1.0f),
+                              "Pair %d: draw the purple match",
+                              e->teleport_pending_link);
+                if (igButtonEx("Cancel pair", (ImVec2){ -FLT_MIN, 0.0f })) {
+                    e->teleport_pending_link = 0;
+                    set_status(e, false, "Teleport pair cancelled");
+                }
+            } else {
+                igTextColored(v4c(TELEPORT_GREEN_COL, 1.0f),
+                              "Next drag places green");
+            }
+            small_note("Green and purple halves link across floors. Touching either one in play mode moves the player to the other.");
+            break;
         case TOOL_SELECT: {
             igDummy((ImVec2){ 0.0f, 3.0f });
             igCheckbox("Marquee next drag", &e->marquee_armed);
@@ -5379,6 +5700,8 @@ static void draw_left_panel(Editor* e) {
     if (e->level.player_present) {
         if (igButtonEx("Remove player", (ImVec2){ -FLT_MIN, 24.0f })) {
             level_remove_player(&e->level);
+            e->player_floor = -1;
+            e->teleport_hold = false;
             e->player_moving = false;
             e->player_path_count = 0;
             clear_waypoints(e);
@@ -5553,6 +5876,33 @@ static void inspector_stairs(Editor* e, int idx) {
     object_delete_button(e);
 }
 
+static void inspector_teleport(Editor* e, int idx) {
+    if (idx < 0 || idx >= e->level.teleport_count) return;
+    Teleport* t = &e->level.teleports[idx];
+    heading("Teleport");
+    igTextColored(v4c(t->green ? TELEPORT_GREEN_COL : TELEPORT_PURPLE_COL, 1.0f),
+                  "%s half of pair %d", t->green ? "Green" : "Purple", t->link);
+    igText("Position %.1f, %.1f", t->rect.min.x, t->rect.min.y);
+    igText("Size     %.1f x %.1f",
+           t->rect.max.x - t->rect.min.x, t->rect.max.y - t->rect.min.y);
+    igText("Floor    %s", FLOOR_LABELS[e->floor_index]);
+    int mate_floor = -1;
+    int mate_index = -1;
+    if (find_teleport(e, t->link, !t->green, &mate_floor, &mate_index)) {
+        if (igButtonEx("Select the other half", (ImVec2){ -FLT_MIN, 24.0f })) {
+            if (mate_floor != e->floor_index) enter_floor(e, mate_floor);
+            if (mate_floor == e->floor_index) {
+                sel_only(e, SEL_TELEPORT, mate_index);
+            }
+        }
+        igText("Other half on %s", FLOOR_LABELS[mate_floor]);
+    } else {
+        igTextColored(v4c(ERROR_COL, 1.0f), "No other half yet");
+    }
+    small_note("Teleports are edit-only. Touching either half in play mode moves the player to the other, across floors if needed.");
+    object_delete_button(e);
+}
+
 static void inspector_many(Editor* e) {
     Selection* s = &e->selection;
     heading("Selection");
@@ -5562,6 +5912,9 @@ static void inspector_many(Editor* e) {
     if (sel_count_kind(s, SEL_DOOR)) igText("Doors   %d", sel_count_kind(s, SEL_DOOR));
     if (sel_count_kind(s, SEL_LABEL)) igText("Labels  %d", sel_count_kind(s, SEL_LABEL));
     if (sel_count_kind(s, SEL_STAIRS)) igText("Stairs  %d", sel_count_kind(s, SEL_STAIRS));
+    if (sel_count_kind(s, SEL_TELEPORT)) {
+        igText("Teleports %d", sel_count_kind(s, SEL_TELEPORT));
+    }
     igDummy((ImVec2){ 0.0f, 6.0f });
     small_note("Walls and doors move with the group. Drag an edge to reshape the selected edges.");
     igDummy((ImVec2){ 0.0f, 6.0f });
@@ -5602,6 +5955,7 @@ static void draw_inspector(Editor* e) {
             case SEL_DOOR: inspector_door(e, single.index); break;
             case SEL_LABEL: inspector_label(e, single.index); break;
             case SEL_STAIRS: inspector_stairs(e, single.index); break;
+            case SEL_TELEPORT: inspector_teleport(e, single.index); break;
             case SEL_NONE:
             default: break;
         }
@@ -5621,10 +5975,12 @@ static void draw_inspector(Editor* e) {
         igText("Doors   %d", visible_doors);
         igText("Labels  %d", e->level.label_count);
         igText("Stairs  %d", e->level.stairs_count);
+        igText("Teleports %d", e->level.teleport_count);
         igDummy((ImVec2){ 0.0f, 4.0f });
         heading("Controls");
         igPushFontFloat(igGetFont(), 12.0f);
-        igTextDisabled("1 Select, 2 Line, 3 Rectangle, 4 Door, 5 Stairs, 6 Label");
+        igTextDisabled("1 Select, 2 Line, 3 Rectangle, 4 Door, 5 Stairs, 6 Label, 7 Teleport");
+        igTextDisabled("Up/Down arrow changes floors in edit mode");
         igTextDisabled("F fit level, G toggle grid");
         igTextDisabled("Shift-click adds; Ctrl-click toggles");
         igTextDisabled("Drag a box to mark wall sections for cutting");
@@ -5936,6 +6292,33 @@ static void duplicate_selection(Editor* e) {
         sel_add(e, SEL_LABEL, idx);
         made++;
     }
+    /* Duplicating both halves of a pair keeps them paired under a fresh link;
+       duplicating one half makes a single half with its own new link. */
+    int old_links[LEVEL_MAX_TELEPORTS];
+    int new_links[LEVEL_MAX_TELEPORTS];
+    int link_count = 0;
+    int next_link = next_teleport_link(e);
+    for (int i = e->level.teleport_count - 1; i >= 0; i--) {
+        if (!sel->teleports[i]) continue;
+        const Teleport src = e->level.teleports[i];
+        int link = 0;
+        for (int k = 0; k < link_count; k++) {
+            if (old_links[k] == src.link) { link = new_links[k]; break; }
+        }
+        if (link == 0) {
+            link = next_link++;
+            if (link_count < LEVEL_MAX_TELEPORTS) {
+                old_links[link_count] = src.link;
+                new_links[link_count] = link;
+                link_count++;
+            }
+        }
+        Rect r = { v2_add(src.rect.min, off), v2_add(src.rect.max, off) };
+        int idx = level_add_teleport(&e->level, r, link, src.green);
+        if (idx < 0) break;
+        sel_add(e, SEL_TELEPORT, idx);
+        made++;
+    }
     for (int i = e->level.shape_count - 1; i >= 0; i--) {
         const Shape* shape = &e->level.shapes[i];
         int indices[LEVEL_MAX_WALLS];
@@ -6103,8 +6486,18 @@ static void copy_selection(Editor* e) {
         e->clipboard.stairs[idx].locked = false;
     }
 
+    for (int i = 0; i < e->level.teleport_count; i++) {
+        if (!sel->teleports[i]) continue;
+        const Teleport* src = &e->level.teleports[i];
+        int idx = level_add_teleport(&e->clipboard, src->rect, src->link,
+                                     src->green);
+        if (idx < 0) break;
+        e->clipboard.teleports[idx].locked = false;
+    }
+
     int copied = e->clipboard.shape_count + e->clipboard.door_count +
-                 e->clipboard.label_count + e->clipboard.stairs_count;
+                 e->clipboard.label_count + e->clipboard.stairs_count +
+                 e->clipboard.teleport_count;
     if (copied == 0) {
         set_status(e, true, "Nothing selected to copy");
         return;
@@ -6127,7 +6520,9 @@ static void paste_clipboard(Editor* e) {
         e->level.shape_count + e->clipboard.shape_count > LEVEL_MAX_SHAPES ||
         e->level.door_count + e->clipboard.door_count > LEVEL_MAX_DOORS ||
         e->level.label_count + e->clipboard.label_count > LEVEL_MAX_LABELS ||
-        e->level.stairs_count + e->clipboard.stairs_count > LEVEL_MAX_STAIRS) {
+        e->level.stairs_count + e->clipboard.stairs_count > LEVEL_MAX_STAIRS ||
+        e->level.teleport_count + e->clipboard.teleport_count >
+            LEVEL_MAX_TELEPORTS) {
         set_status(e, true, "Not enough room to paste");
         return;
     }
@@ -6204,6 +6599,31 @@ static void paste_clipboard(Editor* e) {
         pasted++;
     }
 
+    int old_links[LEVEL_MAX_TELEPORTS];
+    int new_links[LEVEL_MAX_TELEPORTS];
+    int link_count = 0;
+    int next_link = next_teleport_link(e);
+    for (int i = 0; i < e->clipboard.teleport_count; i++) {
+        const Teleport* src = &e->clipboard.teleports[i];
+        int link = 0;
+        for (int k = 0; k < link_count; k++) {
+            if (old_links[k] == src->link) { link = new_links[k]; break; }
+        }
+        if (link == 0) {
+            link = next_link++;
+            if (link_count < LEVEL_MAX_TELEPORTS) {
+                old_links[link_count] = src->link;
+                new_links[link_count] = link;
+                link_count++;
+            }
+        }
+        Rect r = { v2_add(src->rect.min, off), v2_add(src->rect.max, off) };
+        int idx = level_add_teleport(&e->level, r, link, src->green);
+        if (idx < 0) break;
+        sel_add(e, SEL_TELEPORT, idx);
+        pasted++;
+    }
+
     if (pasted == 0) {
         set_status(e, true, "Nothing to paste");
         return;
@@ -6248,6 +6668,18 @@ static void handle_shortcuts(Editor* e) {
             open_path_modal(e, MODAL_HELP);
         }
         return;
+    }
+    if (e->floor_count > 1) {
+        if (igIsKeyPressedEx(ImGuiKey_UpArrow, false)) {
+            if (e->floor_index + 1 < e->floor_count) {
+                enter_floor(e, e->floor_index + 1);
+            }
+            return;
+        }
+        if (igIsKeyPressedEx(ImGuiKey_DownArrow, false)) {
+            if (e->floor_index > 0) enter_floor(e, e->floor_index - 1);
+            return;
+        }
     }
     if (e->player_place_pending &&
         igIsKeyPressedEx(ImGuiKey_Escape, false)) {
@@ -6370,6 +6802,11 @@ static void handle_shortcuts(Editor* e) {
         if (e->gesture.kind == GESTURE_CHAIN) close_wall_chain(e, true);
     }
     if (igIsKeyPressedEx(ImGuiKey_Escape, false)) {
+        if (e->teleport_pending_link > 0 && !gesture_is_drag(e)) {
+            e->teleport_pending_link = 0;
+            set_status(e, false, "Teleport pair cancelled");
+            return;
+        }
         if (e->span_count > 0) {
             span_clear(e);
             set_status(e, false, "Sections cleared");
@@ -6517,7 +6954,9 @@ Editor* editor_create(const char* startup_path) {
     e->snap_objects = true;
     e->show_grid = true;
     e->marquee_armed = false;
-    e->marquee_mode = MARQUEE_PARTIAL;
+    e->marquee_mode = MARQUEE_FULL;
+    e->teleport_pending_link = 0;
+    e->teleport_hold = false;
     e->door_width = 10.0f;
     e->label_size = 10.0f;
     e->stair_dir = STAIRS_V;
@@ -6666,6 +7105,7 @@ void editor_frame(Editor* e) {
     e->canvas = rect_from_points(v2(canvas_x0, e->menu_height), v2(canvas_x1, bottom));
 
     update_player(e, io->DeltaTime);
+    update_teleports(e);
     update_camera(e, io->DeltaTime);
     update_player_preview(e);
     draw_left_panel(e);

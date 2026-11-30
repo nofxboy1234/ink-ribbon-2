@@ -2,7 +2,7 @@
 """Check a level file for structural integrity and the empty look.
 
 Verifies that every door hangs on a wall, every closed shape's walls form one
-loop, every stair footprint is a positive box, and every label has text. Fill
+loop, every stair footprint is a positive box, every teleport half has a positive link and a usable rectangle, and every label has text. Fill
 and colour columns are accepted but ignored, so a legacy level passes too.
 
 usage: python3 tools/check_map.py LEVEL.lvl
@@ -15,12 +15,20 @@ import sys
 
 def read(path: str) -> dict:
     data = {
-        "counts": {"wall": 0, "shape": 0, "door": 0, "label": 0, "stairs": 0},
+        "counts": {
+            "wall": 0,
+            "shape": 0,
+            "door": 0,
+            "label": 0,
+            "stairs": 0,
+            "teleport": 0,
+        },
         "walls": {},
         "shapes": {},
         "doors": [],
         "labels": [],
         "stairs": [],
+        "teleports": [],
     }
     with open(path, "r", encoding="utf-8") as f:
         for line in f:
@@ -47,6 +55,9 @@ def read(path: str) -> dict:
             elif kind == "stairs":
                 data["counts"]["stairs"] += 1
                 data["stairs"].append(tuple(parts[1:]))
+            elif kind == "teleport":
+                data["counts"]["teleport"] += 1
+                data["teleports"].append(tuple(parts[1:]))
     return data
 
 
@@ -90,6 +101,20 @@ def main() -> int:
             failures.append(f"stairs {stair} has a non-finite value")
         elif width <= 0 or length <= 0:
             failures.append(f"stairs {stair} has an empty footprint")
+
+    for teleport in data["teleports"]:
+        try:
+            link, green = int(teleport[0]), int(teleport[1])
+            x0, y0, x1, y1 = (float(v) for v in teleport[2:6])
+        except (ValueError, IndexError):
+            failures.append(f"teleport {teleport} is malformed")
+            continue
+        if link <= 0 or green not in (0, 1):
+            failures.append(f"teleport {teleport} has a bad link or role")
+        if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+            failures.append(f"teleport {teleport} has a non-finite value")
+        elif x1 - x0 < 8 or y1 - y0 < 8:
+            failures.append(f"teleport {teleport} is smaller than 8 x 8")
 
     xs = [v for _s, a, _b in data["walls"].values() for v in (a[0], _b[0])]
     ys = [v for _s, a, b in data["walls"].values() for v in (a[1], b[1])]

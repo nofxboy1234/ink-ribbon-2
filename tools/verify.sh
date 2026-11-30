@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end check for the six-tool empty-line editor.
+# End-to-end check for the seven-tool empty-line editor.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # The app opens maximized, so give the test display the layout the fixed
@@ -95,8 +95,8 @@ grep -q "^door 0 1 " "$out-empty-saved.lvl" || { echo "FAIL the saved door is no
 if grep -q "^room " "$out-empty-saved.lvl"; then echo "FAIL the room record survived the save"; exit 1; fi
 echo "PASS save writes fill 0, door colour 0, and no room record"
 
-echo "== six tools on keys 1 to 6 =="
-for k in 1 2 3 4 5 6; do
+echo "== seven tools on keys 1 to 7 =="
+for k in 1 2 3 4 5 6 7; do
     key "$k"
     shot "$out-tool-$k.png"
 done
@@ -109,28 +109,28 @@ def hexat(path, x, y):
     return out.decode().strip()
 def lum(h):
     return int(h[0:2], 16) + int(h[2:4], 16) + int(h[4:6], 16)
-for k in range(1, 7):
+for k in range(1, 8):
     path = f"{base}-tool-{k}.png"
-    for row in range(1, 7):
+    for row in range(1, 8):
         y = 76 + (row - 1) * 26
         active = lum(hexat(path, 165, y)) > 140
         want = row == k
         if active != want:
             print(f"key {k}: row {row} active={active}, want {want}")
             raise SystemExit(1)
-print("six tool buttons, one active per key")
+print("seven tool buttons, one active per key")
 PYEOF
-echo "PASS six tools activate in order on keys 1 to 6"
-key 6; key 7; shot "$out-tool-7.png"
+echo "PASS seven tools activate in order on keys 1 to 7"
+key 7; key 8; shot "$out-tool-8.png"
 python3 - "$out" <<'PYEOF'
 import subprocess, sys
-path = sys.argv[1] + "-tool-7.png"
-out = subprocess.check_output(["convert", path, "-format", "%[hex:p{165,205}]",
+path = sys.argv[1] + "-tool-8.png"
+out = subprocess.check_output(["convert", path, "-format", "%[hex:p{165,232}]",
                                "info:"], stderr=subprocess.DEVNULL).decode().strip()
 if int(out[0:2], 16) + int(out[2:4], 16) + int(out[4:6], 16) <= 140:
-    print("key 7 changed the active tool"); raise SystemExit(1)
+    print("key 8 changed the active tool"); raise SystemExit(1)
 PYEOF
-echo "PASS key 7 is not a tool"
+echo "PASS key 8 is not a tool"
 
 echo "== rectangles union into one shape with no interior lines =="
 new_level
@@ -644,4 +644,4 @@ cleanup
 overflow=$(test_leftovers)
 [ -z "$overflow" ] || { echo "FAIL leftover:"; echo "$overflow"; exit 1; }
 echo "PASS no leftover processes"
-echo "ALL SIX-TOOL CHECKS PASSED"
+echo "ALL SEVEN-TOOL CHECKS PASSED"

@@ -536,6 +536,87 @@ static void test_rect_union_save_load(void) {
     remove(path);
 }
 
+static void test_teleports(void) {
+    Level level;
+    level_init(&level);
+    check(level_is_empty(&level), "a new level is empty before a teleport");
+
+    Rect green = { { 100, 100 }, { 132, 140 } };
+    Rect purple = { { 300, 200 }, { 340, 240 } };
+    check(level_add_teleport(&level, green, 7, true) == 0,
+          "add a green teleport half");
+    check(level_add_teleport(&level, purple, 7, false) == 1,
+          "add the linked purple half");
+    check(level.teleport_count == 2 && level.teleports[0].green &&
+              !level.teleports[1].green &&
+              level.teleports[0].link == 7 && level.teleports[1].link == 7,
+          "both halves keep their role and shared link");
+    check(!level_is_empty(&level), "a teleport makes the level non-empty");
+
+    Rect bounds = level_bounds(&level);
+    check(nearv(bounds.min, v2(100, 100)) &&
+              nearv(bounds.max, v2(340, 240)),
+          "teleport rectangles contribute to level bounds");
+
+    Level snapshot = level;
+    check(level_add_teleport(&level, green, 0, true) == -1,
+          "reject a teleport with no link");
+    check(level_add_teleport(&level, (Rect){ { 0, 0 }, { 7, 20 } }, 8, true) ==
+              -1,
+          "reject a teleport narrower than the minimum");
+    check(level_add_teleport(&level, (Rect){ { 0, 0 }, { INFINITY, 20 } }, 8,
+                             true) == -1,
+          "reject a teleport with a non-finite corner");
+    check(memcmp(&level, &snapshot, sizeof level) == 0,
+          "rejected teleport adds leave the level byte-identical");
+
+    check(level_set_teleport_rect(&level, 0, (Rect){ { 90, 90 }, { 132, 140 } }),
+          "move a teleport rectangle");
+    check(nearv(level.teleports[0].rect.min, v2(90, 90)) &&
+              nearv(level.teleports[0].rect.max, v2(132, 140)),
+          "teleport rect keeps the new corners");
+    check(!level_set_teleport_rect(&level, 0,
+                                   (Rect){ { 0, 0 }, { 4, 40 } }),
+          "reject a too-small teleport resize");
+    check(!level_set_teleport_rect(&level, 5, green),
+          "reject a resize of a missing teleport");
+
+    char path[256];
+    snprintf(path, sizeof path, "/tmp/ink_ribbon_teleport_%ld.lvl",
+             (long)getpid());
+    LevelError err;
+    check(level_save(&level, path, &err), "save a level with teleports");
+    FILE* f = fopen(path, "rb");
+    char file[4096] = { 0 };
+    if (f) {
+        size_t got = fread(file, 1, sizeof file - 1, f);
+        file[got] = '\0';
+        fclose(f);
+    }
+    check(strstr(file, "teleport 7 1 90.000 90.000 132.000 140.000\n") != NULL,
+          "save writes the green half with its link and role");
+    check(strstr(file, "teleport 7 0 300.000 200.000 340.000 240.000\n") != NULL,
+          "save writes the purple half with its link and role");
+
+    Level loaded;
+    level_init(&loaded);
+    check(level_load(&loaded, path, &err), "load a level with teleports");
+    check(loaded.teleport_count == 2 &&
+              loaded.teleports[0].link == 7 && loaded.teleports[0].green &&
+              !loaded.teleports[1].green &&
+              nearv(loaded.teleports[0].rect.min, v2(90, 90)) &&
+              nearv(loaded.teleports[1].rect.max, v2(340, 240)),
+          "teleport halves round-trip through save and load");
+
+    check(level_delete_teleport(&loaded, 0) && loaded.teleport_count == 1,
+          "delete the first teleport half");
+    check(level_delete_teleport(&loaded, 0) && loaded.teleport_count == 0,
+          "delete the remaining teleport half");
+    check(!level_delete_teleport(&loaded, 0),
+          "delete teleport rejects a bad index");
+    remove(path);
+}
+
 static void test_stairs_flip(void) {
     Level level;
     level_init(&level);
@@ -2084,6 +2165,7 @@ int main(void) {
     test_doors();
     test_labels();
     test_stairs();
+    test_teleports();
     test_stairs_flip();
     test_onion_skins();
     test_hybrid_room_navigation();

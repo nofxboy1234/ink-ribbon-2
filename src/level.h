@@ -12,6 +12,7 @@
 #define LEVEL_MAX_DOORS 256
 #define LEVEL_MAX_LABELS 128
 #define LEVEL_MAX_STAIRS 64
+#define LEVEL_MAX_TELEPORTS 64
 #define LEVEL_LABEL_LEN 64
 #define LEVEL_ONION_PATH_LEN 512
 
@@ -24,6 +25,7 @@
 #define STAIR_MAX_STEPS 48
 #define STAIR_ALPHA_MIN 0.18f
 #define STAIR_ALPHA_MAX 0.68f
+#define TELEPORT_MIN_SIZE 8.0f
 
 typedef uint32_t WallId;
 typedef uint32_t ShapeId;
@@ -101,6 +103,17 @@ typedef struct {
     bool locked;
 } Stairs;
 
+/* A teleport is one half of a linked pair. Both halves share link; one is
+   green and the other purple. Touching either half in play mode moves the
+   player to the centre of the other, including across floors. The rectangles
+   are editor-only: they are never drawn in play mode. */
+typedef struct {
+    Rect rect;
+    int link;
+    bool green;
+    bool locked;
+} Teleport;
+
 /* Reference overlays belong to the floor document so saving and reopening a
    level restores the same skins. The image fit and transform are stored in
    world units; the path is the last field so it may contain spaces. */
@@ -135,6 +148,9 @@ typedef struct {
 
     Stairs stairs[LEVEL_MAX_STAIRS];
     int stairs_count;
+
+    Teleport teleports[LEVEL_MAX_TELEPORTS];
+    int teleport_count;
     /* At most one player marker. heading is radians, 0 = up (-y). */
     bool player_present;
     Vec2 player_pos;
@@ -254,6 +270,11 @@ bool level_move_label(Level* level, int label_index, Vec2 pos);
 
 int level_add_stairs(Level* level, Rect rect, StairsDir dir, int steps);
 bool level_delete_stairs(Level* level, int stairs_index);
+/* Adds one half of a teleport pair. link must be positive and shared by the
+   pair; rect must be at least TELEPORT_MIN_SIZE on both axes. */
+int level_add_teleport(Level* level, Rect rect, int link, bool green);
+bool level_delete_teleport(Level* level, int teleport_index);
+bool level_set_teleport_rect(Level* level, int teleport_index, Rect rect);
 bool level_set_stairs(Level* level, int stairs_index, StairsDir dir, int steps);
 bool level_set_stairs_fade(Level* level, int stairs_index, StairFade fade,
                            float min_alpha, float max_alpha);

@@ -11,7 +11,7 @@ before the X11 maximize request.
 The frame builds a full-viewport ImGui layout:
 
 - A main menu bar at the top: File, Edit, View, Help.
-- A left tool panel, 190 px wide, from below the menu bar to the bottom. It shows the six tool buttons, the Q lock row, then Grid, Snap, Show grid, and Snap objects, then only the active tool's settings, a Grid display section with opacity and colour, an Image onion section and a Floor onion section in edit mode, and a Player section at the bottom with Play mode, Remove player, and a recenter hint.
+- A left tool panel, 190 px wide, from below the menu bar to the bottom. It shows the seven tool buttons, the Q lock row, then Grid, Snap, Show grid, and Snap objects, then only the active tool's settings, a Grid display section with opacity and colour, an Image onion section and a Floor onion section in edit mode, and a Player section at the bottom with Play mode, Remove player, and a recenter hint.
 - A right inspector panel, 300 px wide, same vertical span.
 - A canvas filling the middle. The canvas rect is stored in the editor so the mouse can be converted between screen and world.
 - A one-line status strip overlaid at the bottom of the canvas. It shows the active tool hint, cursor world coordinates, zoom, the current snap size or `snap off`, and the latest action or error.
@@ -56,7 +56,7 @@ ImGui clears the pointer position to `-FLT_MAX` when the window loses focus. Nev
 
 ## Tools, keys, and auto-select
 
-Exactly six tools, in this order and on these keys:
+Exactly seven tools, in this order and on these keys:
 
 1. Select
 2. Line
@@ -64,10 +64,11 @@ Exactly six tools, in this order and on these keys:
 4. Door
 5. Stairs
 6. Label
+7. Teleport
 
 Select is the default. The tool is the only owner of which gesture a press starts, so there is no second mode flag.
 
-After one drawing action the editor switches to Select unless the Q lock is on when the action completes. A drawing action is one completed rectangle drag, one closed line chain, one placed door, one placed stair, or one placed label. An open line chain does not switch. The switch keeps the action's status message. A small `Q lock: tool stays` row in the left panel lights while the lock is on. The row is always present so the panel does not jump. Typing Q into a label field is not a lock.
+After one drawing action the editor switches to Select unless the Q lock is on when the action completes. A drawing action is one completed rectangle drag, one closed line chain, one placed door, one placed stair, one placed label, or one complete teleport pair. A green teleport half is a committed change that keeps the Teleport tool ready for its purple match. An open line chain does not switch. The switch keeps the action's status message. A small `Q lock: tool stays` row in the left panel lights while the lock is on. The row is always present so the panel does not jump. Typing Q into a label field is not a lock.
 
 Switching tools ends any open chain without committing it. A drag that was live restores the last committed snapshot.
 
@@ -133,15 +134,15 @@ Selection is a bounded set per object kind plus a primary reference. Walls are s
 - Plain click on an unselected object replaces the selection. Plain click on a selected object inside a multi-selection keeps the group and makes that object primary.
 - Shift-click adds the hit object and never removes one. Ctrl-click toggles it in or out.
 - A plain press within 7 screen pixels of a wall endpoint starts a corner drag. The level moves the shared vertex and every vertex that must follow, so attached walls stay orthogonal and the outline stays connected. Snap puts the corner on the grid; Snap objects instead aligns it to nearby wall lines and endpoints within 8 screen pixels. Select draws hollow squares at wall endpoints as handles.
-- Press `Ctrl+A` or choose Edit > Select All to select every wall, door, label, and stair on the active floor as whole objects.
+- Press `Ctrl+A` or choose Edit > Select All to select every wall, door, label, stair, and teleport on the active floor as whole objects.
 - Press `M` or tick **Marquee next drag** to arm one marquee. The next Select drag starts a marquee even when the press lands inside a closed shape, allowing a box over a nested inner room without moving the outer shape. The arm clears when the marquee starts. A drag on empty canvas still starts a marquee without arming.
 - Plain press on empty canvas clears the selection and the marked sections, then starts a marquee. Shift-press on empty canvas starts an additive marquee. Travel under 4 screen pixels is a click.
-- On marquee release, select whole non-wall objects inside the rectangle. Doors use segment intersection, labels and stairs use rect overlap. In **Partial** mode (the default) walls are never selected whole; the crossed part of every wall is marked as a section, clipped in wall parameters to the snapped box. A wall lying exactly on a box edge counts as inside, so a box drawn across the whole map picks up the outer walls too. In **Full** mode every wall the box touches is selected as a whole object and no sections are marked. The Select panel's **Mode** combo chooses Partial or Full.
+- On marquee release, select whole non-wall objects inside the rectangle. Doors use segment intersection, labels, stairs, and teleports use rect overlap. In **Full** mode (the default) every wall the box touches is selected as a whole object and no sections are marked; in **Partial** mode walls are never selected whole; the crossed part of every wall is marked as a section, clipped in wall parameters to the snapped box. A wall lying exactly on a box edge counts as inside, so a box drawn across the whole map picks up the outer walls too. The Select panel's **Mode** combo chooses Full or Partial.
 - Dragging a selected edge slides that edge, and every other selected edge, along its own normal. A corner shared by two selected edges takes both axes.
 - Dragging when the selection mixes kinds, or when the selected edges are exactly all the edges of one shape, moves everything rigidly: walls via `level_move_walls`, labels and stairs by their own move calls, and doors follow their host wall. Object snapping checks every moving wall endpoint and label or stair box edge on each axis, so the nearest side wins; grid snapping still measures the primary anchor.
 - A release without movement collapses a multi-selection to the pressed object.
 - There is no right-click menu. Right-click does nothing.
-- `Ctrl+D` duplicates the selection one grid cell diagonally. Wall shapes keep their closed flag, labels keep text and size, stairs keep every setting (direction, steps, flip, falloff, and both opacities), and doors are re-hosted on the duplicated wall with the same position and width. A selected door whose wall was not duplicated gets a duplicated open wall to sit on.
+- `Ctrl+D` duplicates the selection one grid cell diagonally. Wall shapes keep their closed flag, labels keep text and size, stairs keep every setting (direction, steps, flip, falloff, and both opacities), teleport halves keep their role and a shared fresh link, and doors are re-hosted on the duplicated wall with the same position and width. A selected door whose wall was not duplicated gets a duplicated open wall to sit on.
 - `Delete` or Edit > Delete removes every selected object in one history snapshot. Deleting a wall cascades its doors.
 - The marked sections are a `Span` list of wall id plus two ordered parameters, canonical per wall: intervals merge when they overlap and are cut from the far end back. Each section draws over its wall at double width in the accent colour with a square at each end.
 - `Delete` cuts every marked section through `level_cut_wall_span` in one history snapshot and reports the section and door counts. A selected door, label, or stair still deletes in the same press. Whole selected walls delete only when no section is marked.
@@ -171,17 +172,24 @@ At most one player record exists. The Player section at the bottom of the left p
 - The player turns toward each next waypoint as it moves. There is no turning-circle arc.
 - `C` recentres on the player at the current zoom. `Esc` stops the player. `P` returns to editing. The player position and heading are saved in the level.
 
+## Teleport
+
+The Teleport tool draws linked travel rectangles. The first drag places a green half (`#50fa7b`) and sets a pending link, then keeps the tool active. Drag again, on the same or another floor, to place the purple half (`#bd93f9`) with the same link; the pair completes and the tool returns to Select unless Q is locked. `Esc` or the panel's Cancel pair button drops a pending green half. A full marquee, Delete, drag, Ctrl+D, copy, and paste all understand teleport halves.
+
+Teleport rectangles draw only in edit mode, including their colour on the floor onion. They never draw in play mode. Entering either half moves the player to the centre of the other half. If the halves are on different floors, the single player marker moves to the destination floor and the floor selector follows. A hold flag ignores teleports until the player leaves the destination rectangle, so overlapping halves cannot ping-pong.
+
 ## Tool options in the left panel
 
-Below the six tool buttons and the Q lock row:
+Below the seven tool buttons and the Q lock row:
 
 - Grid size: combo 4, 8, 16, 32; default 8. A Snap toggle, default on. A Show grid toggle, default on. A Snap objects toggle, default on. The Grid display section has an opacity slider (0 to 1, default 0.18) and a colour picker (default `#333b45`).
-- Select: a **Marquee next drag** checkbox (same as pressing M), a **Mode** combo with Partial (default) and Full, and a hint that a wall corner drags to resize.
+- Select: a **Marquee next drag** checkbox (same as pressing M), a **Mode** combo with Full (default) and Partial, and a hint that a wall corner drags to resize.
 - Line: a hint.
 - Rectangle: a hint that overlapping rectangles union, while a rectangle fully inside another stays separate.
 - Door: a hint and a door width slider from `DOOR_MIN_WIDTH` to 200, default 10. New doors are 3 px thick.
 - Stairs: direction buttons, a steps slider, a Flip checkbox, a falloff combo (Linear, Ease in, Ease out, Smooth), faint and bright opacity sliders, and a hint. New runs default to Vertical, 10 steps, Smooth falloff, 0.00 min opacity, 0.68 max opacity, and Flip off.
 - Label: a size slider from 8 to 48.
+- Teleport: the pending pair number and a Cancel pair button while a green half waits for its match; otherwise a note that the next drag places green.
 
 There is no Fill palette.
 
@@ -198,11 +206,11 @@ Use `igInputText` with a stable `char` buffer in the editor. Do not use native f
 
 ## Undo
 
-`History` stores whole-level snapshots. The UI commits after each completed mutation: add wall, close chain, add or join a rectangle, place a door, add a label, add stairs, delete, and a finished drag or inspector edit. Do not commit every mouse move. Undo/redo records the five pool counts. If any count changed, the selection clears. If counts are equal, it prunes invalid references.
+`History` stores whole-level snapshots. The UI commits after each completed mutation: add wall, close chain, add or join a rectangle, place a door, add a label, add stairs, place a teleport half, delete, and a finished drag or inspector edit. Do not commit every mouse move. Undo/redo records the six pool counts. If any count changed, the selection clears. If counts are equal, it prunes invalid references.
 
 ## Keyboard summary
 
-1 to 6 tools, `Q` toggles the lock that keeps the drawing tool (and keeps the Line tool through `Esc`), `L` lock/unlock the selection, `M` arm the next marquee, `P` play mode, `C` recentre the player, `N` toggle the nav-cell overlay in edit mode, `Ctrl+A` select all, `Ctrl+D` duplicate, `Delete` cut the marked sections and delete selected objects, `Shift` plus click add to selection, `Ctrl` plus click toggle, drag a box on empty canvas to marquee (Partial marks sections, Full selects whole walls and objects), drag a wall corner or edge to resize, `Esc` cancel/deselect, `Enter` close, `Backspace` undo last chain wall, `F` fit, `G` toggle grid, `S` toggle grid snapping, `Shift+S` toggle object snapping, `Ctrl+Z/Y` undo/redo, `Ctrl+S/O` save/open, `H` help.
+1 to 7 tools, Up/Down changes floors in edit mode, `Q` toggles the lock that keeps the drawing tool (and keeps the Line tool through `Esc`), `L` lock/unlock the selection, `M` arm the next marquee, `P` play mode, `C` recentre the player, `N` toggle the nav-cell overlay in edit mode, `Ctrl+A` select all, `Ctrl+D` duplicate, `Delete` cut the marked sections and delete selected objects, `Shift` plus click add to selection, `Ctrl` plus click toggle, drag a box on empty canvas to marquee (Full selects whole walls and objects; Partial marks sections), drag a wall corner or edge to resize, `Esc` cancel/deselect, `Enter` close, `Backspace` undo last chain wall, `F` fit, `G` toggle grid, `S` toggle grid snapping, `Shift+S` toggle object snapping, `Ctrl+Z/Y` undo/redo, `Ctrl+S/O` save/open, `H` help.
 
 ## Acceptance checks
 
@@ -210,7 +218,7 @@ The UI owner must verify these on the real X11 window and report the commands an
 
 1. `./fibs build` builds with no warnings from `src/`.
 2. Load a legacy level with fills, a room polygon, and a coloured door. Screenshot shows faint walls, a white door, and a black interior. Save it and confirm fill 0, door colour 0, and no room record.
-3. Press 1 to 6 and confirm one tool button lights per key and key 7 changes nothing.
+3. Press 1 to 7 and confirm one tool button lights per key and key 8 changes nothing.
 4. Draw two overlapping rectangles. The saved level has one shape with exactly the boundary walls, no interior lines, and the union area.
 5. Reload that saved level and compare every wall record.
 6. Hover a wall with the Door tool and confirm the ghost. Click and confirm a white door at the panel width and projected point. Confirm the next click does not add a door.
@@ -218,6 +226,7 @@ The UI owner must verify these on the real X11 window and report the commands an
 8. Drag a stair with Flip set and confirm the saved flag. Toggle Flip in the inspector and confirm the saved flag changes.
 9. Lose focus during a line draft and confirm the editor redraws afterwards.
 10. Drag a box from above the top wall of a rectangle to below it and confirm the accent highlight on the crossed part. Press Delete and save. The level has five walls with a gap where the box crossed. A door inside the gap is gone and a door outside keeps its saved world centre. Drag a rectangle corner and confirm both walls at that corner share the new endpoint and every saved wall is still horizontal or vertical.
-11. On the 2F floor, choose Full mode and drag a box across every object. The inspector reports all 53 walls, 8 doors, 2 labels, and 5 stairs selected. Press Ctrl+A and confirm the same 68 objects. A Partial box drawn from the level bounds still marks all 53 walls and selects the 15 non-wall objects. Press Shift+S and confirm the Snap objects checkbox toggles with the status line.
+11. Draw a green teleport on one floor, switch floors with the Up/Down keys, and draw the purple match. Save and confirm both files carry the same link with opposite roles. Enter play mode inside one half and confirm the player and the single player marker move to the other half.
+12. On the 2F floor, choose Full mode and drag a box across every object. The inspector reports all 53 walls, 8 doors, 2 labels, and 5 stairs selected. Press Ctrl+A and confirm the same 68 objects. A Partial box drawn from the level bounds still marks all 53 walls and selects the 15 non-wall objects. Press Shift+S and confirm the Snap objects checkbox toggles with the status line.
 
 Screenshots go to `/tmp/ink-ribbon-six-*.png`. Do not commit them.

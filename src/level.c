@@ -144,6 +144,15 @@ static bool stairs_footprint_ok(Rect rect) {
            rect.max.y - rect.min.y >= STAIR_MIN_SIZE;
 }
 
+static bool teleport_rect_ok(Rect rect) {
+    if (!isfinite(rect.min.x) || !isfinite(rect.min.y) ||
+        !isfinite(rect.max.x) || !isfinite(rect.max.y)) {
+        return false;
+    }
+    return rect.max.x - rect.min.x >= TELEPORT_MIN_SIZE &&
+           rect.max.y - rect.min.y >= TELEPORT_MIN_SIZE;
+}
+
 static void copy_label_text(char* dst, const char* src) {
     if (!src) src = "";
     size_t n = strlen(src);
@@ -237,7 +246,7 @@ void level_init(Level* level) {
 bool level_is_empty(const Level* level) {
     return level->wall_count == 0 && level->door_count == 0 &&
            level->label_count == 0 && level->stairs_count == 0 &&
-           !level->player_present;
+           level->teleport_count == 0 && !level->player_present;
 }
 
 Rect level_bounds(const Level* level) {
@@ -261,6 +270,10 @@ Rect level_bounds(const Level* level) {
         Rect sr = level_stairs_rect(&level->stairs[i]);
         rect_grow(&r, &has, sr.min);
         rect_grow(&r, &has, sr.max);
+    }
+    for (int i = 0; i < level->teleport_count; i++) {
+        rect_grow(&r, &has, level->teleports[i].rect.min);
+        rect_grow(&r, &has, level->teleports[i].rect.max);
     }
     if (level->player_present) {
         rect_grow(&r, &has, level->player_pos);
@@ -1259,6 +1272,35 @@ bool level_move_stairs(Level* level, int stairs_index, Vec2 pos) {
     return true;
 }
 
+int level_add_teleport(Level* level, Rect rect, int link, bool green) {
+    if (level->teleport_count >= LEVEL_MAX_TELEPORTS) return -1;
+    if (link <= 0 || !teleport_rect_ok(rect)) return -1;
+    int index = level->teleport_count++;
+    level->teleports[index] = (Teleport){ rect, link, green, false };
+    return index;
+}
+
+bool level_delete_teleport(Level* level, int teleport_index) {
+    if (teleport_index < 0 || teleport_index >= level->teleport_count) {
+        return false;
+    }
+    memmove(&level->teleports[teleport_index],
+            &level->teleports[teleport_index + 1],
+            (size_t)(level->teleport_count - teleport_index - 1) *
+                sizeof(Teleport));
+    level->teleport_count--;
+    return true;
+}
+
+bool level_set_teleport_rect(Level* level, int teleport_index, Rect rect) {
+    if (teleport_index < 0 || teleport_index >= level->teleport_count) {
+        return false;
+    }
+    if (!teleport_rect_ok(rect)) return false;
+    level->teleports[teleport_index].rect = rect;
+    return true;
+}
+
 bool level_place_player(Level* level, Vec2 pos, float heading) {
     if (!level || !isfinite(pos.x) || !isfinite(pos.y) ||
         !isfinite(heading)) {
@@ -1345,6 +1387,12 @@ bool level_save(const Level* level, const char* path, LevelError* err) {
                      s->pos.x, s->pos.y, (int)s->dir, s->steps,
                      s->width, s->length, s->bottom ? 1 : 0, (int)s->fade,
                      s->min_alpha, s->max_alpha) >= 0;
+    }
+    for (int i = 0; ok && i < level->teleport_count; i++) {
+        const Teleport* t = &level->teleports[i];
+        ok = fprintf(f, "teleport %d %d %.3f %.3f %.3f %.3f\n",
+                     t->link, t->green ? 1 : 0, t->rect.min.x, t->rect.min.y,
+                     t->rect.max.x, t->rect.max.y) >= 0;
     }
     if (ok && level->player_present) {
         ok = fprintf(f, "player %.3f %.3f %.4f\n", level->player_pos.x,
@@ -1658,6 +1706,28 @@ bool level_load(Level* level, const char* path, LevelError* err) {
                 (Stairs){ box.min, width, length, kept_steps, (StairsDir)dir,
                           bottom != 0, (StairFade)fade, min_alpha, max_alpha,
                           false };
+        } else if (strcmp(tag, "teleport") == 0) {
+            int link = 0, green = 0;
+            float x0, y0, x1, y1;
+            if (!read_int(&save, &link) || !read_int(&save, &green) ||
+                !read_float(&save, &x0) || !read_float(&save, &y0) ||
+                !read_float(&save, &x1) || !read_float(&save, &y1) ||
+                next_token(&save)) {
+                ok = fail_line(err, line_no, "malformed teleport record");
+                break;
+            }
+            Rect rect = { { x0, y0 }, { x1, y1 } };
+            if (link <= 0 || (green != 0 && green != 1) ||
+                !teleport_rect_ok(rect)) {
+                ok = fail_line(err, line_no, "bad teleport record");
+                break;
+            }
+            if (tmp.teleport_count >= LEVEL_MAX_TELEPORTS) {
+                ok = fail_line(err, line_no, "too many teleports");
+                break;
+            }
+            tmp.teleports[tmp.teleport_count++] =
+                (Teleport){ rect, link, green != 0, false };
         } else if (strcmp(tag, "player") == 0) {
             float x = 0, y = 0, heading = 0;
             if (!read_float(&save, &x) || !read_float(&save, &y) ||

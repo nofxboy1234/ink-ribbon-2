@@ -15,8 +15,8 @@ graph under arbitrary wall edits.
 
 ## Shape
 
-One pointer-free `Level` document of five typed pools: shapes, walls, doors,
-labels, stairs. Every pool has a fixed capacity and a live count. A whole
+One pointer-free `Level` document of six typed pools: shapes, walls, doors,
+labels, stairs, teleports. Every pool has a fixed capacity and a live count. A whole
 document copy is a struct assignment, which makes snapshot undo and
 load-after-validate trivial.
 
@@ -47,7 +47,17 @@ points at a dead host.
 Labels and stairs are independent placed objects. The stair footprint is an
 explicit min-corner box, so its edges can be dragged, and `dir`, `steps`, the
 fade-end flag, the falloff curve, and the faint/bright end opacities are stored
-fields rather than derived UI state. Every object also carries a session-only
+fields rather than derived UI state.
+
+A teleport half is a rectangle, a positive shared `link`, and a `green` role.
+Both floors of a pair carry the same link but opposite roles. Each floor stores
+its own halves, so a link may span floor files. The editor draws them only in
+edit mode: green `#50fa7b` for the first half and purple `#bd93f9` for its
+match. In play mode the rectangles are invisible and act as trigger volumes;
+entering either moves the player to the centre of the opposite half. If the
+halves are on different floors, ownership of the single player marker moves
+with the player and the viewed floor follows. A hold flag keeps an overlapping
+pair from bouncing the player back before it leaves the destination rectangle. Every object also carries a session-only
 `locked` flag; it is not serialized, but it rides along with the object through
 array shifts and undo snapshots. Older stair records omit the last three,
 so they load with the linear 0.18/0.68 default.
@@ -166,8 +176,8 @@ files still load.
 
 ## Fixed interaction choices
 
-The shipped UI has six tools: Select, Line, Rectangle, Door, Stairs, and Label,
-on keys 1 to 6, with Select as the default. A completed drawing action returns
+The shipped UI has seven tools: Select, Line, Rectangle, Door, Stairs, Label,
+and Teleport, on keys 1 to 7, with Select as the default. A completed drawing action returns
 the tool to Select unless the Q lock is on. The Q lock row in the left panel
 shows the locked state. `Esc` keeps a locked drawing tool active. One action is a closed chain, a completed rectangle or stair drag, a
 placed door, or a placed label. An open chain is not an action.
@@ -183,7 +193,8 @@ Selection is UI state in `editor.c`, not part of `Level`. It is four bounded
 per-kind sets plus a primary reference. Walls are selected as edges, and
 hitting a wall selects that edge; clicking inside a closed shape selects all of
 its edges. Shift-click adds, Ctrl-click toggles, a box replaces or adds, and
-Delete removes every selected object in one snapshot. Partial marquee mode skips
+Delete removes every selected object in one snapshot. Full marquee mode is the
+default and selects whole walls and objects. Partial mode skips
 whole walls and instead marks the crossed part of each wall as a canonical
 `Span` list, so Delete cuts every marked section through
 `level_cut_wall_span` in that same snapshot. Full mode selects every wall the
@@ -229,7 +240,7 @@ active and either snap toggle is on.
 
 ## Tradeoffs
 
-- Fixed capacities (512 shapes, 512 walls, 256 doors, 128 labels, 64 stairs) are
+- Fixed capacities (512 shapes, 512 walls, 256 doors, 128 labels, 64 stairs, 64 teleports) are
   enough for a floor plan and keep the format and snapshots simple. Capacity
   failure is reported in the status line.
 - The union loses which rectangles formed a shape. The outline and the area
