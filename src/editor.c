@@ -1799,11 +1799,26 @@ static int stair_approach_cell(const Editor* e, Vec2 goal, int* out_cell) {
     if (!have_run) return 0;
     if (rect_contains(run, e->level.player_pos)) return 0;
 
+    /* Start at the far end of the run, behind the flight direction, so the
+       walk crosses the handoff box while moving the way the flight expects.
+       The near end would drop the player inside the box from the wrong side,
+       and the direction check would then refuse the handoff. */
     Vec2 approach = center;
-    if (center.y < (run.min.y + run.max.y) * 0.5f) {
-        approach = v2((run.min.x + run.max.x) * 0.5f, run.min.y + 6.0f);
-    } else {
-        approach = v2((run.min.x + run.max.x) * 0.5f, run.max.y - 6.0f);
+    float mid_x = (run.min.x + run.max.x) * 0.5f;
+    float mid_y = (run.min.y + run.max.y) * 0.5f;
+    switch (best->dir) {
+        case STAIR_FLIGHT_NORTH:
+            approach = v2(mid_x, run.max.y - 6.0f);
+            break;
+        case STAIR_FLIGHT_SOUTH:
+            approach = v2(mid_x, run.min.y + 6.0f);
+            break;
+        case STAIR_FLIGHT_EAST:
+            approach = v2(run.min.x + 6.0f, mid_y);
+            break;
+        case STAIR_FLIGHT_WEST:
+            approach = v2(run.max.x - 6.0f, mid_y);
+            break;
     }
     int cell = nav_cell_at_world(&e->nav, approach);
     if (!nav_cell_is_open(&e->nav, cell)) {
@@ -2252,6 +2267,15 @@ static void update_player(Editor* e, float dt) {
         e->player_path_index++;
     }
     if (e->player_path_index >= e->player_path_count) {
+        /* Finish exactly on the last cell centre. Stopping within the 0.6
+           arrival tolerance can leave the player a few units short of a
+           landing handoff box, so the flight never sees the final step. */
+        Vec2 last = e->player_path[e->player_path_count - 1];
+        if (v2_dist(pos, last) <= 0.75f) {
+            pos = last;
+            level->player_pos = pos;
+            try_stair_transition(e, level, start_pos, pos);
+        }
         e->player_moving = false;
         e->player_pivot = false;
         e->player_path_count = 0;
