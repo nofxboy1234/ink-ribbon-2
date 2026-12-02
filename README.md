@@ -3,8 +3,9 @@
 A native 2D level editor for floor-plan style maps, written in C with sokol and
 Dear ImGui. It has one look: white lines on a near-black canvas. Walls and stair
 treads draw faint, doors draw white, and nothing is filled. The only colour is
-the edit-only teleport guide: a Dracula-green half and its purple match. The
-only tools are Select, Line, Rectangle, Door, Stairs, Label, and Teleport.
+the edit-only travel guides: a Dracula-green teleport half with its purple
+match, plus cyan stair-flight entry boxes and orange landing crosses. The only
+tools are Select, Line, Rectangle, Door, Stairs, Label, and Teleport.
 
 The editor loads `levels/re2-library.lvl` (3F) on startup. That file is rebuilt
 from the reference floor plan and matches it one reference pixel per world
@@ -66,8 +67,9 @@ The built executables live in `.fibs/dist/<config>/`; `./fibs config --get` prin
 ## What you can do
 
 - Press 1 to 7 for Select, Line, Rectangle, Door, Stairs, Label, and Teleport. After a drawing action the editor returns to Select. Hold Q while the action completes to keep the tool.
+- Stair flights are drawn as cyan entry boxes with a travel arrow and a floor-state label, plus an orange cross at the landing. They are authored in the level file and are not selectable objects yet. In play mode, press D to reveal them alongside the teleport guides.
 - Draw a teleport with the Teleport tool. The first drag places a Dracula-green rectangle and leaves the tool ready; the next click places a Dracula-purple match of exactly the same size on any floor. Touching either half in play mode transfers the player’s offset and heading from the source centre to the target centre, so the walk carries straight through; overlaid halves such as a stairwell produce no visible jump. The remaining route and queued waypoints translate with the player. When the halves are offset, the camera pans smoothly to the destination like C recentring; when they overlap, it stays still. Floors switch when the halves are on different levels. Each half shows its pair number in its border colour at the rectangle centre. Teleport rectangles draw in edit mode only. Esc cancels a half-finished pair.
-- In edit mode the Up and Down arrow keys move between 1F, 2F, and 3F without changing the camera zoom. The order wraps: Up from 3F goes to 1F, and Down from 1F goes to 3F.
+- In edit mode the Up and Down arrow keys move between 1F, 2F, and 3F without changing the camera zoom. The order wraps: Up from 3F goes to 1F, and Down from 1F goes to 3F. In play mode, walk into a stair-flight entry in the direction of its arrow to cross the top-right switchback.
 - Drag a rectangle with the Rectangle tool. A rectangle that overlaps or shares an edge with a shape joins it. The outline is rebuilt as one closed loop, so a plus or L shaped room built from several rectangles has no interior lines and no doubled walls. A rectangle that only touches a corner starts a new shape, and a rectangle drawn fully inside another stays as a separate nested outline.
 - Hover a wall with the Door tool. A white ghost shows the door at the panel width, centred on the point projected onto the wall and snapped along it. Click to place the door. Drag either end with Select to change its length.
 - Drag a rectangle with the Stairs tool. New runs start Vertical, Smooth, and 0.00 min opacity; the run takes the panel's direction, step count, falloff, and faint/bright opacities. Flip reverses which end the tread fade starts from, and all of it is saved with the level. Drag any stair edge with Select to resize the footprint.
@@ -138,10 +140,17 @@ can never hold two players across the loaded floors. A cross-floor teleport
 moves that single marker with the player.
 Clicking a floor tab only changes the view: the marker is drawn on the floor that owns it and is absent everywhere
 else, and the camera fits the viewed floor when the player is elsewhere.
-Walking on a stair run is ordinary movement and never changes floors: the
-player stays in the document that owns the marker, whether the route crosses
-the west stairwell, the main-hall flights, the library stair, or the east
-stair. **Place player** in edit mode moves ownership to the current floor.
+Stair treads are ordinary walkable geometry, but the top-right switchback also
+carries authored directed flights. Each flight has an entry box at its foot,
+a required travel direction, and a landing spot on its destination, which may
+be a real floor or the half landing between two floors. Walking into the foot
+of the northbound flight on 1F reaches the half landing; walking south from
+there reaches 2F, and the same pair repeats from 2F to 3F. The return trip uses
+the opposite flights, so the player can travel 1F, 2F, and 3F without leaving
+the stairwell. A flight ends the current walk at its landing; click again to
+continue on the new floor. The west stairwell, main-hall flights, library
+stair, and other east flights stay ordinary movement. **Place player** in edit mode moves
+ownership to the current floor.
 
 Reference linework that should draw without blocking movement is stored as a
 detail wall: an optional seventh field `1` on a `wall` record. The 1F balcony
@@ -153,6 +162,15 @@ Teleport halves are stored as `teleport <link> <green> <x0> <y0> <x1> <y1>`.
 Positive link ids are shared by the green and purple halves, which may live in
 different floor files. `green` is 1 for the green half and 0 for the purple
 half.
+
+Stair flights are stored as
+`stair_flight <from_floor> <from_mid> <to_floor> <to_mid> <dir> <x0> <y0> <x1> <y1> <exit_x> <exit_y>`.
+Floor indices run 0 for 1F to 2 for 3F, and a `mid` flag of 1 means the half
+landing between that floor and the next one up. `dir` is 0 north, 1 east,
+2 south, 3 west. The entry box is the trigger at the foot of the flight, and
+the exit point is where the player lands. Each flight lives in the document
+that owns its `from` state: mid-to-upper flights therefore live on the lower
+floor, while upper-to-mid flights live on the upper floor.
 
 Level files may carry navigation-only openings as a sixth door field:
 `door 0 <wall> <t> <width> 1`. The reference has archways and open room passages
@@ -178,7 +196,7 @@ or write `0`. Older files with five fields still load.
 | Drag on empty canvas | Marquee select; Full (default) selects whole walls and objects, Partial marks crossed wall sections. Shift adds to the selection |
 | M | Arm the next marquee so it can start inside a closed shape |
 | P | Toggle play mode; click to queue waypoints, double-click to walk |
-| D | In play mode, toggle debug drawing of teleport rectangles |
+| D | In play mode, toggle debug drawing of teleport rectangles and stair flights |
 | C | Recentre the camera on the player at the current zoom |
 | Esc | In play mode, stop the player and clear queued waypoints |
 | Ctrl+S | Save, including in play mode; it does not toggle Snap |
@@ -242,8 +260,9 @@ the first placement can go inside a hybrid room that no single shape closes.
 Door spans are cut out of every collinear wall they sit on, so doors are
 passable; stair treads are not walls, while stair-side rails and walls still
 block. Stair ends stay open so a run can be climbed, and a rectangle/line
-segment that would cut through a rail or solid wall is rejected. Stairs are
-drawn and walked over like any other open floor; they do not switch levels. A*
+segment that would cut through a rail or solid wall is rejected. Stair treads
+are drawn and walked over like any other open floor; only an authored stair
+flight changes levels. A*
 uses 8-way movement and forbids corner cutting; every grid link must keep the player radius clear of the real wall spans. The raw cell chain is line-of-sight filtered, then every corner is rounded with its own quadratic arc chosen as wide as clearance allows. Door crossings are centred by bending a window of the route toward the door axis before the crossing point is inserted, so the path passes through the centre without a local S-bend; a perpendicular approach/exit is used only when the crossing is still far off centre. Every final segment is validated, so the path cannot graze a wall or cut a corner. The player turns toward each next waypoint, with no turning-circle arc and no turning ring.
 
 The camera follows the player while walking but only changes its centre: zoom is
@@ -321,7 +340,7 @@ Only `main.c` and `editor.c` include sokol or ImGui headers. The `test_level` ta
 - Walls are horizontal or vertical only, and an edge slides only along its normal, so a wall cannot be dragged diagonally or turned into a diagonal. Deleting an edge cascades its doors and reopens the shape if the loop breaks.
 - The union rebuilds a shape from its current outline, not from the rectangles that formed it.
 - A union drops a door whose wall becomes interior. The status strip reports how many doors were dropped.
-- Fixed capacities are 512 shapes, 512 walls, 256 doors, 128 labels, 64 stair runs, and 64 teleport halves. A capacity failure is reported in the status strip.
+- Fixed capacities are 512 shapes, 512 walls, 256 doors, 128 labels, 64 stair runs, 64 teleport halves, and 64 stair flights. A capacity failure is reported in the status strip.
 - One floor set is open at a time. New and Open collapse back to a single level and do not ask before discarding unsaved changes. The clipboard is in memory only and is not saved with a level. There is no native file dialog.
 - Group drag moves walls, labels, and stairs. Doors follow their host walls, so a selected door whose wall is not selected stays put. A single selected door slides along its wall instead.
 - Locks are session-only. They are not written to the level file and are cleared by opening or creating a level.

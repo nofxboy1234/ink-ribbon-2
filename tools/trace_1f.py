@@ -412,7 +412,7 @@ def _components(segments):
 def build(source_pixels: bool = False) -> list[str]:
     segments = _stitch(_segments())
     groups = _components(segments)
-    lines = ["ink-level 3"]
+    lines = ["ink-level 4"]
     for sid, group in enumerate(groups, start=1):
         lines.append(f"shape {sid} 0 0")
     wid = 1

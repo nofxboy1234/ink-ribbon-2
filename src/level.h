@@ -13,6 +13,8 @@
 #define LEVEL_MAX_LABELS 128
 #define LEVEL_MAX_STAIRS 64
 #define LEVEL_MAX_TELEPORTS 64
+#define LEVEL_MAX_STAIR_FLIGHTS 64
+#define LEVEL_MAX_FLOORS 3
 #define LEVEL_LABEL_LEN 64
 #define LEVEL_ONION_PATH_LEN 512
 
@@ -114,6 +116,33 @@ typedef struct {
     bool locked;
 } Teleport;
 
+/* A stair flight is one directed segment of a switchback stairwell. The two
+   flights of a dog-leg share a mid-level landing, so a flight may start or end
+   on the half landing between a floor and the one above it. `from_floor` and
+   `to_floor` are absolute floor indices; `from_mid` and `to_mid` say that the
+   endpoint is that half landing instead of the floor itself. An entry zone at
+   the foot of the flight plus a required travel direction prevents a player
+   standing on the landing from taking the wrong flight. `exit` is the clear
+   landing spot on the destination. */
+typedef enum {
+    STAIR_FLIGHT_NORTH = 0,
+    STAIR_FLIGHT_EAST = 1,
+    STAIR_FLIGHT_SOUTH = 2,
+    STAIR_FLIGHT_WEST = 3,
+} StairFlightDir;
+
+#define STAIR_FLIGHT_MIN_SIZE 2.0f
+
+typedef struct {
+    int from_floor;
+    int to_floor;
+    bool from_mid;
+    bool to_mid;
+    StairFlightDir dir;
+    Rect entry;
+    Vec2 exit;
+} StairFlight;
+
 /* Reference overlays belong to the floor document so saving and reopening a
    level restores the same skins. The image fit and transform are stored in
    world units; the path is the last field so it may contain spaces. */
@@ -151,6 +180,9 @@ typedef struct {
 
     Teleport teleports[LEVEL_MAX_TELEPORTS];
     int teleport_count;
+
+    StairFlight stair_flights[LEVEL_MAX_STAIR_FLIGHTS];
+    int stair_flight_count;
     /* At most one player marker. heading is radians, 0 = up (-y). */
     bool player_present;
     Vec2 player_pos;
@@ -275,6 +307,26 @@ bool level_delete_stairs(Level* level, int stairs_index);
 int level_add_teleport(Level* level, Rect rect, int link, bool green);
 bool level_delete_teleport(Level* level, int teleport_index);
 bool level_set_teleport_rect(Level* level, int teleport_index, Rect rect);
+
+/* Adds one directed flight of a switchback stairwell. Floor indices must be in
+   range and the from/to state must change; an endpoint marked mid is the half
+   landing between its floor and the next one up. The entry box must be at least
+   STAIR_FLIGHT_MIN_SIZE on both axes and exit must be finite. */
+int level_add_stair_flight(Level* level, int from_floor, bool from_mid,
+                           int to_floor, bool to_mid, StairFlightDir dir,
+                           Rect entry, Vec2 exit);
+bool level_delete_stair_flight(Level* level, int stair_flight_index);
+/* Unit vector for a flight direction, in world axes (+y is south). */
+Vec2 level_stair_flight_dir_vec(StairFlightDir dir);
+/* Index of the flight a walk from `from` to `to` triggers while the player is
+   on `floor`, or -1. A flight matches when its from-state equals the player's
+   floor and mid flag, `to` lies in its entry box, and the step moves along its
+   required direction. Iterates newest first. */
+int level_stair_flight_hit(const Level* level, int floor, bool mid, Vec2 from,
+                           Vec2 to);
+/* True when p lies in any flight entry zone. Play mode uses this to clear the
+   arrival lock once the player has stepped clear of every trigger. */
+bool level_stair_flight_entry_at(const Level* level, Vec2 p);
 bool level_set_stairs(Level* level, int stairs_index, StairsDir dir, int steps);
 bool level_set_stairs_fade(Level* level, int stairs_index, StairFade fade,
                            float min_alpha, float max_alpha);

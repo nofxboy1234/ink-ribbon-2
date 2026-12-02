@@ -138,15 +138,31 @@ stairwell, the main-hall flights, the library stair, and the east stair
 therefore share world rectangles across floors; the core tests assert those
 overlaps.
 
-A stair run is ordinary walkable geometry, not a floor transition. Walking over
-its treads keeps the player in the active floor's `Level`, even when the run
-sits on a shared stairwell rectangle.
+A stair run is ordinary walkable geometry. Walking over its treads alone never
+changes floors. The top-right switchback adds an explicit `StairFlight` layer on
+top of the two tread rectangles: a directed segment with a `from` floor state,
+a `to` floor state, an entry box, a required travel direction, and an exit
+point. The two flights of one dog-leg meet at a half landing, represented by a
+`mid` flag instead of a separate level document. `Editor.player_mid` records
+that the marker is on the half landing above `player_floor`, and the marker
+stays in that lower floor's `Level`, so no extra document or save record is
+needed. A flight lives in the document that owns its `from` state: the
+mid-to-upper flight therefore lives on the lower floor, while the
+upper-to-mid flight lives on the upper floor. The floor state and entry box
+together disambiguate the flights that share the same stairwell rectangle, so
+walking north through the foot of the left flight climbs and walking north
+through the foot of the right flight descends. A movement direction check
+rejects a sideways step or a walk out of the flight. After a transition an
+arrival lock survives until the player leaves every entry box, so a landing
+trigger cannot fire the opposite flight immediately. This is what connects 1F,
+2F, and 3F at the top-right stairwell; all other stair runs remain ordinary
+walkable geometry.
 
 The player marker is owned by one floor (`Editor.player_floor`) and stored only
 in that floor's `Level`. Switching the viewed floor only swaps documents; it
 does not copy or move the player, so the marker is never shown on a floor the
-player has not reached. The only way to move ownership is the explicit Place
-player action. A walk belongs to the owning floor too: while another floor is
+player has not reached. Ownership moves through a stair flight or a teleport,
+or through the explicit Place player action. A walk belongs to the owning floor too: while another floor is
 viewed the player keeps advancing in that floor's stored `Level`, and the
 active document catches up when the player's floor is shown again. In play mode
 a click on a floor that does not own the player is refused with the owner
@@ -246,7 +262,7 @@ active and either snap toggle is on.
 
 ## Tradeoffs
 
-- Fixed capacities (512 shapes, 512 walls, 256 doors, 128 labels, 64 stairs, 64 teleports) are
+- Fixed capacities (512 shapes, 512 walls, 256 doors, 128 labels, 64 stairs, 64 teleports, 64 stair flights) are
   enough for a floor plan and keep the format and snapshots simple. Capacity
   failure is reported in the status line.
 - The union loses which rectangles formed a shape. The outline and the area

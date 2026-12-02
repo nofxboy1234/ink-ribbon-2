@@ -218,7 +218,7 @@ def wall_segments(loop):
         yield loop[i], loop[(i + 1) % n]
 
 def build():
-    lines = ["ink-level 3"]
+    lines = ["ink-level 4"]
     shapes = []
     walls = []  # (sid, a, b, detail)
     sid = 0

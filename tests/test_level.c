@@ -617,6 +617,116 @@ static void test_teleports(void) {
     remove(path);
 }
 
+static void test_stair_flights(void) {
+    Level level;
+    level_init(&level);
+    check(level_is_empty(&level), "a new level is empty before a stair flight");
+
+    Rect foot = { { 100, 100 }, { 120, 108 } };
+    Rect head = { { 100, 80 }, { 120, 88 } };
+    check(level_add_stair_flight(&level, 0, false, 0, true,
+                                 STAIR_FLIGHT_NORTH, foot, v2(110, 60)) == 0,
+          "add a lower-to-mid flight");
+    check(level_add_stair_flight(&level, 0, true, 1, false,
+                                 STAIR_FLIGHT_SOUTH, head, v2(110, 140)) == 1,
+          "add a mid-to-upper flight");
+    check(level.stair_flight_count == 2 &&
+              level.stair_flights[0].from_floor == 0 &&
+              level.stair_flights[0].to_mid &&
+              level.stair_flights[1].from_mid &&
+              level.stair_flights[1].to_floor == 1,
+          "flights keep their floor states and directions");
+    check(!level_is_empty(&level), "a stair flight makes the level non-empty");
+
+    Rect bounds = level_bounds(&level);
+    check(nearv(bounds.min, v2(100, 60)) && nearv(bounds.max, v2(120, 140)),
+          "flight entries and exits contribute to level bounds");
+
+    Level snapshot = level;
+    check(level_add_stair_flight(&level, 0, false, 0, false,
+                                 STAIR_FLIGHT_NORTH, foot, v2(0, 0)) == -1,
+          "reject a flight that does not change floor state");
+    check(level_add_stair_flight(&level, 3, false, 2, true,
+                                 STAIR_FLIGHT_NORTH, foot, v2(0, 0)) == -1,
+          "reject a flight with an out-of-range floor");
+    check(level_add_stair_flight(&level, 0, true, 2, false,
+                                 STAIR_FLIGHT_NORTH, foot, v2(0, 0)) == -1,
+          "reject a mid flight that skips a floor");
+    check(level_add_stair_flight(&level, 0, false, 1, false,
+                                 STAIR_FLIGHT_NORTH,
+                                 (Rect){ { 0, 0 }, { 1, 30 } }, v2(0, 0)) ==
+              -1,
+          "reject a flight whose entry is too small");
+    check(level_add_stair_flight(&level, 0, false, 1, false,
+                                 (StairFlightDir)9, foot, v2(0, 0)) == -1,
+          "reject a flight with an unknown direction");
+    check(memcmp(&level, &snapshot, sizeof level) == 0,
+          "rejected flight adds leave the level byte-identical");
+
+    Vec2 north = level_stair_flight_dir_vec(STAIR_FLIGHT_NORTH);
+    Vec2 south = level_stair_flight_dir_vec(STAIR_FLIGHT_SOUTH);
+    check(nearv(north, v2(0, -1)) && nearv(south, v2(0, 1)),
+          "flight directions map to world axes");
+
+    check(level_stair_flight_hit(&level, 0, false, v2(110, 120), v2(110, 104)) ==
+              0,
+          "a northbound step into the foot triggers the flight");
+    check(level_stair_flight_hit(&level, 0, false, v2(110, 104), v2(110, 120)) ==
+              -1,
+          "a southbound step out of the foot does not trigger");
+    check(level_stair_flight_hit(&level, 0, true, v2(110, 90), v2(110, 84)) ==
+              -1,
+          "a step through the wrong entry box does not trigger");
+    check(level_stair_flight_hit(&level, 2, false, v2(110, 120), v2(110, 104)) ==
+              -1,
+          "a trigger on the wrong floor does not fire");
+
+    char path[256];
+    snprintf(path, sizeof path, "/tmp/ink_ribbon_stair_flight_%ld.lvl",
+             (long)getpid());
+    LevelError err;
+    check(level_save(&level, path, &err), "save a level with stair flights");
+    FILE* f = fopen(path, "rb");
+    char file[4096] = { 0 };
+    if (f) {
+        size_t got = fread(file, 1, sizeof file - 1, f);
+        file[got] = '\0';
+        fclose(f);
+    }
+    check(strstr(file, "stair_flight 0 0 0 1 0 100.000 100.000 120.000 "
+                       "108.000 110.000 60.000\n") != NULL,
+          "save writes the flight floor state, direction, entry, and exit");
+
+    Level loaded;
+    level_init(&loaded);
+    check(level_load(&loaded, path, &err), "load a level with stair flights");
+    check(loaded.stair_flight_count == 2 &&
+              loaded.stair_flights[0].from_floor == 0 &&
+              loaded.stair_flights[0].to_mid &&
+              loaded.stair_flights[1].from_mid &&
+              loaded.stair_flights[1].dir == STAIR_FLIGHT_SOUTH &&
+              nearv(loaded.stair_flights[1].exit, v2(110, 140)),
+          "stair flights round-trip through save and load");
+    check(level_delete_stair_flight(&loaded, 0) &&
+              loaded.stair_flight_count == 1,
+          "delete the first stair flight");
+    check(!level_delete_stair_flight(&loaded, 9),
+          "delete stair flight rejects a bad index");
+    remove(path);
+
+    const char* old_path = "/tmp/ink_ribbon_stair_flight_v3.lvl";
+    check(write_text_file(old_path,
+                          "ink-level 3\n"
+                          "stair_flight 0 0 0 1 0 100.000 100.000 120.000 "
+                          "108.000 110.000 60.000\n"),
+          "write a version 3 fixture with a stair flight");
+    Level old;
+    level_init(&old);
+    check(!level_load(&old, old_path, &err),
+          "stair flights require the version 4 format");
+    remove(old_path);
+}
+
 static void test_stairs_flip(void) {
     Level level;
     level_init(&level);
@@ -692,10 +802,10 @@ static void test_save_load(void) {
     char file[8192] = { 0 };
     if (f) {
         if (fgets(first, sizeof first, f)) {
-            check(strcmp(first, "ink-level 3\n") == 0,
-                  "saved file starts with ink-level 3");
+            check(strcmp(first, "ink-level 4\n") == 0,
+                  "saved file starts with ink-level 4");
         } else {
-            check(false, "saved file starts with ink-level 3");
+            check(false, "saved file starts with ink-level 4");
         }
         rewind(f);
         size_t got = fread(file, 1, sizeof file - 1, f);
@@ -1432,8 +1542,8 @@ static void test_save_load_shapes(void) {
         file[got] = '\0';
         fclose(f);
     }
-    check(strncmp(file, "ink-level 3\n", 12) == 0,
-          "shape save starts with ink-level 3");
+    check(strncmp(file, "ink-level 4\n", 12) == 0,
+          "shape save starts with ink-level 4");
     check(strstr(file, "shape 1 1 0\n") != NULL,
           "shape save writes the closed flag and the legacy fill column as 0");
     check(strstr(file, "wall 1 1 0.000 0.000 100.000 0.000\n") != NULL,
@@ -2094,6 +2204,52 @@ int matching_stair(const Level* a, int ai, const Level* b) {
     return best;
 }
 
+/* Pick a cell in the largest walkable region. Without a player marker, the
+   old "first open cell" seed could land in a tiny enclosed fixture and make
+   every stair look unreachable; the largest region is the map's real walk
+   area. */
+static int largest_walk_region_cell(const NavGrid* nav) {
+    static int component[NAV_MAX_CELLS];
+    static int queue[NAV_MAX_CELLS];
+    static const int dx[8] = { 1, -1, 0, 0, 1, -1, 1, -1 };
+    static const int dy[8] = { 0, 0, 1, -1, -1, -1, 1, 1 };
+    int total = nav->cols * nav->rows;
+    for (int i = 0; i < total; i++) component[i] = 0;
+    int best_cell = -1;
+    int best_size = 0;
+    int region = 0;
+    for (int seed = 0; seed < total; seed++) {
+        if (!nav_cell_is_open(nav, seed) || component[seed]) continue;
+        region++;
+        int head = 0, tail = 0, size = 0;
+        queue[tail++] = seed;
+        component[seed] = region;
+        while (head < tail) {
+            int cell = queue[head++];
+            size++;
+            int x = cell % nav->cols;
+            int y = cell / nav->cols;
+            for (int d = 0; d < 8; d++) {
+                if (!(nav->links[cell] & (1u << d))) continue;
+                int nx = x + dx[d];
+                int ny = y + dy[d];
+                if (nx < 0 || ny < 0 || nx >= nav->cols || ny >= nav->rows) {
+                    continue;
+                }
+                int next = ny * nav->cols + nx;
+                if (!nav_cell_is_open(nav, next) || component[next]) continue;
+                component[next] = region;
+                queue[tail++] = next;
+            }
+        }
+        if (size > best_size) {
+            best_size = size;
+            best_cell = seed;
+        }
+    }
+    return best_cell;
+}
+
 static void test_floors(void) {
     Level f1, f2, f3;
     check(load_floor("levels/re2-library-1f.lvl", &f1), "loads the 1F floor");
@@ -2116,12 +2272,7 @@ static void test_floors(void) {
         if (level->player_present) {
             start = nav_cell_at_world(nav, level->player_pos);
         } else {
-            for (int i = 0; i < nav->cols * nav->rows; i++) {
-                if (nav_cell_is_open(nav, i)) {
-                    start = i;
-                    break;
-                }
-            }
+            start = largest_walk_region_cell(nav);
         }
         check(nav_cell_is_open(nav, start), "floor has a walkable start cell");
         int reachable = 0;
@@ -2158,6 +2309,137 @@ static void test_floors(void) {
           "every 2F stair registers with a neighbouring floor");
 }
 
+/* Walk the top-right switchback in both directions through the authored
+   flight records. Each step supplies the actual movement segment, so this
+   exercises the same state-and-direction test play mode uses. */
+static void test_stair_flight_network(void) {
+    Level floors[3];
+    check(load_floor("levels/re2-library-1f.lvl", &floors[0]),
+          "loads the 1F flight document");
+    check(load_floor("levels/re2-library-2f.lvl", &floors[1]),
+          "loads the 2F flight document");
+    check(load_floor("levels/re2-library.lvl", &floors[2]),
+          "loads the 3F flight document");
+    check(floors[0].stair_flight_count == 3 &&
+              floors[1].stair_flight_count == 4 &&
+              floors[2].stair_flight_count == 1,
+          "the top-right switchback has all eight directed flights");
+
+    NavGrid navs[3];
+    bool nav_ok[3];
+    for (int i = 0; i < 3; i++) {
+        nav_ok[i] = nav_build(&navs[i], &floors[i], NAV_CELL_SIZE, 3.2f);
+        check(nav_ok[i], "flight floor nav grid builds");
+    }
+
+    bool all_entries_open = true;
+    bool all_exits_open = true;
+    for (int i = 0; i < 3; i++) {
+        for (int k = 0; k < floors[i].stair_flight_count; k++) {
+            const StairFlight* f = &floors[i].stair_flights[k];
+            Vec2 entry = v2((f->entry.min.x + f->entry.max.x) * 0.5f,
+                            (f->entry.min.y + f->entry.max.y) * 0.5f);
+            int ec = nav_cell_at_world(&navs[i], entry);
+            if (!nav_cell_is_open(&navs[i], ec)) all_entries_open = false;
+            int dc = nav_cell_at_world(&navs[f->to_floor], f->exit);
+            if (!nav_cell_is_open(&navs[f->to_floor], dc)) all_exits_open = false;
+        }
+    }
+    check(all_entries_open, "every flight entry sits on a walkable cell");
+    check(all_exits_open, "every flight exit lands on a walkable cell");
+
+    int floor = 0;
+    bool mid = false;
+    Vec2 pos = v2(320, -96);
+    int hit = level_stair_flight_hit(&floors[floor], floor, mid,
+                                     v2(320, -84), pos);
+    check(hit >= 0, "1F foot triggers the northbound flight");
+    if (hit >= 0) {
+        StairFlight f = floors[floor].stair_flights[hit];
+        floor = f.to_floor;
+        mid = f.to_mid;
+        pos = f.exit;
+    }
+    check(floor == 0 && mid, "1F foot reaches the half landing");
+
+    hit = level_stair_flight_hit(&floors[floor], floor, mid, pos, v2(332, -126));
+    check(hit >= 0, "the landing triggers the southbound flight");
+    if (hit >= 0) {
+        StairFlight f = floors[floor].stair_flights[hit];
+        floor = f.to_floor;
+        mid = f.to_mid;
+        pos = f.exit;
+    }
+    check(floor == 1 && !mid, "the landing reaches 2F");
+
+    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(320, -84),
+                                 v2(320, -96));
+    check(hit >= 0, "2F foot triggers the next northbound flight");
+    if (hit >= 0) {
+        StairFlight f = floors[floor].stair_flights[hit];
+        floor = f.to_floor;
+        mid = f.to_mid;
+        pos = f.exit;
+    }
+    check(floor == 1 && mid, "2F foot reaches the upper half landing");
+
+    hit = level_stair_flight_hit(&floors[floor], floor, mid, pos, v2(332, -126));
+    check(hit >= 0, "the upper landing triggers its southbound flight");
+    if (hit >= 0) {
+        StairFlight f = floors[floor].stair_flights[hit];
+        floor = f.to_floor;
+        mid = f.to_mid;
+        pos = f.exit;
+    }
+    check(floor == 2 && !mid, "the switchback reaches 3F");
+
+    /* Reverse the exact segments back down to 1F. */
+    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(336, -84),
+                                 v2(336, -96));
+    check(hit >= 0, "3F foot triggers the northbound return flight");
+    if (hit >= 0) {
+        StairFlight f = floors[floor].stair_flights[hit];
+        floor = f.to_floor;
+        mid = f.to_mid;
+        pos = f.exit;
+    }
+    check(floor == 1 && mid, "3F reaches the half landing");
+
+    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(320, -136),
+                                 v2(320, -126));
+    check(hit >= 0, "the upper landing triggers its southbound return");
+    if (hit >= 0) {
+        StairFlight f = floors[floor].stair_flights[hit];
+        floor = f.to_floor;
+        mid = f.to_mid;
+        pos = f.exit;
+    }
+    check(floor == 1 && !mid, "the upper landing returns to 2F");
+
+    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(336, -84),
+                                 v2(336, -96));
+    check(hit >= 0, "2F foot triggers the lower return flight");
+    if (hit >= 0) {
+        StairFlight f = floors[floor].stair_flights[hit];
+        floor = f.to_floor;
+        mid = f.to_mid;
+        pos = f.exit;
+    }
+    check(floor == 0 && mid, "2F returns to the lower half landing");
+
+    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(320, -136),
+                                 v2(320, -126));
+    check(hit >= 0, "the lower landing triggers its southbound return");
+    if (hit >= 0) {
+        StairFlight f = floors[floor].stair_flights[hit];
+        floor = f.to_floor;
+        mid = f.to_mid;
+        pos = f.exit;
+    }
+    check(floor == 0 && !mid, "the switchback returns to 1F");
+    (void)pos;
+}
+
 int main(void) {
     test_geometry();
     test_polygon();
@@ -2166,6 +2448,7 @@ int main(void) {
     test_labels();
     test_stairs();
     test_teleports();
+    test_stair_flights();
     test_stairs_flip();
     test_onion_skins();
     test_hybrid_room_navigation();
@@ -2192,6 +2475,7 @@ int main(void) {
     test_nav_solid_wall();
     test_player();
     test_floors();
+    test_stair_flight_network();
 
     if (failures == 0) {
         printf("ALL CORE TESTS PASSED\n");

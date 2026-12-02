@@ -168,7 +168,7 @@ stair(430, 495, "h", 8)
 stair(1090, 165, "v", 9)
 stair(700, 90, "h", 12)
 
-lines = ["ink-level 3"]
+lines = ["ink-level 4"]
 fill_index = {"none": 0, "blue": 1, "red": 2}
 for sid, shape in enumerate(shapes, start=1):
     lines.append(f"shape {sid} {1 if shape['closed'] else 0} {fill_index[shape.get('fill', 'none')]}")

@@ -153,7 +153,7 @@ def main() -> int:
             raise SystemExit(f"no wall hosts door at {(x, y)}")
         doors.append((best[0], best[1], width))
 
-    lines = ["ink-level 3"]
+    lines = ["ink-level 4"]
     for sid, closed in shapes:
         lines.append(f"shape {sid} {1 if closed else 0} 0")
     for wi, (sid, a, b) in enumerate(walls, start=1):

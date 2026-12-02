@@ -153,6 +153,46 @@ static bool teleport_rect_ok(Rect rect) {
            rect.max.y - rect.min.y >= TELEPORT_MIN_SIZE;
 }
 
+static bool stair_flight_rect_ok(Rect rect) {
+    if (!isfinite(rect.min.x) || !isfinite(rect.min.y) ||
+        !isfinite(rect.max.x) || !isfinite(rect.max.y)) {
+        return false;
+    }
+    return rect.max.x - rect.min.x >= STAIR_FLIGHT_MIN_SIZE &&
+           rect.max.y - rect.min.y >= STAIR_FLIGHT_MIN_SIZE;
+}
+
+/* A flight links one floor state to another. A mid endpoint belongs to the
+   half landing between its floor and the next floor up, so it may only move
+   between that floor and its immediate upper neighbour. */
+static bool stair_flight_ok(int from_floor, bool from_mid, int to_floor,
+                            bool to_mid, StairFlightDir dir, Rect entry,
+                            Vec2 exit) {
+    if (from_floor < 0 || from_floor >= LEVEL_MAX_FLOORS ||
+        to_floor < 0 || to_floor >= LEVEL_MAX_FLOORS) {
+        return false;
+    }
+    if (from_floor == to_floor && from_mid == to_mid) return false;
+    if (from_mid && to_mid) return false;
+    if (from_mid && from_floor + 1 >= LEVEL_MAX_FLOORS) return false;
+    if (to_mid && to_floor + 1 >= LEVEL_MAX_FLOORS) return false;
+    if (!from_mid && !to_mid &&
+        (from_floor > to_floor ? from_floor - to_floor : to_floor - from_floor) !=
+            1) {
+        return false;
+    }
+    if (from_mid && to_floor != from_floor && to_floor != from_floor + 1) {
+        return false;
+    }
+    if (to_mid && from_floor != to_floor && from_floor != to_floor + 1) {
+        return false;
+    }
+    if (dir < STAIR_FLIGHT_NORTH || dir > STAIR_FLIGHT_WEST) return false;
+    if (!stair_flight_rect_ok(entry)) return false;
+    if (!isfinite(exit.x) || !isfinite(exit.y)) return false;
+    return true;
+}
+
 static void copy_label_text(char* dst, const char* src) {
     if (!src) src = "";
     size_t n = strlen(src);
@@ -246,7 +286,8 @@ void level_init(Level* level) {
 bool level_is_empty(const Level* level) {
     return level->wall_count == 0 && level->door_count == 0 &&
            level->label_count == 0 && level->stairs_count == 0 &&
-           level->teleport_count == 0 && !level->player_present;
+           level->teleport_count == 0 && level->stair_flight_count == 0 &&
+           !level->player_present;
 }
 
 Rect level_bounds(const Level* level) {
@@ -274,6 +315,11 @@ Rect level_bounds(const Level* level) {
     for (int i = 0; i < level->teleport_count; i++) {
         rect_grow(&r, &has, level->teleports[i].rect.min);
         rect_grow(&r, &has, level->teleports[i].rect.max);
+    }
+    for (int i = 0; i < level->stair_flight_count; i++) {
+        rect_grow(&r, &has, level->stair_flights[i].entry.min);
+        rect_grow(&r, &has, level->stair_flights[i].entry.max);
+        rect_grow(&r, &has, level->stair_flights[i].exit);
     }
     if (level->player_present) {
         rect_grow(&r, &has, level->player_pos);
@@ -1301,6 +1347,65 @@ bool level_set_teleport_rect(Level* level, int teleport_index, Rect rect) {
     return true;
 }
 
+int level_add_stair_flight(Level* level, int from_floor, bool from_mid,
+                           int to_floor, bool to_mid, StairFlightDir dir,
+                           Rect entry, Vec2 exit) {
+    if (level->stair_flight_count >= LEVEL_MAX_STAIR_FLIGHTS) return -1;
+    if (!stair_flight_ok(from_floor, from_mid, to_floor, to_mid, dir, entry,
+                         exit)) {
+        return -1;
+    }
+    int index = level->stair_flight_count++;
+    level->stair_flights[index] = (StairFlight){
+        from_floor, to_floor, from_mid, to_mid, dir, entry, exit,
+    };
+    return index;
+}
+
+bool level_delete_stair_flight(Level* level, int stair_flight_index) {
+    if (stair_flight_index < 0 ||
+        stair_flight_index >= level->stair_flight_count) {
+        return false;
+    }
+    memmove(&level->stair_flights[stair_flight_index],
+            &level->stair_flights[stair_flight_index + 1],
+            (size_t)(level->stair_flight_count - stair_flight_index - 1) *
+                sizeof(StairFlight));
+    level->stair_flight_count--;
+    return true;
+}
+
+Vec2 level_stair_flight_dir_vec(StairFlightDir dir) {
+    switch (dir) {
+        case STAIR_FLIGHT_NORTH: return v2(0.0f, -1.0f);
+        case STAIR_FLIGHT_EAST: return v2(1.0f, 0.0f);
+        case STAIR_FLIGHT_SOUTH: return v2(0.0f, 1.0f);
+        case STAIR_FLIGHT_WEST: return v2(-1.0f, 0.0f);
+        default: return v2(0.0f, 0.0f);
+    }
+}
+
+int level_stair_flight_hit(const Level* level, int floor, bool mid, Vec2 from,
+                           Vec2 to) {
+    for (int i = level->stair_flight_count - 1; i >= 0; i--) {
+        const StairFlight* f = &level->stair_flights[i];
+        if (f->from_floor != floor || f->from_mid != mid) continue;
+        if (!rect_contains(f->entry, to)) continue;
+        Vec2 step = v2_sub(to, from);
+        Vec2 dir = level_stair_flight_dir_vec(f->dir);
+        if (step.x * dir.x + step.y * dir.y <= 0.0001f) continue;
+        return i;
+    }
+    return -1;
+}
+
+bool level_stair_flight_entry_at(const Level* level, Vec2 p) {
+    for (int i = 0; i < level->stair_flight_count; i++) {
+        if (rect_contains(level->stair_flights[i].entry, p)) return true;
+    }
+    return false;
+}
+
 bool level_place_player(Level* level, Vec2 pos, float heading) {
     if (!level || !isfinite(pos.x) || !isfinite(pos.y) ||
         !isfinite(heading)) {
@@ -1351,7 +1456,7 @@ bool level_save(const Level* level, const char* path, LevelError* err) {
         return false;
     }
 
-    bool ok = fprintf(f, "ink-level 3\n") >= 0;
+    bool ok = fprintf(f, "ink-level 4\n") >= 0;
 
     for (int i = 0; ok && i < level->shape_count; i++) {
         const Shape* shape = &level->shapes[i];
@@ -1393,6 +1498,15 @@ bool level_save(const Level* level, const char* path, LevelError* err) {
         ok = fprintf(f, "teleport %d %d %.3f %.3f %.3f %.3f\n",
                      t->link, t->green ? 1 : 0, t->rect.min.x, t->rect.min.y,
                      t->rect.max.x, t->rect.max.y) >= 0;
+    }
+    for (int i = 0; ok && i < level->stair_flight_count; i++) {
+        const StairFlight* s = &level->stair_flights[i];
+        ok = fprintf(f,
+                     "stair_flight %d %d %d %d %d %.3f %.3f %.3f %.3f %.3f %.3f\n",
+                     s->from_floor, s->from_mid ? 1 : 0, s->to_floor,
+                     s->to_mid ? 1 : 0, (int)s->dir, s->entry.min.x,
+                     s->entry.min.y, s->entry.max.x, s->entry.max.y, s->exit.x,
+                     s->exit.y) >= 0;
     }
     if (ok && level->player_present) {
         ok = fprintf(f, "player %.3f %.3f %.4f\n", level->player_pos.x,
@@ -1492,8 +1606,10 @@ bool level_load(Level* level, const char* path, LevelError* err) {
             if (strcmp(tag, "ink-level") != 0 || !version_text || extra ||
                 (strcmp(version_text, "1") != 0 &&
                  strcmp(version_text, "2") != 0 &&
-                 strcmp(version_text, "3") != 0)) {
-                ok = fail_line(err, line_no, "expected ink-level 1, 2, or 3");
+                 strcmp(version_text, "3") != 0 &&
+                 strcmp(version_text, "4") != 0)) {
+                ok = fail_line(err, line_no,
+                               "expected ink-level 1, 2, 3, or 4");
                 break;
             }
             version = version_text[0] - '0';
@@ -1632,7 +1748,7 @@ bool level_load(Level* level, const char* path, LevelError* err) {
             int dir, steps;
             if (!read_float(&save, &x) || !read_float(&save, &y) ||
                 !read_int(&save, &dir) || !read_int(&save, &steps) ||
-                (version == 3 && (!read_float(&save, &width) ||
+                (version >= 3 && (!read_float(&save, &width) ||
                                   !read_float(&save, &length)))) {
                 ok = fail_line(err, line_no, "malformed stairs record");
                 break;
@@ -1728,6 +1844,41 @@ bool level_load(Level* level, const char* path, LevelError* err) {
             }
             tmp.teleports[tmp.teleport_count++] =
                 (Teleport){ rect, link, green != 0, false };
+        } else if (strcmp(tag, "stair_flight") == 0) {
+            int from_floor = 0, from_mid = 0, to_floor = 0, to_mid = 0;
+            int dir = 0;
+            float x0, y0, x1, y1, ex, ey;
+            if (version < 4) {
+                ok = fail_line(err, line_no,
+                               "stair_flight requires ink-level 4 or later");
+                break;
+            }
+            if (!read_int(&save, &from_floor) || !read_int(&save, &from_mid) ||
+                !read_int(&save, &to_floor) || !read_int(&save, &to_mid) ||
+                !read_int(&save, &dir) || !read_float(&save, &x0) ||
+                !read_float(&save, &y0) || !read_float(&save, &x1) ||
+                !read_float(&save, &y1) || !read_float(&save, &ex) ||
+                !read_float(&save, &ey) || next_token(&save)) {
+                ok = fail_line(err, line_no, "malformed stair_flight record");
+                break;
+            }
+            Rect entry = { { x0, y0 }, { x1, y1 } };
+            if ((from_mid != 0 && from_mid != 1) ||
+                (to_mid != 0 && to_mid != 1) ||
+                !stair_flight_ok(from_floor, from_mid != 0, to_floor,
+                                 to_mid != 0, (StairFlightDir)dir, entry,
+                                 v2(ex, ey))) {
+                ok = fail_line(err, line_no, "bad stair_flight record");
+                break;
+            }
+            if (tmp.stair_flight_count >= LEVEL_MAX_STAIR_FLIGHTS) {
+                ok = fail_line(err, line_no, "too many stair flights");
+                break;
+            }
+            tmp.stair_flights[tmp.stair_flight_count++] =
+                (StairFlight){ from_floor, to_floor, from_mid != 0,
+                               to_mid != 0, (StairFlightDir)dir, entry,
+                               v2(ex, ey) };
         } else if (strcmp(tag, "player") == 0) {
             float x = 0, y = 0, heading = 0;
             if (!read_float(&save, &x) || !read_float(&save, &y) ||
@@ -1807,7 +1958,7 @@ bool level_load(Level* level, const char* path, LevelError* err) {
     if (!ok) return false;
 
     if (!saw_header) {
-        return fail_line(err, line_no + 1, "expected ink-level 1, 2, or 3");
+        return fail_line(err, line_no + 1, "expected ink-level 1, 2, 3, or 4");
     }
 
     if (version == 1) {

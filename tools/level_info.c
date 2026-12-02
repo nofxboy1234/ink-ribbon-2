@@ -2,6 +2,11 @@
 
 #include "level.h"
 
+static const char* FLOOR_NAME(int f) {
+    static const char* names[] = { "1F", "2F", "3F" };
+    return f >= 0 && f < 3 ? names[f] : "?";
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) {
         fprintf(stderr, "usage: level_info LEVEL.lvl\n");
@@ -14,9 +19,11 @@ int main(int argc, char** argv) {
         return 1;
     }
     Rect b = level_bounds(&level);
-    printf("walls %d shapes %d doors %d labels %d stairs %d teleports %d\n",
+    printf("walls %d shapes %d doors %d labels %d stairs %d teleports %d "
+           "stair_flights %d\n",
            level.wall_count, level.shape_count, level.door_count,
-           level.label_count, level.stairs_count, level.teleport_count);
+           level.label_count, level.stairs_count, level.teleport_count,
+           level.stair_flight_count);
     printf("bounds %.1f %.1f %.1f %.1f\n", b.min.x, b.min.y, b.max.x, b.max.y);
     for (int i = 0; i < level.shape_count; i++) {
         const Shape* shape = &level.shapes[i];
@@ -31,6 +38,15 @@ int main(int argc, char** argv) {
         printf("teleport %d link %d %s %.1f %.1f %.1f %.1f\n", i, t->link,
                t->green ? "green" : "purple", t->rect.min.x, t->rect.min.y,
                t->rect.max.x, t->rect.max.y);
+    }
+    for (int i = 0; i < level.stair_flight_count; i++) {
+        const StairFlight* f = &level.stair_flights[i];
+        printf("stair_flight %d %s%s -> %s%s dir %d entry %.1f %.1f %.1f %.1f "
+               "exit %.1f %.1f\n", i, FLOOR_NAME(f->from_floor),
+               f->from_mid ? "m" : "", FLOOR_NAME(f->to_floor),
+               f->to_mid ? "m" : "", (int)f->dir,
+               f->entry.min.x, f->entry.min.y, f->entry.max.x, f->entry.max.y,
+               f->exit.x, f->exit.y);
     }
     return 0;
 }

@@ -22,6 +22,7 @@ def read(path: str) -> dict:
             "label": 0,
             "stairs": 0,
             "teleport": 0,
+            "stair_flight": 0,
         },
         "walls": {},
         "shapes": {},
@@ -29,6 +30,7 @@ def read(path: str) -> dict:
         "labels": [],
         "stairs": [],
         "teleports": [],
+        "stair_flights": [],
     }
     with open(path, "r", encoding="utf-8") as f:
         for line in f:
@@ -58,6 +60,9 @@ def read(path: str) -> dict:
             elif kind == "teleport":
                 data["counts"]["teleport"] += 1
                 data["teleports"].append(tuple(parts[1:]))
+            elif kind == "stair_flight":
+                data["counts"]["stair_flight"] += 1
+                data["stair_flights"].append(tuple(parts[1:]))
     return data
 
 
@@ -101,6 +106,27 @@ def main() -> int:
             failures.append(f"stairs {stair} has a non-finite value")
         elif width <= 0 or length <= 0:
             failures.append(f"stairs {stair} has an empty footprint")
+
+    for flight in data["stair_flights"]:
+        try:
+            from_floor, from_mid, to_floor, to_mid, direction = (
+                int(v) for v in flight[:5])
+            x0, y0, x1, y1, ex, ey = (float(v) for v in flight[5:11])
+        except (ValueError, IndexError):
+            failures.append(f"stair_flight {flight} is malformed")
+            continue
+        if not all(0 <= f < 3 for f in (from_floor, to_floor)):
+            failures.append(f"stair_flight {flight} has a bad floor")
+        if from_mid not in (0, 1) or to_mid not in (0, 1):
+            failures.append(f"stair_flight {flight} has a bad mid flag")
+        if direction not in (0, 1, 2, 3):
+            failures.append(f"stair_flight {flight} has a bad direction")
+        if (from_floor, from_mid) == (to_floor, to_mid):
+            failures.append(f"stair_flight {flight} does not change floor state")
+        if not all(math.isfinite(v) for v in (x0, y0, x1, y1, ex, ey)):
+            failures.append(f"stair_flight {flight} has a non-finite value")
+        elif x1 - x0 < 2 or y1 - y0 < 2:
+            failures.append(f"stair_flight {flight} has a tiny entry box")
 
     for teleport in data["teleports"]:
         try:

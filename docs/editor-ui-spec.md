@@ -178,6 +178,12 @@ The Teleport tool draws linked travel rectangles. The first drag places a green 
 
 Teleport rectangles draw only in edit mode, including their colour on the floor onion. They never draw in play mode unless D toggles debug drawing. Entering either half transfers the player’s offset and heading from the source centre to the target centre, so the remaining walk continues. Offset halves start the same smooth camera pan as C; overlaid halves produce a zero delta and leave the camera still. Each half shows its shared pair number in its border colour at its centre. If the halves are on different floors, the single player marker moves to the destination floor and the floor selector follows. A hold flag ignores teleports until the player leaves the destination rectangle, so overlapping halves cannot ping-pong.
 
+## Stair flights
+
+A stair flight is an authored directed segment of a switchback stairwell, stored in the level file rather than selected with a tool. The editor draws each flight's entry box in cyan (`#8be9fd`) with a travel arrow, a `2F>M` style from/to label, where `M` is the half landing, and an orange (`#ffb86c`) cross at the landing exit. The guides draw in edit mode, on the floor onion, and in play mode while D debug drawing is on.
+
+The top-right stairwell uses two flights per floor gap. A flight on a floor triggers only while the player's `player_floor` and half-landing flag match its `from` state; the player must also step into the entry box while moving along the flight's arrow. Crossing the first flight reaches the half landing, where the second flight continues to the next floor. The return trip uses the opposite flights. An arrival lock remains set until the player steps clear of every entry box, so a landing trigger cannot fire the opposite flight immediately. Other stair runs remain ordinary walkable geometry.
+
 ## Tool options in the left panel
 
 Below the seven tool buttons and the Q lock row:
@@ -197,7 +203,7 @@ There is no Fill palette.
 
 - New: `level_init`, `history_reset`, clear selection, fit, path `levels/untitled.lvl`.
 - Open: modal with a path input plus a small clickable list of `levels/*.lvl`. On load success, history_reset, clear selection, fit. On failure, show the error in the status strip and keep the current level.
-- The save format is `ink-level 3`. A level may carry one `player x y heading` record. The shape record keeps its fill column but writes 0, and the door record keeps its colour column but writes 0. A loaded fill or door colour is ignored. Room records from version 1 to 3 are read and skipped. Stair records keep the optional trailing fade-end flag, falloff, and faint/bright opacities; omitted values load with the linear 0.18/0.68 defaults.
+- The save format is `ink-level 4`. A level may carry one `player x y heading` record and any number of `stair_flight` records. The shape record keeps its fill column but writes 0, and the door record keeps its colour column but writes 0. A loaded fill or door colour is ignored. Room records from version 1 to 3 are read and skipped. Stair records keep the optional trailing fade-end flag, falloff, and faint/bright opacities; omitted values load with the linear 0.18/0.68 defaults. Version 3 files still load; `stair_flight` records require version 4.
 - Save writes to the current path. Save As opens a path modal with the current path prefilled and lists `levels/*.lvl`. Report success or the error in the status strip.
 - `Ctrl+S` saves, including in play mode, and never toggles Snap. `Ctrl+Shift+S` opens Save As, `Ctrl+O` opens the Open modal.
 - `Ctrl+Z` undo, `Ctrl+Shift+Z` or `Ctrl+Y` redo, disabled while a drag is active.
@@ -210,7 +216,7 @@ Use `igInputText` with a stable `char` buffer in the editor. Do not use native f
 
 ## Keyboard summary
 
-1 to 7 tools, Up/Down changes floors in edit mode and wraps 3F to 1F and 1F to 3F, `Q` toggles the lock that keeps the drawing tool (and keeps the Line tool through `Esc`), `L` lock/unlock the selection, `M` arm the next marquee, `P` play mode, `D` toggle teleport debug drawing in play mode, `C` recentre the player, `N` toggle the nav-cell overlay in edit mode, `Ctrl+A` select all, `Ctrl+D` duplicate, `Delete` cut the marked sections and delete selected objects, `Shift` plus click add to selection, `Ctrl` plus click toggle, drag a box on empty canvas to marquee (Full selects whole walls and objects; Partial marks sections), drag a wall corner or edge to resize, `Esc` cancel/deselect, `Enter` close, `Backspace` undo last chain wall, `F` fit, `G` toggle grid, `S` toggle grid snapping, `Shift+S` toggle object snapping, `Ctrl+Z/Y` undo/redo, `Ctrl+S/O` save/open, `H` help.
+1 to 7 tools, Up/Down changes floors in edit mode and wraps 3F to 1F and 1F to 3F, `Q` toggles the lock that keeps the drawing tool (and keeps the Line tool through `Esc`), `L` lock/unlock the selection, `M` arm the next marquee, `P` play mode, `D` toggle teleport and stair-flight debug drawing in play mode, `C` recentre the player, `N` toggle the nav-cell overlay in edit mode, `Ctrl+A` select all, `Ctrl+D` duplicate, `Delete` cut the marked sections and delete selected objects, `Shift` plus click add to selection, `Ctrl` plus click toggle, drag a box on empty canvas to marquee (Full selects whole walls and objects; Partial marks sections), drag a wall corner or edge to resize, `Esc` cancel/deselect, `Enter` close, `Backspace` undo last chain wall, `F` fit, `G` toggle grid, `S` toggle grid snapping, `Shift+S` toggle object snapping, `Ctrl+Z/Y` undo/redo, `Ctrl+S/O` save/open, `H` help.
 
 ## Acceptance checks
 
@@ -227,6 +233,7 @@ The UI owner must verify these on the real X11 window and report the commands an
 9. Lose focus during a line draft and confirm the editor redraws afterwards.
 10. Drag a box from above the top wall of a rectangle to below it and confirm the accent highlight on the crossed part. Press Delete and save. The level has five walls with a gap where the box crossed. A door inside the gap is gone and a door outside keeps its saved world centre. Drag a rectangle corner and confirm both walls at that corner share the new endpoint and every saved wall is still horizontal or vertical.
 11. Draw a green teleport on one floor, switch floors with the Up/Down keys, and draw the purple match. Save and confirm both files carry the same link with opposite roles. Enter play mode inside one half and confirm the player and the single player marker move to the other half.
+12. Walk into the top-right stairwell's northbound entry box on 1F. Confirm the player reaches the half landing, then walk south into the adjoining flight and confirm the player arrives on 2F. Repeat on 2F to reach 3F, then walk the reverse flights back to 1F.
 12. On the 2F floor, choose Full mode and drag a box across every object. The inspector reports all 53 walls, 8 doors, 2 labels, and 5 stairs selected. Press Ctrl+A and confirm the same 68 objects. A Partial box drawn from the level bounds still marks all 53 walls and selects the 15 non-wall objects. Press Shift+S and confirm the Snap objects checkbox toggles with the status line.
 
 Screenshots go to `/tmp/ink-ribbon-six-*.png`. Do not commit them.

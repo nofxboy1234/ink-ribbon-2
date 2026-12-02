@@ -83,6 +83,8 @@ static const char* FLOOR_LABELS[FLOOR_MAX] = { "1F", "2F", "3F" };
 #define SNAP_DOT_COL 0xbd93f9
 #define TELEPORT_GREEN_COL 0x50fa7b
 #define TELEPORT_PURPLE_COL 0xbd93f9
+#define STAIR_FLIGHT_ENTRY_COL 0x8be9fd
+#define STAIR_FLIGHT_EXIT_COL 0xffb86c
 #define TEXT_COL 0xd9dadd
 #define MUTED_COL 0x7f868e
 #define ERROR_COL 0xd07373
@@ -303,6 +305,14 @@ struct Editor {
     /* Which floor owns the single player marker. The marker lives only in
        that floor's Level, so viewing another floor never shows the player. */
     int player_floor;
+    /* True while the player stands on the half landing between player_floor
+       and the floor above it. The marker still lives in player_floor's Level,
+       so a mid landing needs no separate document. */
+    bool player_mid;
+    /* Arrival lock for the stair flights: set after a transition until the
+       player steps clear of every entry zone, so a landing trigger cannot
+       immediately fire again. */
+    bool stair_hold;
     Camera camera;
     Rect canvas;
     float menu_height;
@@ -368,8 +378,8 @@ struct Editor {
     /* Runtime player state: one marker in the level, an A* grid over the
        walls, and the current path. */
     bool play_mode;
-    /* Play-mode debugging reveals editor-only teleport rectangles. D toggles
-       it while play mode is active. */
+    /* Play-mode debugging reveals editor-only teleport rectangles and stair
+       flight guides. D toggles it while play mode is active. */
     bool play_debug;
     bool player_place_pending;
     bool nav_ready;
@@ -1565,6 +1575,7 @@ static void set_play_mode(Editor* e, bool on) {
     e->player_waypoint_count = 0;
     e->camera_pan_active = false;
     e->preview_count = 0;
+    e->stair_hold = false;
     cancel_gesture(e);
     sel_clear(e);
     span_clear(e);
@@ -1663,6 +1674,8 @@ static void player_command(Editor* e, Vec2 world) {
     if (!e->level.player_present) {
         level_place_player(&e->level, target_pos, 0.0f);
         e->player_floor = e->floor_index;
+        e->player_mid = false;
+        e->stair_hold = false;
         e->follow_player = true;
         e->camera.center = target_pos;
         set_status(e, false, "Player placed");
@@ -1838,10 +1851,10 @@ static void enforce_single_player(Editor* e, int keep_floor) {
     e->player_floor = keep_floor;
 }
 
-/* Carry the rest of the route across a teleport by the same world delta as
-   the player. With overlaid stairwell halves the delta is zero, so the path
-   and queued waypoints continue untouched. */
-static void teleport_shift_route(Editor* e, Vec2 delta) {
+/* Carry the rest of the route across a stair or teleport transition by the
+   same world delta as the player. With overlaid stairwell halves the delta is
+   zero, so the path and queued waypoints continue untouched. */
+static void shift_player_route(Editor* e, Vec2 delta) {
     if (fabsf(delta.x) < 0.0001f && fabsf(delta.y) < 0.0001f) return;
     for (int i = e->player_path_index; i < e->player_path_count; i++) {
         e->player_path[i] = v2_add(e->player_path[i], delta);
@@ -1911,7 +1924,7 @@ static void update_teleports(Editor* e) {
 
     /* The heading, the remaining route, and queued waypoints all continue; a
        zero delta (overlaid halves) leaves them exactly as they were. */
-    teleport_shift_route(e, delta);
+    shift_player_route(e, delta);
     if (dest_floor == e->player_floor && dest == source) {
         source->player_pos = to;
         enforce_single_player(e, dest_floor);
@@ -1930,7 +1943,7 @@ static void update_teleports(Editor* e) {
                 source->player_pos = p;
                 e->player_floor = e->floor_index;
                 if (fabsf(delta.x) > 0.0001f || fabsf(delta.y) > 0.0001f) {
-                    teleport_shift_route(e, v2_scale(delta, -1.0f));
+                    shift_player_route(e, v2_scale(delta, -1.0f));
                 }
                 return;
             }
@@ -1951,6 +1964,8 @@ static void update_teleports(Editor* e) {
         e->follow_player = was_follow;
     }
     e->teleport_hold = true;
+    e->player_mid = false;
+    e->stair_hold = false;
     set_status(e, false, "Teleported to %s", FLOOR_LABELS[e->player_floor]);
 }
 
@@ -1969,6 +1984,8 @@ static void place_player_click(Editor* e, Vec2 world) {
         return;
     }
     enforce_single_player(e, e->floor_index);
+    e->player_mid = false;
+    e->stair_hold = false;
     e->player_place_pending = false;
     e->follow_player = false;
     commit(e, "Player placed");
@@ -1983,6 +2000,125 @@ static Level* player_move_level(Editor* e) {
         return &e->floor_levels[e->player_floor];
     }
     return &e->level;
+}
+
+/* The floor document for an absolute floor index. The active floor lives in
+   Editor.level, so that one must be returned by its live pointer. */
+static Level* level_for_floor(Editor* e, int floor) {
+    if (floor < 0 || floor >= e->floor_count || floor >= FLOOR_MAX ||
+        !e->floor_loaded[floor]) {
+        return NULL;
+    }
+    return floor == e->floor_index ? &e->level : &e->floor_levels[floor];
+}
+
+static void stair_transition_message(char* out, size_t cap, int from_floor,
+                                     int to_floor, bool to_mid) {
+    if (to_mid && to_floor + 1 < FLOOR_MAX) {
+        snprintf(out, cap, "Half landing between %s and %s",
+                 FLOOR_LABELS[to_floor], FLOOR_LABELS[to_floor + 1]);
+    } else if (to_floor > from_floor) {
+        snprintf(out, cap, "Stairs up to %s", FLOOR_LABELS[to_floor]);
+    } else {
+        snprintf(out, cap, "Stairs down to %s", FLOOR_LABELS[to_floor]);
+    }
+}
+
+/* A walk that ends inside a flight entry zone while moving along the flight's
+   direction crosses that flight. The from-floor and mid flag must match, so a
+   trigger lying under the same rectangle on another floor never fires. The
+   destination is the authored exit on the other side of the flight. */
+static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
+    if (!e->play_mode || e->floor_count <= 1 || e->player_floor < 0) return;
+    if (!source->player_present) return;
+
+    /* An arrival lock only survives while the player is still standing in some
+       entry zone. Once clear, the next deliberate entry can fire. */
+    if (e->stair_hold) {
+        if (level_stair_flight_entry_at(source, to)) return;
+        e->stair_hold = false;
+    }
+
+    int hit = level_stair_flight_hit(source, e->player_floor, e->player_mid,
+                                     from, to);
+    if (hit < 0) return;
+    const StairFlight* flight = &source->stair_flights[hit];
+    Level* dest = level_for_floor(e, flight->to_floor);
+    if (!dest) return;
+
+    int old_floor = e->player_floor;
+    bool old_mid = e->player_mid;
+    int to_floor = flight->to_floor;
+    bool to_mid = flight->to_mid;
+    Vec2 start = source->player_pos;
+    float heading = source->player_heading;
+    Vec2 exit = flight->exit;
+    Vec2 delta = v2_sub(exit, start);
+
+    if (dest == source) {
+        source->player_pos = exit;
+        e->player_mid = to_mid;
+        enforce_single_player(e, e->player_floor);
+    } else {
+        source->player_present = false;
+        dest->player_present = true;
+        dest->player_pos = exit;
+        dest->player_heading = heading;
+        e->player_floor = to_floor;
+        e->player_mid = to_mid;
+        enforce_single_player(e, e->player_floor);
+        if (to_floor != e->floor_index) {
+            if (!enter_floor(e, to_floor)) {
+                /* Keep the marker on the source half instead of losing it. */
+                source->player_present = true;
+                source->player_pos = start;
+                source->player_heading = heading;
+                dest->player_present = false;
+                e->player_floor = old_floor;
+                e->player_mid = old_mid;
+                enforce_single_player(e, old_floor);
+                return;
+            }
+        }
+        e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
+                                 PLAYER_RADIUS);
+    }
+
+    /* A flight ends at an explicit landing, and the destination plan is a
+       different document from the queued route's floor. Stop the walk at the
+       landing instead of carrying a source-floor path across the flight. */
+    e->player_moving = false;
+    e->player_pivot = false;
+    e->player_path_count = 0;
+    e->player_path_index = 0;
+    e->player_waypoint_count = 0;
+    e->preview_count = 0;
+    e->stair_hold = true;
+    if (fabsf(delta.x) > 0.0001f || fabsf(delta.y) > 0.0001f) {
+        start_camera_pan_to_player(e);
+    }
+    char message[96];
+    stair_transition_message(message, sizeof message, old_floor, to_floor,
+                             to_mid);
+    set_status(e, false, "%s", message);
+}
+
+/* Clear the arrival lock once the player is no longer standing in an entry
+   zone, even when the player has stopped moving. */
+static void update_stair_lock(Editor* e) {
+    if (!e->play_mode || e->player_floor < 0) {
+        e->stair_hold = false;
+        return;
+    }
+    if (!e->stair_hold) return;
+    Level* level = player_move_level(e);
+    if (!level->player_present) {
+        e->stair_hold = false;
+        return;
+    }
+    if (!level_stair_flight_entry_at(level, level->player_pos)) {
+        e->stair_hold = false;
+    }
 }
 
 static void update_waypoint_progress(Editor* e, Level* level) {
@@ -2008,6 +2144,7 @@ static void update_player(Editor* e, float dt) {
         return;
     }
     Vec2 pos = level->player_pos;
+    Vec2 start_pos = pos;
     float heading = level->player_heading;
     while (e->player_path_index < e->player_path_count &&
            v2_dist(pos, e->player_path[e->player_path_index]) < 0.6f) {
@@ -2061,6 +2198,7 @@ static void update_player(Editor* e, float dt) {
     level->player_pos = pos;
     level->player_heading = heading;
     update_waypoint_progress(e, level);
+    try_stair_transition(e, level, start_pos, pos);
 }
 
 static void update_camera(Editor* e, float dt) {
@@ -2419,6 +2557,8 @@ static void reset_player_runtime(Editor* e) {
     e->preview_count = 0;
     e->preview_start = -1;
     e->preview_goal = -1;
+    e->player_mid = false;
+    e->stair_hold = false;
 }
 
 static void new_level(Editor* e) {
@@ -2734,6 +2874,63 @@ static void draw_teleports_level(const Editor* e, const Level* level,
     }
 }
 
+/* Stair flights are authoring guides too. The entry box carries the required
+   travel arrow and its floor-state pair; the orange cross is the landing spot
+   on the destination floor. M marks the half landing. */
+static void draw_stair_flights_level(const Editor* e, const Level* level,
+                                     float alpha_scale) {
+    if (e->play_mode && !e->play_debug) return;
+    if (level->stair_flight_count == 0) return;
+    ImDrawList* dl = igGetWindowDrawList();
+    unsigned alpha = (unsigned)(255.0f * alpha_scale + 0.5f);
+    ImU32 entry_col = col32a(STAIR_FLIGHT_ENTRY_COL, alpha);
+    ImU32 exit_col = col32a(STAIR_FLIGHT_EXIT_COL, alpha);
+    float font_size = clampf(11.0f * e->camera.zoom, 9.0f, 20.0f);
+    for (int i = 0; i < level->stair_flight_count; i++) {
+        const StairFlight* f = &level->stair_flights[i];
+        ImVec2 a = world_to_screen(e, f->entry.min);
+        ImVec2 b = world_to_screen(e, f->entry.max);
+        ImDrawList_AddRectEx(dl, a, b, entry_col, 0.0f, 1.5f, 0);
+        ImVec2 center = world_to_screen(
+            e, v2((f->entry.min.x + f->entry.max.x) * 0.5f,
+                  (f->entry.min.y + f->entry.max.y) * 0.5f));
+        Vec2 dir = level_stair_flight_dir_vec(f->dir);
+        float arrow = clampf(7.0f * e->camera.zoom, 7.0f, 18.0f);
+        ImVec2 tip = { center.x + dir.x * arrow, center.y + dir.y * arrow };
+        ImVec2 tail = { center.x - dir.x * arrow, center.y - dir.y * arrow };
+        ImDrawList_AddLineEx(dl, tail, tip, entry_col, 1.5f, 0);
+        ImVec2 side = { -dir.y * arrow * 0.45f, dir.x * arrow * 0.45f };
+        ImVec2 back = { tip.x - dir.x * arrow * 0.6f,
+                        tip.y - dir.y * arrow * 0.6f };
+        ImDrawList_AddLineEx(dl, tip, (ImVec2){ back.x + side.x, back.y + side.y },
+                             entry_col, 1.5f, 0);
+        ImDrawList_AddLineEx(dl, tip, (ImVec2){ back.x - side.x, back.y - side.y },
+                             entry_col, 1.5f, 0);
+        char label[40];
+        snprintf(label, sizeof label, "%s>%s",
+                 f->from_mid ? "M" : FLOOR_LABELS[f->from_floor],
+                 f->to_mid ? "M" : FLOOR_LABELS[f->to_floor]);
+        ImVec2 text_size = ImFont_CalcTextSizeA(igGetFont(), font_size,
+                                                FLT_MAX, 0.0f, label);
+        /* Push the label away from the run so the northbound foot and the
+           southbound foot above it do not print on top of each other. */
+        float label_y = f->dir == STAIR_FLIGHT_SOUTH
+                            ? center.y - arrow - text_size.y - 2.0f
+                            : center.y + arrow + 2.0f;
+        ImVec2 text_pos = { center.x - text_size.x * 0.5f, label_y };
+        ImDrawList_AddTextImFontPtrEx(dl, igGetFont(), font_size, text_pos,
+                                      entry_col, label, NULL, 0.0f, NULL);
+        ImVec2 exit = world_to_screen(e, f->exit);
+        float cross = clampf(4.0f * e->camera.zoom, 4.0f, 10.0f);
+        ImDrawList_AddLineEx(dl, (ImVec2){ exit.x - cross, exit.y },
+                             (ImVec2){ exit.x + cross, exit.y }, exit_col,
+                             1.5f, 0);
+        ImDrawList_AddLineEx(dl, (ImVec2){ exit.x, exit.y - cross },
+                             (ImVec2){ exit.x, exit.y + cross }, exit_col,
+                             1.5f, 0);
+    }
+}
+
 static void draw_door_bar(ImDrawList* dl, const Editor* e, const Wall* wall,
                           Vec2 a, Vec2 b, ImU32 col, float extra) {
     ImVec2 pa = world_to_screen(e, a);
@@ -2992,6 +3189,7 @@ static void draw_onion_skin(const Editor* e) {
                              : &e->floor_levels[e->onion_floor];
     draw_stairs_level(e, level, alpha);
     draw_teleports_level(e, level, alpha);
+    draw_stair_flights_level(e, level, alpha);
     draw_walls_level(e, level, alpha);
     draw_doors_level(e, level, alpha);
     draw_labels_level(e, level, alpha);
@@ -5471,6 +5669,7 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     draw_walls(e);
     draw_doors(e);
     draw_teleports_level(e, &e->level, 1.0f);
+    draw_stair_flights_level(e, &e->level, 1.0f);
     draw_spans(e);
     draw_vertex_handles(e);
     if (e->tool == TOOL_DOOR && e->cursor_valid && !gesture_active(e)) {
@@ -5821,7 +6020,9 @@ static void draw_left_panel(Editor* e) {
         if (igButtonEx("Remove player", (ImVec2){ -FLT_MIN, 24.0f })) {
             level_remove_player(&e->level);
             e->player_floor = -1;
+            e->player_mid = false;
             e->teleport_hold = false;
+            e->stair_hold = false;
             e->player_moving = false;
             e->player_path_count = 0;
             clear_waypoints(e);
@@ -6116,7 +6317,7 @@ static void draw_inspector(Editor* e) {
         igTextDisabled("Ctrl+Z undo, Ctrl+Shift+Z redo");
         igTextDisabled("Ctrl+S save, Ctrl+O open");
         igTextDisabled("P play mode   C center player   Esc stop");
-        igTextDisabled("D in play mode toggles teleport debug drawing");
+        igTextDisabled("D in play mode toggles teleport and stair debug drawing");
         igTextDisabled("Play: click waypoints, double-click to walk");
         igTextDisabled("Middle-drag or Space+drag pans");
         igTextDisabled("Wheel zooms around the cursor");
@@ -6790,7 +6991,7 @@ static void handle_shortcuts(Editor* e) {
         } else if (igIsKeyPressedEx(ImGuiKey_D, false)) {
             e->play_debug = !e->play_debug;
             set_status(e, false, e->play_debug
-                                     ? "Debug mode: teleports shown"
+                                     ? "Debug mode: teleports and stair flights shown"
                                      : "Debug mode off");
         }
         return;
@@ -7230,6 +7431,7 @@ void editor_frame(Editor* e) {
     e->canvas = rect_from_points(v2(canvas_x0, e->menu_height), v2(canvas_x1, bottom));
 
     update_player(e, io->DeltaTime);
+    update_stair_lock(e);
     update_teleports(e);
     update_camera(e, io->DeltaTime);
     update_player_preview(e);

@@ -444,7 +444,7 @@ def append_detail(lines: list[str], data, start_shape: int, start_wall: int,
 def build_floor(floor: str) -> list[str]:
     data = FLOORS[floor]
     shapes, walls = floor_walls(floor, data["shapes"])
-    lines = ["ink-level 3"]
+    lines = ["ink-level 4"]
     for sid, closed in shapes:
         lines.append(f"shape {sid} {1 if closed else 0} 0")
     for wi, (sid, a, b) in enumerate(walls, start=1):
@@ -472,7 +472,7 @@ def build_source(floor: str) -> list[str]:
     """The same document, but in 3F reference pixels (for build_map.py)."""
     data = FLOORS[floor]
     shapes, walls = floor_walls(floor, data["shapes"])
-    lines = ["ink-level 3"]
+    lines = ["ink-level 4"]
     for sid, closed in shapes:
         lines.append(f"shape {sid} {1 if closed else 0} 0")
     for wi, (sid, a, b) in enumerate(walls, start=1):
