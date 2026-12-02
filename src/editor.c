@@ -155,7 +155,7 @@ typedef enum {
     GESTURE_DOOR_SLIDE,
     GESTURE_DOOR_RESIZE,
     GESTURE_STAIRS_RESIZE,
-    GESTURE_FLIGHT_RESIZE,
+    GESTURE_FLIGHT_CORNER,
     GESTURE_FLIGHT_EXIT,
     /* The Rectangle tool drags a new rectangle. The Stairs tool drags a stair
        footprint. */
@@ -177,6 +177,15 @@ typedef enum {
     STAIR_EDGE_TOP,
     STAIR_EDGE_BOTTOM,
 } StairEdge;
+
+/* The four corners of a flight handoff box, in the same order the selection
+   handles draw them. */
+typedef enum {
+    FLIGHT_CORNER_TOP_LEFT = 0,
+    FLIGHT_CORNER_TOP_RIGHT,
+    FLIGHT_CORNER_BOTTOM_RIGHT,
+    FLIGHT_CORNER_BOTTOM_LEFT,
+} FlightCorner;
 
 /* The four floor-state transitions the Flight tool offers. The active floor
    owns the start state, so a transition is a fixed from/to shape relative to
@@ -231,6 +240,8 @@ typedef struct {
     float fixed_t;
     int stair_edge;
     float stair_fixed;
+    int flight_corner;
+    Vec2 flight_fixed;
     /* The Line press interrupted an active click-click chain, so its points
        survive under the pending gesture and the release continues it. */
     bool chain_active;
@@ -991,7 +1002,7 @@ static bool gesture_is_drag(const Editor* e) {
            e->gesture.kind == GESTURE_DOOR_SLIDE ||
            e->gesture.kind == GESTURE_DOOR_RESIZE ||
            e->gesture.kind == GESTURE_STAIRS_RESIZE ||
-           e->gesture.kind == GESTURE_FLIGHT_RESIZE ||
+           e->gesture.kind == GESTURE_FLIGHT_CORNER ||
            e->gesture.kind == GESTURE_FLIGHT_EXIT ||
            e->gesture.kind == GESTURE_RECT_DRAW ||
            e->gesture.kind == GESTURE_STAIRS_DRAW ||
@@ -4215,9 +4226,25 @@ static int stair_edge_at(const Editor* e, int idx, ImVec2 mouse) {
     return rect_edge_at(e, level_stairs_rect(&e->level.stairs[idx]), mouse);
 }
 
-static int flight_edge_at(const Editor* e, int idx, ImVec2 mouse) {
-    if (idx < 0 || idx >= e->level.stair_flight_count) return STAIR_EDGE_NONE;
-    return rect_edge_at(e, e->level.stair_flights[idx].entry, mouse);
+/* Only the four corner handles resize a flight. The entry box can be smaller
+   than the wall grab tolerance, so an edge-band grab would swallow every press
+   inside it and the box could never be dragged to move. The interior stays a
+   move target. */
+static int flight_corner_at(const Editor* e, int idx, ImVec2 mouse) {
+    if (idx < 0 || idx >= e->level.stair_flight_count) return -1;
+    Rect r = e->level.stair_flights[idx].entry;
+    ImVec2 a = world_to_screen(e, r.min);
+    ImVec2 b = world_to_screen(e, r.max);
+    ImVec2 corners[4] = {
+        a,
+        (ImVec2){ b.x, a.y },
+        b,
+        (ImVec2){ a.x, b.y },
+    };
+    for (int i = 0; i < 4; i++) {
+        if (screen_dist(mouse, corners[i]) <= 5.0f) return i;
+    }
+    return -1;
 }
 
 /* The landing cross is a small drag target, so it answers from the same
@@ -4249,25 +4276,31 @@ static void begin_stairs_resize(Editor* e, int idx, int edge, Vec2 world) {
     set_status(e, false, "Drag the stair edge to resize");
 }
 
-/* A flight entry box resizes with the same fixed-opposite-edge rule as a stair
-   footprint. The rest of the record never moves. */
-static void begin_flight_resize(Editor* e, int idx, int edge, Vec2 world) {
+/* A flight entry box resizes from a corner. The opposite corner stays fixed,
+   so the drag changes both axes at once. The rest of the record never moves. */
+static void begin_flight_corner(Editor* e, int idx, int corner, Vec2 world,
+                                ImVec2 mouse) {
     Gesture* g = &e->gesture;
     Rect r = e->level.stair_flights[idx].entry;
-    g->kind = GESTURE_FLIGHT_RESIZE;
+    g->kind = GESTURE_FLIGHT_CORNER;
     g->object_index = idx;
-    g->stair_edge = edge;
+    g->flight_corner = corner;
+    switch (corner) {
+        case FLIGHT_CORNER_TOP_LEFT: g->flight_fixed = r.max; break;
+        case FLIGHT_CORNER_TOP_RIGHT:
+            g->flight_fixed = v2(r.min.x, r.max.y);
+            break;
+        case FLIGHT_CORNER_BOTTOM_LEFT:
+            g->flight_fixed = v2(r.max.x, r.min.y);
+            break;
+        case FLIGHT_CORNER_BOTTOM_RIGHT:
+        default: g->flight_fixed = r.min; break;
+    }
     g->press_world = world;
+    g->press_screen = v2(mouse.x, mouse.y);
     g->move_applied = v2(0.0f, 0.0f);
     g->moved = false;
-    switch (edge) {
-        case STAIR_EDGE_LEFT: g->stair_fixed = r.max.x; break;
-        case STAIR_EDGE_RIGHT: g->stair_fixed = r.min.x; break;
-        case STAIR_EDGE_TOP: g->stair_fixed = r.max.y; break;
-        case STAIR_EDGE_BOTTOM:
-        default: g->stair_fixed = r.min.y; break;
-    }
-    set_status(e, false, "Drag the handoff box edge to resize");
+    set_status(e, false, "Drag the handoff box corner to resize");
 }
 
 /* The landing cross drags on its own; the entry box and the floor states stay
@@ -4975,7 +5008,7 @@ static void update_drag(Editor* e, bool have_pointer) {
             }
             break;
         }
-        case GESTURE_FLIGHT_RESIZE: {
+        case GESTURE_FLIGHT_CORNER: {
             int idx = g->object_index;
             if (idx < 0 || idx >= e->level.stair_flight_count) {
                 cancel_gesture(e);
@@ -4985,26 +5018,27 @@ static void update_drag(Editor* e, bool have_pointer) {
                 if (!have_pointer || !past_drag_start(e, io->MousePos)) break;
                 StairFlight f = e->level.stair_flights[idx];
                 Rect before = f.entry;
-                Rect next = before;
                 float min_size =
                     e->snap ? fmaxf(STAIR_FLIGHT_MIN_SIZE, e->grid_size)
                             : STAIR_FLIGHT_MIN_SIZE;
-                if (g->stair_edge == STAIR_EDGE_LEFT ||
-                    g->stair_edge == STAIR_EDGE_RIGHT) {
-                    float x = snap_edit_axis(e, NULL, world.x, true);
-                    if (g->stair_edge == STAIR_EDGE_LEFT) {
-                        next.min.x = fminf(x, g->stair_fixed - min_size);
-                    } else {
-                        next.max.x = fmaxf(x, g->stair_fixed + min_size);
-                    }
-                } else if (g->stair_edge == STAIR_EDGE_TOP ||
-                           g->stair_edge == STAIR_EDGE_BOTTOM) {
-                    float y = snap_edit_axis(e, NULL, world.y, false);
-                    if (g->stair_edge == STAIR_EDGE_TOP) {
-                        next.min.y = fminf(y, g->stair_fixed - min_size);
-                    } else {
-                        next.max.y = fmaxf(y, g->stair_fixed + min_size);
-                    }
+                float x = snap_edit_axis(e, NULL, world.x, true);
+                float y = snap_edit_axis(e, NULL, world.y, false);
+                Vec2 fixed = g->flight_fixed;
+                Rect next;
+                if (g->flight_corner == FLIGHT_CORNER_TOP_LEFT) {
+                    next.min = v2(fminf(x, fixed.x - min_size),
+                                  fminf(y, fixed.y - min_size));
+                    next.max = fixed;
+                } else if (g->flight_corner == FLIGHT_CORNER_TOP_RIGHT) {
+                    next.min = v2(fixed.x, fminf(y, fixed.y - min_size));
+                    next.max = v2(fmaxf(x, fixed.x + min_size), fixed.y);
+                } else if (g->flight_corner == FLIGHT_CORNER_BOTTOM_RIGHT) {
+                    next.min = fixed;
+                    next.max = v2(fmaxf(x, fixed.x + min_size),
+                                  fmaxf(y, fixed.y + min_size));
+                } else {
+                    next.min = v2(fminf(x, fixed.x - min_size), fixed.y);
+                    next.max = v2(fixed.x, fmaxf(y, fixed.y + min_size));
                 }
                 if (level_set_stair_flight(&e->level, idx, f.from_floor,
                                            f.from_mid, f.to_floor, f.to_mid,
@@ -5410,7 +5444,9 @@ static void finish_flight_drag(Editor* e, bool have_pointer) {
     float min_size = e->snap ? fmaxf(STAIR_FLIGHT_MIN_SIZE, e->grid_size)
                              : STAIR_FLIGHT_MIN_SIZE;
     if (r.max.x - r.min.x < min_size || r.max.y - r.min.y < min_size) {
-        set_status(e, true, "Handoff box needs one grid cell on each axis");
+        set_status(e, true, e->snap
+                              ? "Handoff box needs one grid cell on each axis"
+                              : "Handoff box is too small");
         cancel_gesture(e);
         return;
     }
@@ -5631,6 +5667,23 @@ static void begin_select(Editor* e, Vec2 world, ImVec2 mouse) {
        them, because those add to the selection instead of starting over. */
     if (!shift && !ctrl) span_clear(e);
 
+    /* A selected flight's cross and corners are handles even when a wall
+       vertex lies under them. The handoff box usually sits against the
+       landing walls, so the wall-vertex grab would otherwise win. */
+    if (!shift && !ctrl && e->selection.primary.kind == SEL_FLIGHT &&
+        sel_count(&e->selection) == 1) {
+        int fi = e->selection.primary.index;
+        if (flight_exit_at(e, fi, mouse)) {
+            begin_flight_exit(e, fi, world, mouse);
+            return;
+        }
+        int fc = flight_corner_at(e, fi, mouse);
+        if (fc >= 0) {
+            begin_flight_corner(e, fi, fc, world, mouse);
+            return;
+        }
+    }
+
     /* A corner wins over the wall it ends, because a reshape press would
        otherwise swallow the small handle. */
     if (!shift && !ctrl) {
@@ -5768,9 +5821,9 @@ static void begin_select(Editor* e, Vec2 world, ImVec2 mouse) {
             begin_flight_exit(e, target.index, world, mouse);
             return;
         }
-        int edge = flight_edge_at(e, target.index, mouse);
-        if (edge != STAIR_EDGE_NONE) {
-            begin_flight_resize(e, target.index, edge, world);
+        int corner = flight_corner_at(e, target.index, mouse);
+        if (corner >= 0) {
+            begin_flight_corner(e, target.index, corner, world, mouse);
             return;
         }
     }

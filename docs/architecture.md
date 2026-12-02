@@ -262,7 +262,7 @@ endpoint and calls `level_move_vertex` on each drag step. A door stores a wall i
 follows its host wall and cannot be translated independently.
 
 Snap applies to initial tool placement, rectangle draws, stair flight boxes,
-reshaping, entry and stair edge resizes, landing cross drags, and label, stair,
+reshaping, flight corner and stair edge resizes, landing cross drags, and label, stair,
 door, and group drags. New geometry uses `draw_snap_point`, which runs
 object targets first and the grid second; a continuing line uses
 `draw_snap_line_point` so only its free axis snaps and the run stays orthogonal.

@@ -5,7 +5,7 @@ Dear ImGui. It has one look: white lines on a near-black canvas. Walls and stair
 treads draw faint, doors draw white, and nothing is filled. The only colour is
 the edit-only travel guides: a Dracula-green teleport half with its purple
 match, plus cyan stair-flight handoff boxes and orange landing crosses. The only
-tools are Select, Line, Rectangle, Door, Stairs, Label, and Teleport.
+tools are Select, Line, Rectangle, Door, Stairs, Label, Teleport, and Flight.
 
 The editor loads `levels/re2-library.lvl` (3F) on startup. That file is rebuilt
 from the reference floor plan and matches it one reference pixel per world
@@ -73,7 +73,7 @@ The built executables live in `.fibs/dist/<config>/`; `./fibs config --get` prin
 - Drag a rectangle with the Rectangle tool. A rectangle that overlaps or shares an edge with a shape joins it. The outline is rebuilt as one closed loop, so a plus or L shaped room built from several rectangles has no interior lines and no doubled walls. A rectangle that only touches a corner starts a new shape, and a rectangle drawn fully inside another stays as a separate nested outline.
 - Hover a wall with the Door tool. A white ghost shows the door at the panel width, centred on the point projected onto the wall and snapped along it. Click to place the door. Drag either end with Select to change its length.
 - Drag a rectangle with the Stairs tool. New runs start Vertical, Smooth, and 0.00 min opacity; the run takes the panel's direction, step count, falloff, and faint/bright opacities. Flip reverses which end the tread fade starts from, and all of it is saved with the level. Drag any stair edge with Select to resize the footprint.
-- Draw a stair flight with the Flight tool (8). Pick one of the transitions the active floor allows and a travel direction in the panel, drag the handoff box, then click the landing cross. The box drag changes nothing; the exit click adds one `stair_flight` record on the active floor. On 1F the floor-to-lower-landing transition is not offered, and on 3F only that one is. Esc, another tool, another floor, play mode, or opening a level drops the draft. Select moves the box and cross together, drags an entry edge to resize, and drags the cross alone to move the landing. The inspector changes the transition and direction.
+- Draw a stair flight with the Flight tool (8). Pick one of the transitions the active floor allows and a travel direction in the panel, drag the handoff box, then click the landing cross. The box drag changes nothing; the exit click adds one `stair_flight` record on the active floor. On 1F the floor-to-lower-landing transition is not offered, and on 3F only that one is. Esc, another tool, another floor, play mode, or opening a level drops the draft. Select moves the box and cross together, drags an entry corner handle to resize both axes, and drags the cross alone to move the landing. The inspector changes the transition and direction. With Snap on the box is at least one grid cell; turn Snap and Snap objects off to match a handoff box that does not sit on the grid.
 - Draw walls click by click with the Line tool. Every segment is horizontal or vertical and continues from the last click. Click the first point or press Enter to close the loop; a chain whose last segment returns to the first point also closes automatically. Esc keeps the chain open; with the Q lock on, it also keeps the Line tool active instead of returning to Select.
 - Add text labels with the Label tool. The new label is selected with its inspector text field focused, so typing renames it. The panel sets the size for the next label and the inspector resizes and moves any label.
 - Press M (or tick "Marquee next drag" in the Select panel), then drag anywhere to start a marquee, including from inside a closed shape. A drag on empty canvas still starts one without arming. The Select panel's **Mode** combo defaults to **Full**, which selects every wall and object the box touches as a whole; **Partial** instead marks the crossed wall sections for cutting. A wall on the box edge counts as touched, so a box over the whole map takes every line.
@@ -212,7 +212,7 @@ or write `0`. Older files with five fields still load.
 | Drag a wall edge | Reshape the shape by sliding that edge and stretching its neighbours |
 | Drag a wall corner | Resize the walls that meet at that corner |
 | Drag a stair edge | Resize the stair footprint on the grid |
-| Drag a flight edge | Resize the handoff box; the opposite edge stays fixed |
+| Drag a flight corner | Resize the handoff box; the opposite corner stays fixed |
 | Drag a flight cross | Move only the landing reference |
 | Drag a selected flight | Move its handoff box and landing cross together |
 | Drag on empty canvas | Marquee select; Full (default) selects whole walls and objects, Partial marks crossed wall sections. Shift adds to the selection |
@@ -333,6 +333,9 @@ one 1F to upper landing flight, north, at the dragged box and clicked cross
 PASS the Flight tool writes the expected handoff record
 the reloaded flight keeps its floor pair, direction, and box
 PASS the flight survives save, open, and save
+== a small flight box moves from its centre and resizes from a corner ==
+PASS a small flight box moves from its centre
+PASS a flight corner resizes the box and leaves the exit alone
 PASS focus loss survived (rss=128988 KB)
 PASS Ctrl+D duplicates the selected shape at one grid offset
 PASS a marquee marks the crossed section, Delete splits the wall, the inside door goes and the outside door keeps its centre

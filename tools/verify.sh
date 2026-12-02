@@ -415,6 +415,64 @@ print("the reloaded flight keeps its floor pair, direction, and box")
 PYEOF
 echo "PASS the flight survives save, open, and save"
 
+echo "== a small flight box moves from its centre and resizes from a corner =="
+new_level
+key 8
+drag 385 315 401 323
+click 485 275
+save_as "$out-flight-small-before.lvl"
+python3 - "$out-flight-small-before.lvl" <<'PYEOF'
+import sys
+flights = [l.split() for l in open(sys.argv[1]) if l.startswith("stair_flight ")]
+if len(flights) != 1:
+    print(f"{len(flights)} flights after the small box, want 1"); raise SystemExit(1)
+entry = [float(v) for v in flights[0][6:10]]
+exit_at = [float(v) for v in flights[0][10:12]]
+if entry != [-200.0, -96.0, -184.0, -88.0] or exit_at != [-104.0, -136.0]:
+    print("the small flight box is wrong", entry, exit_at); raise SystemExit(1)
+PYEOF
+# The new flight is selected. Drag its centre; the whole record must move.
+drag 393 319 401 327
+save_as "$out-flight-small-moved.lvl"
+python3 - "$out-flight-small-before.lvl" "$out-flight-small-moved.lvl" <<'PYEOF'
+import sys
+def flight(path):
+    rows = [l.split() for l in open(path) if l.startswith("stair_flight ")]
+    if len(rows) != 1:
+        print(f"{path} has {len(rows)} flights, want 1"); raise SystemExit(1)
+    return ([float(v) for v in rows[0][6:10]],
+            [float(v) for v in rows[0][10:12]])
+before_entry, before_exit = flight(sys.argv[1])
+entry, exit_at = flight(sys.argv[2])
+if entry != [v + 8.0 for v in before_entry]:
+    print("dragging the small box centre did not move the entry by one grid cell", entry); raise SystemExit(1)
+if exit_at != [v + 8.0 for v in before_exit]:
+    print("dragging the small box centre did not move the exit by the same delta", exit_at); raise SystemExit(1)
+PYEOF
+echo "PASS a small flight box moves from its centre"
+# After the move the entry is at screen (393,323)-(409,331). Drag its top-left
+# corner: the opposite corner and the exit must stay put.
+drag 393 324 385 316
+save_as "$out-flight-small-corner.lvl"
+python3 - "$out-flight-small-moved.lvl" "$out-flight-small-corner.lvl" <<'PYEOF'
+import sys
+def flight(path):
+    rows = [l.split() for l in open(path) if l.startswith("stair_flight ")]
+    if len(rows) != 1:
+        print(f"{path} has {len(rows)} flights, want 1"); raise SystemExit(1)
+    return ([float(v) for v in rows[0][6:10]],
+            [float(v) for v in rows[0][10:12]])
+before_entry, before_exit = flight(sys.argv[1])
+entry, exit_at = flight(sys.argv[2])
+if entry[0] >= before_entry[0] or entry[1] >= before_entry[1]:
+    print("dragging the corner did not grow the box left and up", entry); raise SystemExit(1)
+if entry[2:] != before_entry[2:]:
+    print("the opposite corner moved", entry); raise SystemExit(1)
+if exit_at != before_exit:
+    print("the corner drag moved the exit", exit_at); raise SystemExit(1)
+PYEOF
+echo "PASS a flight corner resizes the box and leaves the exit alone"
+
 echo "== losing focus during a line draft must not freeze =="
 new_level
 key 2
