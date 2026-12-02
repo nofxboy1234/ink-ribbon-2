@@ -4,7 +4,7 @@ A native 2D level editor for floor-plan style maps, written in C with sokol and
 Dear ImGui. It has one look: white lines on a near-black canvas. Walls and stair
 treads draw faint, doors draw white, and nothing is filled. The only colour is
 the edit-only travel guides: a Dracula-green teleport half with its purple
-match, plus cyan stair-flight entry boxes and orange landing crosses. The only
+match, plus cyan stair-flight handoff boxes and orange landing crosses. The only
 tools are Select, Line, Rectangle, Door, Stairs, Label, and Teleport.
 
 The editor loads `levels/re2-library.lvl` (3F) on startup. That file is rebuilt
@@ -67,7 +67,7 @@ The built executables live in `.fibs/dist/<config>/`; `./fibs config --get` prin
 ## What you can do
 
 - Press 1 to 7 for Select, Line, Rectangle, Door, Stairs, Label, and Teleport. After a drawing action the editor returns to Select. Hold Q while the action completes to keep the tool.
-- Stair flights are drawn as cyan entry boxes with a travel arrow and a floor-state label, plus an orange cross at the landing. They are authored in the level file and are not selectable objects yet. In play mode, press D to reveal them alongside the teleport guides.
+- Stair flights are drawn as cyan handoff boxes with a travel arrow and a floor-state label, plus an orange cross at the landing reference. They are authored in the level file and are not selectable objects yet. In play mode, press D to reveal them alongside the teleport guides.
 - Draw a teleport with the Teleport tool. The first drag places a Dracula-green rectangle and leaves the tool ready; the next click places a Dracula-purple match of exactly the same size on any floor. Touching either half in play mode transfers the player’s offset and heading from the source centre to the target centre, so the walk carries straight through; overlaid halves such as a stairwell produce no visible jump. The remaining route and queued waypoints translate with the player. When the halves are offset, the camera pans smoothly to the destination like C recentring; when they overlap, it stays still. Floors switch when the halves are on different levels. Each half shows its pair number in its border colour at the rectangle centre. Teleport rectangles draw in edit mode only. Esc cancels a half-finished pair.
 - In edit mode the Up and Down arrow keys move between 1F, 2F, and 3F without changing the camera zoom. The order wraps: Up from 3F goes to 1F, and Down from 1F goes to 3F. In play mode, walk into a stair-flight entry in the direction of its arrow to cross the top-right switchback.
 - Drag a rectangle with the Rectangle tool. A rectangle that overlaps or shares an edge with a shape joins it. The outline is rebuilt as one closed loop, so a plus or L shaped room built from several rectangles has no interior lines and no doubled walls. A rectangle that only touches a corner starts a new shape, and a rectangle drawn fully inside another stays as a separate nested outline.
@@ -140,17 +140,24 @@ can never hold two players across the loaded floors. A cross-floor teleport
 moves that single marker with the player.
 Clicking a floor tab only changes the view: the marker is drawn on the floor that owns it and is absent everywhere
 else, and the camera fits the viewed floor when the player is elsewhere.
-Stair treads are ordinary walkable geometry, but the top-right switchback also
-carries authored directed flights. Each flight has an entry box at its foot,
-a required travel direction, and a landing spot on its destination, which may
-be a real floor or the half landing between two floors. Walking into the foot
-of the northbound flight on 1F reaches the half landing; walking south from
-there reaches 2F, and the same pair repeats from 2F to 3F. The return trip uses
-the opposite flights, so the player can travel 1F, 2F, and 3F without leaving
-the stairwell. A flight ends the current walk at its landing; click again to
-continue on the new floor. The west stairwell, main-hall flights, library
-stair, and other east flights stay ordinary movement. **Place player** in edit mode moves
-ownership to the current floor.
+Stair treads are ordinary walkable geometry, and the top-right switchback can
+be walked one tread at a time. Each authored flight has a handoff box at the
+landing end of its run and a required travel direction. Reaching that box while
+moving along the flight hands the player to the next floor state at the same
+world position, so there is no jump or push across the run. Walking up the
+northbound flight on 1F therefore reaches the half landing at its top; walking
+south down the adjoining flight reaches 2F, and the same pair repeats from 2F
+to 3F. The return trip uses the opposite flights, so the player can travel 1F,
+2F, and 3F without leaving the stairwell, and can step onto, stop on, or walk
+back along any part of the treads. To change floors, click the cyan handoff
+box or the clear landing just past it; the orange cross marks that landing.
+Clicking the middle of a run only walks there. Click-to-walk routes to the far
+end of the chosen run first, so the player walks the intended flight instead of
+looping around the shared south end, and overlapping landing clicks pick the
+nearest run. The walk stops at the handoff; click again to continue on the new
+floor. The west stairwell, main-hall flights, library
+stair, and other east flights stay ordinary movement. **Place player** in edit
+mode moves ownership to the current floor.
 
 Reference linework that should draw without blocking movement is stored as a
 detail wall: an optional seventh field `1` on a `wall` record. The 1F balcony
@@ -167,10 +174,12 @@ Stair flights are stored as
 `stair_flight <from_floor> <from_mid> <to_floor> <to_mid> <dir> <x0> <y0> <x1> <y1> <exit_x> <exit_y>`.
 Floor indices run 0 for 1F to 2 for 3F, and a `mid` flag of 1 means the half
 landing between that floor and the next one up. `dir` is 0 north, 1 east,
-2 south, 3 west. The entry box is the trigger at the foot of the flight, and
-the exit point is where the player lands. Each flight lives in the document
-that owns its `from` state: mid-to-upper flights therefore live on the lower
-floor, while upper-to-mid flights live on the upper floor.
+2 south, 3 west. The entry box is the handoff gate at the landing end of the
+run; reaching it while moving in `dir` changes the floor state without moving
+the player. The exit point is the landing reference drawn as the orange cross.
+Each flight lives in the document that owns its `from` state: mid-to-upper
+flights therefore live on the lower floor, while upper-to-mid flights live on
+the upper floor.
 
 Level files may carry navigation-only openings as a sixth door field:
 `door 0 <wall> <t> <width> 1`. The reference has archways and open room passages

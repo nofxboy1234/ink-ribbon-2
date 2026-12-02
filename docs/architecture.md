@@ -141,22 +141,35 @@ overlaps.
 A stair run is ordinary walkable geometry. Walking over its treads alone never
 changes floors. The top-right switchback adds an explicit `StairFlight` layer on
 top of the two tread rectangles: a directed segment with a `from` floor state,
-a `to` floor state, an entry box, a required travel direction, and an exit
-point. The two flights of one dog-leg meet at a half landing, represented by a
-`mid` flag instead of a separate level document. `Editor.player_mid` records
-that the marker is on the half landing above `player_floor`, and the marker
-stays in that lower floor's `Level`, so no extra document or save record is
-needed. A flight lives in the document that owns its `from` state: the
-mid-to-upper flight therefore lives on the lower floor, while the
-upper-to-mid flight lives on the upper floor. The floor state and entry box
-together disambiguate the flights that share the same stairwell rectangle, so
-walking north through the foot of the left flight climbs and walking north
-through the foot of the right flight descends. A movement direction check
-rejects a sideways step or a walk out of the flight. After a transition an
-arrival lock survives until the player leaves every entry box, so a landing
-trigger cannot fire the opposite flight immediately. This is what connects 1F,
-2F, and 3F at the top-right stairwell; all other stair runs remain ordinary
-walkable geometry.
+a `to` floor state, a handoff box at the landing end, a required travel
+direction, and an `exit` landing reference. The two flights of one dog-leg meet
+at a half landing, represented by a `mid` flag instead of a separate level
+document. `Editor.player_mid` records that the marker is on the half landing
+above `player_floor`, and the marker stays in that lower floor's `Level`, so no
+extra document or save record is needed. A flight lives in the document that
+owns its `from` state: the mid-to-upper flight therefore lives on the lower
+floor, while the upper-to-mid flight lives on the upper floor.
+
+The handoff box sits at the far end of the run, not at its foot. The player can
+walk onto any tread, stop, turn around, or walk back out; only reaching the
+landing-end box while moving in the flight direction changes the floor state.
+The handoff keeps the player's current world position, so switching documents
+at the top or bottom landing produces no visible jump and no camera pan. The
+destination is chosen by the `from` state and the specific box, so the
+northbound handoff of the left flight climbs, the northbound handoff of the
+right flight descends, and the two southbound boxes choose between the lower
+and upper destination. A movement direction check rejects a sideways step or a
+walk out of the flight. A handoff only fires when the path's current goal lies
+in that flight's landing window: the handoff box plus the clear landing just
+beyond it in the travel direction. A path crossing another flight's window on
+its way to a same-floor target is ignored. When the player clicks inside a
+landing window, `stair_approach_cell` prepends the far end of the same run as a
+waypoint, so click-to-walk traverses the intended flight rather than taking the
+shorter loop around the shared south end. If several windows overlap on the
+shared landing, the flight whose run center is nearest the click wins. After a handoff an arrival lock survives until the
+player leaves every handoff box, so a landing trigger cannot fire the opposite
+flight immediately. This is what connects 1F, 2F, and 3F at the top-right
+stairwell; all other stair runs remain ordinary walkable geometry.
 
 The player marker is owned by one floor (`Editor.player_floor`) and stored only
 in that floor's `Level`. Switching the viewed floor only swaps documents; it

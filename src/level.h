@@ -120,10 +120,11 @@ typedef struct {
    flights of a dog-leg share a mid-level landing, so a flight may start or end
    on the half landing between a floor and the one above it. `from_floor` and
    `to_floor` are absolute floor indices; `from_mid` and `to_mid` say that the
-   endpoint is that half landing instead of the floor itself. An entry zone at
-   the foot of the flight plus a required travel direction prevents a player
-   standing on the landing from taking the wrong flight. `exit` is the clear
-   landing spot on the destination. */
+   endpoint is that half landing instead of the floor itself. The entry box is
+   the handoff gate at the landing end of the run: reaching it while moving in
+   `dir` hands the player to the new floor state at their current position, so
+   the whole flight can be walked and the player is never pushed across it.
+   `exit` marks the landing reference and the orange guide cross. */
 typedef enum {
     STAIR_FLIGHT_NORTH = 0,
     STAIR_FLIGHT_EAST = 1,
@@ -310,18 +311,19 @@ bool level_set_teleport_rect(Level* level, int teleport_index, Rect rect);
 
 /* Adds one directed flight of a switchback stairwell. Floor indices must be in
    range and the from/to state must change; an endpoint marked mid is the half
-   landing between its floor and the next one up. The entry box must be at least
-   STAIR_FLIGHT_MIN_SIZE on both axes and exit must be finite. */
+   landing between its floor and the next one up. The handoff entry box must be
+   at least STAIR_FLIGHT_MIN_SIZE on both axes and exit must be finite. */
 int level_add_stair_flight(Level* level, int from_floor, bool from_mid,
                            int to_floor, bool to_mid, StairFlightDir dir,
                            Rect entry, Vec2 exit);
 bool level_delete_stair_flight(Level* level, int stair_flight_index);
 /* Unit vector for a flight direction, in world axes (+y is south). */
 Vec2 level_stair_flight_dir_vec(StairFlightDir dir);
-/* Index of the flight a walk from `from` to `to` triggers while the player is
+/* Index of the flight a walk from `from` to `to` completes while the player is
    on `floor`, or -1. A flight matches when its from-state equals the player's
-   floor and mid flag, `to` lies in its entry box, and the step moves along its
-   required direction. Iterates newest first. */
+   floor and mid flag, `to` lies in its landing-end entry box, and the step
+   moves along its required direction. Iterates newest first. The caller keeps
+   the player's position; only the floor state changes. */
 int level_stair_flight_hit(const Level* level, int floor, bool mid, Vec2 from,
                            Vec2 to);
 /* True when p lies in any flight entry zone. Play mode uses this to clear the

@@ -622,10 +622,10 @@ static void test_stair_flights(void) {
     level_init(&level);
     check(level_is_empty(&level), "a new level is empty before a stair flight");
 
-    Rect foot = { { 100, 100 }, { 120, 108 } };
+    Rect zone = { { 100, 100 }, { 120, 108 } };
     Rect head = { { 100, 80 }, { 120, 88 } };
     check(level_add_stair_flight(&level, 0, false, 0, true,
-                                 STAIR_FLIGHT_NORTH, foot, v2(110, 60)) == 0,
+                                 STAIR_FLIGHT_NORTH, zone, v2(110, 60)) == 0,
           "add a lower-to-mid flight");
     check(level_add_stair_flight(&level, 0, true, 1, false,
                                  STAIR_FLIGHT_SOUTH, head, v2(110, 140)) == 1,
@@ -644,13 +644,13 @@ static void test_stair_flights(void) {
 
     Level snapshot = level;
     check(level_add_stair_flight(&level, 0, false, 0, false,
-                                 STAIR_FLIGHT_NORTH, foot, v2(0, 0)) == -1,
+                                 STAIR_FLIGHT_NORTH, zone, v2(0, 0)) == -1,
           "reject a flight that does not change floor state");
     check(level_add_stair_flight(&level, 3, false, 2, true,
-                                 STAIR_FLIGHT_NORTH, foot, v2(0, 0)) == -1,
+                                 STAIR_FLIGHT_NORTH, zone, v2(0, 0)) == -1,
           "reject a flight with an out-of-range floor");
     check(level_add_stair_flight(&level, 0, true, 2, false,
-                                 STAIR_FLIGHT_NORTH, foot, v2(0, 0)) == -1,
+                                 STAIR_FLIGHT_NORTH, zone, v2(0, 0)) == -1,
           "reject a mid flight that skips a floor");
     check(level_add_stair_flight(&level, 0, false, 1, false,
                                  STAIR_FLIGHT_NORTH,
@@ -658,7 +658,7 @@ static void test_stair_flights(void) {
               -1,
           "reject a flight whose entry is too small");
     check(level_add_stair_flight(&level, 0, false, 1, false,
-                                 (StairFlightDir)9, foot, v2(0, 0)) == -1,
+                                 (StairFlightDir)9, zone, v2(0, 0)) == -1,
           "reject a flight with an unknown direction");
     check(memcmp(&level, &snapshot, sizeof level) == 0,
           "rejected flight adds leave the level byte-identical");
@@ -670,10 +670,10 @@ static void test_stair_flights(void) {
 
     check(level_stair_flight_hit(&level, 0, false, v2(110, 120), v2(110, 104)) ==
               0,
-          "a northbound step into the foot triggers the flight");
+          "a northbound step into the handoff zone triggers the flight");
     check(level_stair_flight_hit(&level, 0, false, v2(110, 104), v2(110, 120)) ==
               -1,
-          "a southbound step out of the foot does not trigger");
+          "a southbound step out of the handoff zone does not trigger");
     check(level_stair_flight_hit(&level, 0, true, v2(110, 90), v2(110, 84)) ==
               -1,
           "a step through the wrong entry box does not trigger");
@@ -2346,95 +2346,109 @@ static void test_stair_flight_network(void) {
         }
     }
     check(all_entries_open, "every flight entry sits on a walkable cell");
-    check(all_exits_open, "every flight exit lands on a walkable cell");
+    check(all_exits_open, "every flight landing reference is on a walkable cell");
 
     int floor = 0;
     bool mid = false;
     Vec2 pos = v2(320, -96);
+
+    /* The middle of the run is ordinary floor: only the landing-end box
+       hands the player to the next floor state. */
+    check(level_stair_flight_hit(&floors[0], 0, false, v2(320, -96),
+                                 v2(320, -110)) < 0,
+          "walking onto the middle of a flight does not hand off");
+    check(level_stair_flight_hit(&floors[0], 0, false, v2(320, -110),
+                                 v2(320, -120)) < 0,
+          "walking up the treads does not hand off early");
+
     int hit = level_stair_flight_hit(&floors[floor], floor, mid,
-                                     v2(320, -84), pos);
-    check(hit >= 0, "1F foot triggers the northbound flight");
+                                     v2(320, -120), v2(320, -128));
+    check(hit >= 0, "1F hands off at the landing end");
     if (hit >= 0) {
         StairFlight f = floors[floor].stair_flights[hit];
         floor = f.to_floor;
         mid = f.to_mid;
-        pos = f.exit;
+        pos = v2(320, -128);
     }
-    check(floor == 0 && mid, "1F foot reaches the half landing");
+    check(floor == 0 && mid && nearv(pos, v2(320, -128)),
+          "1F arrives on the half landing without a jump");
 
-    hit = level_stair_flight_hit(&floors[floor], floor, mid, pos, v2(332, -126));
-    check(hit >= 0, "the landing triggers the southbound flight");
+    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(332, -128),
+                                 v2(332, -96));
+    check(hit >= 0, "the landing-end southbound flight reaches 2F");
     if (hit >= 0) {
         StairFlight f = floors[floor].stair_flights[hit];
         floor = f.to_floor;
         mid = f.to_mid;
-        pos = f.exit;
+        pos = v2(332, -96);
     }
-    check(floor == 1 && !mid, "the landing reaches 2F");
+    check(floor == 1 && !mid && nearv(pos, v2(332, -96)),
+          "2F receives the player at the same stair position");
 
-    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(320, -84),
-                                 v2(320, -96));
-    check(hit >= 0, "2F foot triggers the next northbound flight");
+    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(320, -96),
+                                 v2(320, -128));
+    check(hit >= 0, "2F hands off at the next landing end");
     if (hit >= 0) {
         StairFlight f = floors[floor].stair_flights[hit];
         floor = f.to_floor;
         mid = f.to_mid;
-        pos = f.exit;
+        pos = v2(320, -128);
     }
-    check(floor == 1 && mid, "2F foot reaches the upper half landing");
+    check(floor == 1 && mid, "2F reaches the upper half landing");
 
-    hit = level_stair_flight_hit(&floors[floor], floor, mid, pos, v2(332, -126));
-    check(hit >= 0, "the upper landing triggers its southbound flight");
+    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(332, -128),
+                                 v2(332, -96));
+    check(hit >= 0, "the upper landing reaches 3F");
     if (hit >= 0) {
         StairFlight f = floors[floor].stair_flights[hit];
         floor = f.to_floor;
         mid = f.to_mid;
-        pos = f.exit;
+        pos = v2(332, -96);
     }
     check(floor == 2 && !mid, "the switchback reaches 3F");
 
-    /* Reverse the exact segments back down to 1F. */
-    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(336, -84),
-                                 v2(336, -96));
-    check(hit >= 0, "3F foot triggers the northbound return flight");
+    /* Reverse the exact runs back down to 1F. */
+    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(332, -96),
+                                 v2(332, -128));
+    check(hit >= 0, "3F hands off at the landing end");
     if (hit >= 0) {
         StairFlight f = floors[floor].stair_flights[hit];
         floor = f.to_floor;
         mid = f.to_mid;
-        pos = f.exit;
+        pos = v2(332, -128);
     }
     check(floor == 1 && mid, "3F reaches the half landing");
 
-    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(320, -136),
-                                 v2(320, -126));
-    check(hit >= 0, "the upper landing triggers its southbound return");
+    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(320, -128),
+                                 v2(320, -96));
+    check(hit >= 0, "the half landing returns to 2F");
     if (hit >= 0) {
         StairFlight f = floors[floor].stair_flights[hit];
         floor = f.to_floor;
         mid = f.to_mid;
-        pos = f.exit;
+        pos = v2(320, -96);
     }
     check(floor == 1 && !mid, "the upper landing returns to 2F");
 
-    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(336, -84),
-                                 v2(336, -96));
-    check(hit >= 0, "2F foot triggers the lower return flight");
+    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(332, -96),
+                                 v2(332, -128));
+    check(hit >= 0, "2F hands off to the lower half landing");
     if (hit >= 0) {
         StairFlight f = floors[floor].stair_flights[hit];
         floor = f.to_floor;
         mid = f.to_mid;
-        pos = f.exit;
+        pos = v2(332, -128);
     }
     check(floor == 0 && mid, "2F returns to the lower half landing");
 
-    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(320, -136),
-                                 v2(320, -126));
-    check(hit >= 0, "the lower landing triggers its southbound return");
+    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(320, -128),
+                                 v2(320, -96));
+    check(hit >= 0, "the lower landing returns to 1F");
     if (hit >= 0) {
         StairFlight f = floors[floor].stair_flights[hit];
         floor = f.to_floor;
         mid = f.to_mid;
-        pos = f.exit;
+        pos = v2(320, -96);
     }
     check(floor == 0 && !mid, "the switchback returns to 1F");
     (void)pos;

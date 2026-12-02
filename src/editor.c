@@ -428,6 +428,7 @@ static void paste_clipboard(Editor* e);
 static bool find_teleport(const Editor* e, int link, bool green,
                           int* out_floor, int* out_index);
 static Level* player_move_level(Editor* e);
+static bool stair_goal_window(const StairFlight* flight, Vec2 goal);
 static Vec2 draw_snap_point(const Editor* e, Vec2 p);
 static Vec2 draw_snap_line_point(const Editor* e, Vec2 anchor, Vec2 cursor);
 static float screen_dist(ImVec2 a, ImVec2 b);
@@ -1591,7 +1592,7 @@ static void set_play_mode(Editor* e, bool on) {
             /* Entering play mode keeps the current pan. The camera pans to
                the player only when a path starts or C is pressed. */
             e->follow_player = false;
-            set_status(e, false, "Play mode: click waypoints; double-click to walk");
+            set_status(e, false, "Play mode: click waypoints; double-click to walk; stair landings change floors");
         } else if (e->player_floor >= 0 && e->player_floor != e->floor_index) {
             set_status(e, false, "Player is on %s; switch to that floor",
                        FLOOR_LABELS[e->player_floor]);
@@ -1723,7 +1724,7 @@ static unsigned next_waypoint_color(Editor* e) {
     return color;
 }
 
-static bool add_waypoint(Editor* e, int cell) {
+static bool add_waypoint_raw(Editor* e, int cell) {
     if (!nav_cell_is_open(&e->nav, cell)) return false;
     Vec2 p = nav_cell_center(&e->nav, cell);
     if (e->player_waypoint_count > 0 &&
@@ -1755,6 +1756,77 @@ static bool add_waypoint(Editor* e, int cell) {
 
 
 
+
+/* The run whose footprint contains a handoff goal, plus the cell at its far
+   end. Clicking a handoff box then routes up or down the correct flight
+   instead of taking the shorter loop around the south end. */
+static int stair_approach_cell(const Editor* e, Vec2 goal, int* out_cell) {
+    const StairFlight* best = NULL;
+    float best_lateral = FLT_MAX;
+    for (int i = 0; i < e->level.stair_flight_count; i++) {
+        const StairFlight* f = &e->level.stair_flights[i];
+        if (!stair_goal_window(f, goal)) continue;
+        if (f->from_floor != e->player_floor || f->from_mid != e->player_mid) {
+            continue;
+        }
+        Vec2 center = v2((f->entry.min.x + f->entry.max.x) * 0.5f,
+                         (f->entry.min.y + f->entry.max.y) * 0.5f);
+        Vec2 dir = level_stair_flight_dir_vec(f->dir);
+        Vec2 rel = v2_sub(goal, center);
+        float lateral = fabsf(rel.x * dir.y - rel.y * dir.x);
+        if (!best || lateral < best_lateral) {
+            best = f;
+            best_lateral = lateral;
+        }
+    }
+    if (!best) return 0;
+
+    Vec2 center = v2((best->entry.min.x + best->entry.max.x) * 0.5f,
+                     (best->entry.min.y + best->entry.max.y) * 0.5f);
+    Rect run = { { 0, 0 }, { 0, 0 } };
+    bool have_run = false;
+    float best_area = FLT_MAX;
+    for (int k = 0; k < e->level.stairs_count; k++) {
+        Rect r = level_stairs_rect(&e->level.stairs[k]);
+        if (!rect_contains(r, center)) continue;
+        float area = (r.max.x - r.min.x) * (r.max.y - r.min.y);
+        if (area < best_area) {
+            best_area = area;
+            run = r;
+            have_run = true;
+        }
+    }
+    if (!have_run) return 0;
+    if (rect_contains(run, e->level.player_pos)) return 0;
+
+    Vec2 approach = center;
+    if (center.y < (run.min.y + run.max.y) * 0.5f) {
+        approach = v2((run.min.x + run.max.x) * 0.5f, run.min.y + 6.0f);
+    } else {
+        approach = v2((run.min.x + run.max.x) * 0.5f, run.max.y - 6.0f);
+    }
+    int cell = nav_cell_at_world(&e->nav, approach);
+    if (!nav_cell_is_open(&e->nav, cell)) {
+        cell = nav_nearest_open_cell(&e->nav, cell, 3);
+    }
+    if (cell < 0 || !nav_cell_is_open(&e->nav, cell)) return 0;
+    *out_cell = cell;
+    return 1;
+}
+
+static bool add_waypoint(Editor* e, int cell) {
+    if (!nav_cell_is_open(&e->nav, cell)) return false;
+    Vec2 p = nav_cell_center(&e->nav, cell);
+    if (e->player_waypoint_count > 0 &&
+        v2_dist(e->player_waypoints[e->player_waypoint_count - 1], p) < 0.01f) {
+        return true;
+    }
+    int approach = -1;
+    if (stair_approach_cell(e, p, &approach) && approach != cell) {
+        if (!add_waypoint_raw(e, approach)) return false;
+    }
+    return add_waypoint_raw(e, cell);
+}
 
 static int build_waypoint_path(Editor* e, int extra, Vec2* out, int max) {
     int n = 0;
@@ -2024,10 +2096,43 @@ static void stair_transition_message(char* out, size_t cap, int from_floor,
     }
 }
 
-/* A walk that ends inside a flight entry zone while moving along the flight's
-   direction crosses that flight. The from-floor and mid flag must match, so a
-   trigger lying under the same rectangle on another floor never fires. The
-   destination is the authored exit on the other side of the flight. */
+/* The landing window of a flight: its handoff box plus the clear landing just
+   beyond it in the travel direction, where the orange cross sits. A click in
+   that window means the player wants this flight. A click somewhere else that
+   merely crosses the box must not change floors. */
+static bool stair_goal_window(const StairFlight* flight, Vec2 goal) {
+    if (rect_contains(flight->entry, goal)) return true;
+    Vec2 center = v2((flight->entry.min.x + flight->entry.max.x) * 0.5f,
+                     (flight->entry.min.y + flight->entry.max.y) * 0.5f);
+    Vec2 dir = level_stair_flight_dir_vec(flight->dir);
+    float depth = dir.x != 0.0f ? flight->entry.max.x - flight->entry.min.x
+                                : flight->entry.max.y - flight->entry.min.y;
+    float width = dir.x != 0.0f ? flight->entry.max.y - flight->entry.min.y
+                                : flight->entry.max.x - flight->entry.min.x;
+    Vec2 rel = v2_sub(goal, center);
+    float along = rel.x * dir.x + rel.y * dir.y;
+    float lateral = fabsf(rel.x * dir.y - rel.y * dir.x);
+    return along > depth * 0.5f && along <= depth * 0.5f + 24.0f &&
+           lateral <= width * 0.5f + 8.0f;
+}
+
+static bool stair_goal_allows(const Editor* e, const StairFlight* flight) {
+    Vec2 goal;
+    if (e->player_waypoint_count > 0) {
+        goal = e->player_waypoints[0];
+    } else if (e->player_path_count > 0) {
+        goal = e->player_path[e->player_path_count - 1];
+    } else {
+        return true;
+    }
+    return stair_goal_window(flight, goal);
+}
+
+/* A walk that reaches a flight's handoff zone while moving along the flight
+   direction has walked the whole run. The from-floor and mid flag must match,
+   so a trigger lying under the same rectangle on another floor never fires.
+   The handoff keeps the player exactly where they are; only the floor state
+   changes, so the player is never pushed across the treads. */
 static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
     if (!e->play_mode || e->floor_count <= 1 || e->player_floor < 0) return;
     if (!source->player_present) return;
@@ -2043,6 +2148,7 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
                                      from, to);
     if (hit < 0) return;
     const StairFlight* flight = &source->stair_flights[hit];
+    if (!stair_goal_allows(e, flight)) return;
     Level* dest = level_for_floor(e, flight->to_floor);
     if (!dest) return;
 
@@ -2050,19 +2156,17 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
     bool old_mid = e->player_mid;
     int to_floor = flight->to_floor;
     bool to_mid = flight->to_mid;
-    Vec2 start = source->player_pos;
+    Vec2 handoff = to;
     float heading = source->player_heading;
-    Vec2 exit = flight->exit;
-    Vec2 delta = v2_sub(exit, start);
 
     if (dest == source) {
-        source->player_pos = exit;
+        source->player_pos = handoff;
         e->player_mid = to_mid;
         enforce_single_player(e, e->player_floor);
     } else {
         source->player_present = false;
         dest->player_present = true;
-        dest->player_pos = exit;
+        dest->player_pos = handoff;
         dest->player_heading = heading;
         e->player_floor = to_floor;
         e->player_mid = to_mid;
@@ -2071,7 +2175,7 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
             if (!enter_floor(e, to_floor)) {
                 /* Keep the marker on the source half instead of losing it. */
                 source->player_present = true;
-                source->player_pos = start;
+                source->player_pos = handoff;
                 source->player_heading = heading;
                 dest->player_present = false;
                 e->player_floor = old_floor;
@@ -2084,9 +2188,9 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
                                  PLAYER_RADIUS);
     }
 
-    /* A flight ends at an explicit landing, and the destination plan is a
-       different document from the queued route's floor. Stop the walk at the
-       landing instead of carrying a source-floor path across the flight. */
+    /* The handoff happens at the landing where the player already stands, so
+       there is no position delta and no camera pan. The destination plan is a
+       different document from the queued route's floor, so stop the walk. */
     e->player_moving = false;
     e->player_pivot = false;
     e->player_path_count = 0;
@@ -2094,9 +2198,6 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
     e->player_waypoint_count = 0;
     e->preview_count = 0;
     e->stair_hold = true;
-    if (fabsf(delta.x) > 0.0001f || fabsf(delta.y) > 0.0001f) {
-        start_camera_pan_to_player(e);
-    }
     char message[96];
     stair_transition_message(message, sizeof message, old_floor, to_floor,
                              to_mid);

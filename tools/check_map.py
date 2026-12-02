@@ -126,7 +126,7 @@ def main() -> int:
         if not all(math.isfinite(v) for v in (x0, y0, x1, y1, ex, ey)):
             failures.append(f"stair_flight {flight} has a non-finite value")
         elif x1 - x0 < 2 or y1 - y0 < 2:
-            failures.append(f"stair_flight {flight} has a tiny entry box")
+            failures.append(f"stair_flight {flight} has a tiny handoff box")
 
     for teleport in data["teleports"]:
         try:
