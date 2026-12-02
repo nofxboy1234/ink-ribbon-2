@@ -1362,6 +1362,42 @@ int level_add_stair_flight(Level* level, int from_floor, bool from_mid,
     return index;
 }
 
+bool level_set_stair_flight(Level* level, int index, int from_floor,
+                            bool from_mid, int to_floor, bool to_mid,
+                            StairFlightDir dir, Rect entry, Vec2 exit) {
+    if (index < 0 || index >= level->stair_flight_count) return false;
+    if (!stair_flight_ok(from_floor, from_mid, to_floor, to_mid, dir, entry,
+                         exit)) {
+        return false;
+    }
+    level->stair_flights[index] = (StairFlight){
+        from_floor, to_floor, from_mid, to_mid, dir, entry, exit,
+    };
+    return true;
+}
+
+bool level_move_stair_flight(Level* level, int index, Vec2 delta) {
+    if (index < 0 || index >= level->stair_flight_count) return false;
+    if (!isfinite(delta.x) || !isfinite(delta.y)) return false;
+    StairFlight next = level->stair_flights[index];
+    next.entry.min = v2_add(next.entry.min, delta);
+    next.entry.max = v2_add(next.entry.max, delta);
+    next.exit = v2_add(next.exit, delta);
+    if (!stair_flight_ok(next.from_floor, next.from_mid, next.to_floor,
+                         next.to_mid, next.dir, next.entry, next.exit)) {
+        return false;
+    }
+    level->stair_flights[index] = next;
+    return true;
+}
+
+bool level_stair_flight_valid(int from_floor, bool from_mid, int to_floor,
+                              bool to_mid, StairFlightDir dir, Rect entry,
+                              Vec2 exit) {
+    return stair_flight_ok(from_floor, from_mid, to_floor, to_mid, dir, entry,
+                           exit);
+}
+
 bool level_delete_stair_flight(Level* level, int stair_flight_index) {
     if (stair_flight_index < 0 ||
         stair_flight_index >= level->stair_flight_count) {

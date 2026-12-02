@@ -316,7 +316,22 @@ bool level_set_teleport_rect(Level* level, int teleport_index, Rect rect);
 int level_add_stair_flight(Level* level, int from_floor, bool from_mid,
                            int to_floor, bool to_mid, StairFlightDir dir,
                            Rect entry, Vec2 exit);
+/* Replaces a record in place after validating the whole record with the same
+   rule as the add. The index and record are checked before anything is
+   written, so a rejected set leaves the level byte-identical. */
+bool level_set_stair_flight(Level* level, int index, int from_floor,
+                            bool from_mid, int to_floor, bool to_mid,
+                            StairFlightDir dir, Rect entry, Vec2 exit);
+/* Shifts entry and exit by delta and leaves the entry size unchanged. Rejects
+   a bad index, a non-finite delta, and a result the record rule would not
+   accept. */
+bool level_move_stair_flight(Level* level, int index, Vec2 delta);
 bool level_delete_stair_flight(Level* level, int stair_flight_index);
+/* True when a record with these fields would be accepted. The editor uses it
+   to offer only the transitions the active floor allows. */
+bool level_stair_flight_valid(int from_floor, bool from_mid, int to_floor,
+                              bool to_mid, StairFlightDir dir, Rect entry,
+                              Vec2 exit);
 /* Unit vector for a flight direction, in world axes (+y is south). */
 Vec2 level_stair_flight_dir_vec(StairFlightDir dir);
 /* Index of the flight a walk from `from` to `to` completes while the player is

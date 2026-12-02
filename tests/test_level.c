@@ -727,6 +727,121 @@ static void test_stair_flights(void) {
     remove(old_path);
 }
 
+static void test_stair_flight_edit(void) {
+    Level level;
+    level_init(&level);
+    Rect entry = { { 100, 100 }, { 120, 108 } };
+    Vec2 exit = v2(110, 140);
+    check(level_add_stair_flight(&level, 1, false, 1, true,
+                                 STAIR_FLIGHT_SOUTH, entry, exit) == 0,
+          "add a flight to edit in place");
+
+    Rect next = { { 104, 104 }, { 124, 112 } };
+    Vec2 next_exit = v2(114, 148);
+    check(level_set_stair_flight(&level, 0, 1, true, 2, false,
+                                 STAIR_FLIGHT_NORTH, next, next_exit),
+          "set a flight to another valid floor state");
+    check(level.stair_flights[0].from_floor == 1 &&
+              level.stair_flights[0].from_mid &&
+              level.stair_flights[0].to_floor == 2 &&
+              !level.stair_flights[0].to_mid &&
+              level.stair_flights[0].dir == STAIR_FLIGHT_NORTH &&
+              nearv(level.stair_flights[0].entry.min, v2(104, 104)) &&
+              nearv(level.stair_flights[0].entry.max, v2(124, 112)) &&
+              nearv(level.stair_flights[0].exit, next_exit),
+          "the setter assigns every field of the record");
+
+    Level before = level;
+    check(!level_set_stair_flight(&level, 9, 1, false, 1, true,
+                                  STAIR_FLIGHT_SOUTH, entry, exit),
+          "the setter rejects an out-of-range index");
+    check(memcmp(&level, &before, sizeof level) == 0,
+          "a rejected index leaves the level byte-identical");
+    check(!level_set_stair_flight(&level, 0, 1, false, 1, false,
+                                  STAIR_FLIGHT_SOUTH, entry, exit),
+          "the setter rejects a flight that does not change floor state");
+    check(memcmp(&level, &before, sizeof level) == 0,
+          "a same-state rejection leaves the level byte-identical");
+    check(!level_set_stair_flight(&level, 0, 2, true, 2, false,
+                                  STAIR_FLIGHT_NORTH, entry, exit),
+          "the setter rejects a half landing on the top floor");
+    check(memcmp(&level, &before, sizeof level) == 0,
+          "a top-floor mid rejection leaves the level byte-identical");
+    check(!level_set_stair_flight(&level, 0, 1, true, 0, false,
+                                  STAIR_FLIGHT_NORTH, entry, exit),
+          "the setter rejects a mid flight that skips a floor");
+    check(memcmp(&level, &before, sizeof level) == 0,
+          "a skipped-floor rejection leaves the level byte-identical");
+    check(!level_set_stair_flight(&level, 0, 1, false, 1, true,
+                                  (StairFlightDir)9, entry, exit),
+          "the setter rejects an unknown direction");
+    check(memcmp(&level, &before, sizeof level) == 0,
+          "a bad-direction rejection leaves the level byte-identical");
+    check(!level_set_stair_flight(&level, 0, 1, false, 1, true,
+                                  STAIR_FLIGHT_SOUTH,
+                                  (Rect){ { 0, 0 }, { 1, 30 } }, exit),
+          "the setter rejects an entry box below the minimum size");
+    check(memcmp(&level, &before, sizeof level) == 0,
+          "a small-entry rejection leaves the level byte-identical");
+    check(!level_set_stair_flight(&level, 0, 1, false, 1, true,
+                                  STAIR_FLIGHT_SOUTH, entry, v2(NAN, 0)),
+          "the setter rejects a non-finite landing reference");
+    check(memcmp(&level, &before, sizeof level) == 0,
+          "a non-finite exit rejection leaves the level byte-identical");
+
+    check(level_stair_flight_valid(0, false, 0, true, STAIR_FLIGHT_NORTH,
+                                   entry, v2(0, 0)),
+          "the exposed rule accepts a lower-to-mid flight");
+    check(!level_stair_flight_valid(2, false, 2, true, STAIR_FLIGHT_NORTH,
+                                    entry, v2(0, 0)),
+          "the exposed rule rejects a half landing above the top floor");
+
+    float width = level.stair_flights[0].entry.max.x -
+                  level.stair_flights[0].entry.min.x;
+    float height = level.stair_flights[0].entry.max.y -
+                   level.stair_flights[0].entry.min.y;
+    check(level_move_stair_flight(&level, 0, v2(8, -4)),
+          "move an edited flight");
+    check(nearv(level.stair_flights[0].entry.min, v2(112, 100)) &&
+              nearv(level.stair_flights[0].entry.max, v2(132, 108)) &&
+              nearv(level.stair_flights[0].exit, v2(122, 144)),
+          "the move shifts the entry box and the landing reference");
+    check(nearf(level.stair_flights[0].entry.max.x -
+                    level.stair_flights[0].entry.min.x, width) &&
+              nearf(level.stair_flights[0].entry.max.y -
+                        level.stair_flights[0].entry.min.y, height),
+          "the move leaves the entry size unchanged");
+
+    Level moved = level;
+    check(!level_move_stair_flight(&level, 0, v2(INFINITY, 0)),
+          "the move rejects a non-finite delta");
+    check(memcmp(&level, &moved, sizeof level) == 0,
+          "a non-finite move leaves the level byte-identical");
+    check(!level_move_stair_flight(&level, 9, v2(8, 8)),
+          "the move rejects an out-of-range index");
+    check(memcmp(&level, &moved, sizeof level) == 0,
+          "a bad-index move leaves the level byte-identical");
+
+    char path[256];
+    snprintf(path, sizeof path, "/tmp/ink_ribbon_stair_flight_edit_%ld.lvl",
+             (long)getpid());
+    LevelError err;
+    check(level_save(&level, path, &err), "save an edited stair flight");
+    Level loaded;
+    level_init(&loaded);
+    check(level_load(&loaded, path, &err), "load an edited stair flight");
+    check(loaded.stair_flight_count == 1 &&
+              loaded.stair_flights[0].from_floor == 1 &&
+              loaded.stair_flights[0].from_mid &&
+              loaded.stair_flights[0].to_floor == 2 &&
+              !loaded.stair_flights[0].to_mid &&
+              loaded.stair_flights[0].dir == STAIR_FLIGHT_NORTH &&
+              nearv(loaded.stair_flights[0].entry.min, v2(112, 100)) &&
+              nearv(loaded.stair_flights[0].exit, v2(122, 144)),
+          "the edited flight round-trips through save and load");
+    remove(path);
+}
+
 static void test_stairs_flip(void) {
     Level level;
     level_init(&level);
@@ -2463,6 +2578,7 @@ int main(void) {
     test_stairs();
     test_teleports();
     test_stair_flights();
+    test_stair_flight_edit();
     test_stairs_flip();
     test_onion_skins();
     test_hybrid_room_navigation();
