@@ -94,11 +94,12 @@ static const char* FLOOR_LABELS[FLOOR_MAX] = { "1F", "2F", "3F" };
 #define BORDER_COL 0x2a2e34
 #define ACCENT_UI 0x4e7f9e
 
-/* Seven tools own the mouse, in this order and on keys 1 to 7. Select edits
+/* Eight tools own the mouse, in this order and on keys 1 to 8. Select edits
    what is there, Line draws walls, Rectangle unions rectangles into outlines,
    Door places a door on a hovered wall, Stairs drags a stair footprint, Label
-   places text, and Teleport draws linked green/purple travel rectangles. The
-   tool is the only owner of which gesture a press starts, so there is no
+   places text, Teleport draws linked green/purple travel rectangles, and
+   Flight drags a stair flight handoff box and then clicks its landing cross.
+   The tool is the only owner of which gesture a press starts, so there is no
    second mode flag to keep in sync. */
 typedef enum {
     TOOL_SELECT = 0,
@@ -108,6 +109,7 @@ typedef enum {
     TOOL_STAIRS,
     TOOL_LABEL,
     TOOL_TELEPORT,
+    TOOL_FLIGHT,
     TOOL_COUNT,
 } Tool;
 
@@ -156,6 +158,8 @@ typedef enum {
     GESTURE_RECT_DRAW,
     GESTURE_STAIRS_DRAW,
     GESTURE_TELEPORT_DRAW,
+    /* The Flight tool drags the handoff box; the landing cross is a click. */
+    GESTURE_FLIGHT_DRAW,
     /* A Line press waits for the release to tell a click from a plain drag. */
     GESTURE_LINE_PENDING,
 } GestureKind;
@@ -169,6 +173,17 @@ typedef enum {
     STAIR_EDGE_TOP,
     STAIR_EDGE_BOTTOM,
 } StairEdge;
+
+/* The four floor-state transitions the Flight tool offers. The active floor
+   owns the start state, so a transition is a fixed from/to shape relative to
+   it. Whether a floor allows one is decided by level_stair_flight_valid. */
+typedef enum {
+    FLIGHT_FLOOR_TO_UPPER_LANDING = 0,
+    FLIGHT_UPPER_LANDING_TO_NEXT_FLOOR,
+    FLIGHT_FLOOR_TO_LOWER_LANDING,
+    FLIGHT_UPPER_LANDING_TO_THIS_FLOOR,
+    FLIGHT_TRANSITION_COUNT,
+} FlightTransition;
 
 /* A marquee either marks the crossed part of each wall for cutting, or
    selects every wall it touches as a whole object. */
@@ -357,6 +372,13 @@ struct Editor {
     StairFade stair_fade;
     float stair_min_alpha;
     float stair_max_alpha;
+    /* The Flight tool's chosen transition and direction, and the handoff box
+       dragged out before the landing cross click. The draft lives on the
+       Editor only, so a half-built flight never enters the level. */
+    FlightTransition flight_transition;
+    StairFlightDir flight_dir;
+    bool flight_draft_active;
+    Rect flight_draft_entry;
 
     char current_path[512];
     char path_buf[512];
@@ -410,6 +432,7 @@ struct Editor {
 
 static const char* TOOL_NAMES[TOOL_COUNT] = {
     "Select", "Line", "Rectangle", "Door", "Stairs", "Label", "Teleport",
+    "Flight",
 };
 
 static const char* TOOL_HINTS[TOOL_COUNT] = {
@@ -420,6 +443,7 @@ static const char* TOOL_HINTS[TOOL_COUNT] = {
     "drag a rectangle for a stair run; Flip reverses the fade",
     "click to place a label, then type its text",
     "drag a green rectangle, then click to place the same-size purple match on any floor",
+    "drag the handoff box, then click the landing cross; the floor owns the start state",
 };
 static bool save_all_floors(Editor* e);
 static bool enter_floor(Editor* e, int index);
@@ -959,12 +983,21 @@ static bool gesture_is_drag(const Editor* e) {
            e->gesture.kind == GESTURE_RECT_DRAW ||
            e->gesture.kind == GESTURE_STAIRS_DRAW ||
            e->gesture.kind == GESTURE_TELEPORT_DRAW ||
+           e->gesture.kind == GESTURE_FLIGHT_DRAW ||
            e->gesture.kind == GESTURE_LINE_PENDING ||
            e->gesture.kind == GESTURE_MARQUEE;
 }
 
 static void cancel_gesture(Editor* e) {
     memset(&e->gesture, 0, sizeof e->gesture);
+}
+
+/* A flight draft is a handoff box with no record behind it. Every path that
+   leaves the Flight tool or the floor drops it, so the box never outlives the
+   document it was drawn on. */
+static void cancel_flight_draft(Editor* e) {
+    e->flight_draft_active = false;
+    e->flight_draft_entry = (Rect){ { 0.0f, 0.0f }, { 0.0f, 0.0f } };
 }
 
 /* Sections live in one canonical list: per wall the intervals are ordered and
@@ -1442,6 +1475,7 @@ static bool selection_walls_whole_shape(const Editor* e) {
 
 static void switch_tool(Editor* e, Tool tool) {
     if (e->tool == tool) return;
+    cancel_flight_draft(e);
     if (gesture_is_drag(e) && e->gesture.kind != GESTURE_MARQUEE) {
         history_restore_current(&e->floor_history[e->floor_index], &e->level);
         sel_prune(e);
@@ -1465,6 +1499,52 @@ static void q_lock_toggle(Editor* e) {
     if (io->WantTextInput) return;
     e->tool_locked = !e->tool_locked;
     set_status(e, false, e->tool_locked ? "Tool locked" : "Tool lock off");
+}
+
+/* The Flight tool's four transitions. to_offset is relative to the active
+   floor, which owns the start state. */
+typedef struct {
+    const char* label;
+    bool from_mid;
+    int to_offset;
+    bool to_mid;
+} FlightPreset;
+
+static const FlightPreset FLIGHT_PRESETS[FLIGHT_TRANSITION_COUNT] = {
+    { "Floor to upper half landing", false, 0, true },
+    { "Upper half landing to next floor", true, 1, false },
+    { "Floor to lower half landing", false, -1, true },
+    { "Upper half landing to this floor", true, 0, false },
+};
+
+/* The same record rule the level uses decides which transitions a floor
+   offers. The box and exit are only shape checks here, so a minimum box and a
+   finite point stand in. */
+static bool flight_transition_valid(int floor, FlightTransition transition) {
+    if (transition < 0 || transition >= FLIGHT_TRANSITION_COUNT) return false;
+    const FlightPreset* p = &FLIGHT_PRESETS[transition];
+    Rect entry = { { 0.0f, 0.0f },
+                   { STAIR_FLIGHT_MIN_SIZE, STAIR_FLIGHT_MIN_SIZE } };
+    return level_stair_flight_valid(floor, p->from_mid, floor + p->to_offset,
+                                    p->to_mid, STAIR_FLIGHT_NORTH, entry,
+                                    v2(0.0f, 0.0f));
+}
+
+static FlightTransition flight_first_valid(int floor) {
+    for (int i = 0; i < FLIGHT_TRANSITION_COUNT; i++) {
+        if (flight_transition_valid(floor, (FlightTransition)i)) {
+            return (FlightTransition)i;
+        }
+    }
+    return FLIGHT_FLOOR_TO_UPPER_LANDING;
+}
+
+/* The panel keeps one choice across floors. A floor that does not allow it
+   moves the choice to the first transition that floor does allow. */
+static void flight_clamp_transition(Editor* e) {
+    if (!flight_transition_valid(e->floor_index, e->flight_transition)) {
+        e->flight_transition = flight_first_valid(e->floor_index);
+    }
 }
 
 /* Called once a drawing action has committed and its gesture is cancelled. It
@@ -1566,6 +1646,7 @@ static void recenter_player_camera(Editor* e) {
 
 static void set_play_mode(Editor* e, bool on) {
     if (e->play_mode == on) return;
+    if (on) cancel_flight_draft(e);
     e->play_mode = on;
     e->play_debug = false;
     e->player_place_pending = false;
@@ -2688,8 +2769,10 @@ static void reset_player_runtime(Editor* e) {
 
 static void new_level(Editor* e) {
     reset_player_runtime(e);
+    cancel_flight_draft(e);
     e->floor_count = 1;
     e->floor_index = 0;
+    flight_clamp_transition(e);
     e->floor_loaded[0] = true;
     e->player_floor = -1;
     e->teleport_pending_link = 0;
@@ -2740,6 +2823,8 @@ static bool open_level(Editor* e, const char* path) {
     e->level = loaded;
     e->floor_count = 1;
     e->floor_index = 0;
+    cancel_flight_draft(e);
+    flight_clamp_transition(e);
     e->floor_loaded[0] = true;
     e->player_floor = e->level.player_present ? 0 : -1;
     e->teleport_pending_link = 0;
@@ -2999,6 +3084,15 @@ static void draw_teleports_level(const Editor* e, const Level* level,
     }
 }
 
+static void draw_flight_cross(const Editor* e, Vec2 at, ImU32 col) {
+    ImVec2 p = world_to_screen(e, at);
+    float cross = clampf(4.0f * e->camera.zoom, 4.0f, 10.0f);
+    ImDrawList_AddLineEx(igGetWindowDrawList(), (ImVec2){ p.x - cross, p.y },
+                         (ImVec2){ p.x + cross, p.y }, col, 1.5f, 0);
+    ImDrawList_AddLineEx(igGetWindowDrawList(), (ImVec2){ p.x, p.y - cross },
+                         (ImVec2){ p.x, p.y + cross }, col, 1.5f, 0);
+}
+
 /* Stair flights are authoring guides too. The entry box carries the required
    travel arrow and its floor-state pair; the orange cross is the landing spot
    on the destination floor. M marks the half landing. */
@@ -3045,14 +3139,7 @@ static void draw_stair_flights_level(const Editor* e, const Level* level,
         ImVec2 text_pos = { center.x - text_size.x * 0.5f, label_y };
         ImDrawList_AddTextImFontPtrEx(dl, igGetFont(), font_size, text_pos,
                                       entry_col, label, NULL, 0.0f, NULL);
-        ImVec2 exit = world_to_screen(e, f->exit);
-        float cross = clampf(4.0f * e->camera.zoom, 4.0f, 10.0f);
-        ImDrawList_AddLineEx(dl, (ImVec2){ exit.x - cross, exit.y },
-                             (ImVec2){ exit.x + cross, exit.y }, exit_col,
-                             1.5f, 0);
-        ImDrawList_AddLineEx(dl, (ImVec2){ exit.x, exit.y - cross },
-                             (ImVec2){ exit.x, exit.y + cross }, exit_col,
-                             1.5f, 0);
+        draw_flight_cross(e, f->exit, exit_col);
     }
 }
 
@@ -3520,6 +3607,14 @@ static void draw_snap_indicator(const Editor* e) {
             break;
         case TOOL_TELEPORT:
             if (g->kind == GESTURE_TELEPORT_DRAW) {
+                p = g->cur_world;
+            } else {
+                p = draw_snap_point(e, e->cursor_world);
+            }
+            show = true;
+            break;
+        case TOOL_FLIGHT:
+            if (g->kind == GESTURE_FLIGHT_DRAW) {
                 p = g->cur_world;
             } else {
                 p = draw_snap_point(e, e->cursor_world);
@@ -4288,7 +4383,7 @@ static Vec2 snap_point_objects(const Editor* e, const bool* skip, Vec2 p,
         hit_x = true;
         hit_y = true;
     } else {
-        float value;
+        float value = 0.0f;
         if (snap_axis_objects(e, skip, p.x, true, tol, &value)) {
             out.x = value;
             hit_x = true;
@@ -5083,10 +5178,69 @@ static void finish_teleport_drag(Editor* e, bool have_pointer) {
     }
 }
 
+/* The Flight tool's first step is a box drag that only sets a draft. No
+   record enters the level until the landing cross click. */
+static void begin_flight_drag(Editor* e, Vec2 world, ImVec2 mouse) {
+    Gesture* g = &e->gesture;
+    cancel_gesture(e);
+    g->kind = GESTURE_FLIGHT_DRAW;
+    g->press_world = draw_snap_point(e, world);
+    g->cur_world = g->press_world;
+    g->press_screen = v2(mouse.x, mouse.y);
+    set_status(e, false, "Drag the handoff box");
+}
+
+static void finish_flight_drag(Editor* e, bool have_pointer) {
+    Gesture* g = &e->gesture;
+    if (g->kind != GESTURE_FLIGHT_DRAW) return;
+    if (have_pointer) {
+        g->cur_world =
+            draw_snap_point(e, screen_to_world(e, igGetIO()->MousePos));
+    }
+    Rect r = rect_from_points(g->press_world, g->cur_world);
+    float min_size = e->snap ? fmaxf(STAIR_FLIGHT_MIN_SIZE, e->grid_size)
+                             : STAIR_FLIGHT_MIN_SIZE;
+    if (r.max.x - r.min.x < min_size || r.max.y - r.min.y < min_size) {
+        set_status(e, true, "Handoff box needs one grid cell on each axis");
+        cancel_gesture(e);
+        return;
+    }
+    e->flight_draft_active = true;
+    e->flight_draft_entry = r;
+    cancel_gesture(e);
+    set_status(e, false, "Handoff box set; click the landing cross");
+}
+
+/* The second click completes the record. The active floor owns the start
+   state, so the four preset states are built from it. */
+static void place_flight(Editor* e, Vec2 world) {
+    if (!e->flight_draft_active) return;
+    flight_clamp_transition(e);
+    if (!flight_transition_valid(e->floor_index, e->flight_transition)) {
+        set_status(e, true, "This floor cannot own that transition");
+        return;
+    }
+    const FlightPreset* p = &FLIGHT_PRESETS[e->flight_transition];
+    Vec2 exit = draw_snap_point(e, world);
+    int idx = level_add_stair_flight(&e->level, e->floor_index, p->from_mid,
+                                     e->floor_index + p->to_offset, p->to_mid,
+                                     e->flight_dir, e->flight_draft_entry,
+                                     exit);
+    if (idx < 0) {
+        set_status(e, true, "Could not add the stair flight (limit reached?)");
+        return;
+    }
+    e->flight_draft_active = false;
+    cancel_gesture(e);
+    commit(e, "Stair flight added");
+    auto_select_after_action(e);
+}
+
 static void update_shape_drag(Editor* e, bool have_pointer) {
     Gesture* g = &e->gesture;
     if (g->kind != GESTURE_RECT_DRAW && g->kind != GESTURE_STAIRS_DRAW &&
-        g->kind != GESTURE_TELEPORT_DRAW) {
+        g->kind != GESTURE_TELEPORT_DRAW &&
+        g->kind != GESTURE_FLIGHT_DRAW) {
         return;
     }
     if (have_pointer && igGetIO()->MouseDown[0]) {
@@ -5096,6 +5250,7 @@ static void update_shape_drag(Editor* e, bool have_pointer) {
     }
     if (g->kind == GESTURE_STAIRS_DRAW) finish_stairs_drag(e, have_pointer);
     else if (g->kind == GESTURE_TELEPORT_DRAW) finish_teleport_drag(e, have_pointer);
+    else if (g->kind == GESTURE_FLIGHT_DRAW) finish_flight_drag(e, have_pointer);
     else finish_rect_drag(e, have_pointer);
 }
 
@@ -5144,6 +5299,29 @@ static void draw_shape_preview(const Editor* e) {
                      ACCENT_COL);
     }
     ImDrawList_AddRectEx(dl, a, b, col32(ACCENT_COL), 0.0f, 1.0f, 0);
+}
+
+/* The handoff box and the landing cross follow the pointer before the exit
+   click. Saved records keep drawing through draw_stair_flights_level. */
+static void draw_flight_preview(const Editor* e) {
+    if (e->play_mode || !e->cursor_valid) return;
+    const Gesture* g = &e->gesture;
+    Rect box;
+    Vec2 cross;
+    if (g->kind == GESTURE_FLIGHT_DRAW) {
+        box = rect_from_points(g->press_world, g->cur_world);
+        cross = g->cur_world;
+    } else if (e->flight_draft_active && e->tool == TOOL_FLIGHT) {
+        box = e->flight_draft_entry;
+        cross = draw_snap_point(e, e->cursor_world);
+    } else {
+        return;
+    }
+    ImDrawList* dl = igGetWindowDrawList();
+    ImDrawList_AddRectEx(dl, world_to_screen(e, box.min),
+                         world_to_screen(e, box.max),
+                         col32(STAIR_FLIGHT_ENTRY_COL), 0.0f, 2.0f, 0);
+    draw_flight_cross(e, cross, col32(STAIR_FLIGHT_EXIT_COL));
 }
 
 /* Nearest wall endpoint to the pointer within the grab radius. Coincident
@@ -5626,6 +5804,13 @@ static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
                     begin_teleport_drag(e, world, io->MousePos);
                 }
                 break;
+            case TOOL_FLIGHT:
+                if (e->flight_draft_active) {
+                    place_flight(e, world);
+                } else {
+                    begin_flight_drag(e, world, io->MousePos);
+                }
+                break;
             default: break;
         }
     }
@@ -5790,6 +5975,7 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     draw_nav_cells(e);
     draw_nav_hover(e);
     draw_shape_preview(e);
+    draw_flight_preview(e);
     draw_stairs(e);
     draw_walls(e);
     draw_doors(e);
@@ -6022,6 +6208,55 @@ static void draw_left_panel(Editor* e) {
             }
             small_note("The purple half uses the green half's size. Both link across floors; touching either one in play mode moves the player to the other.");
             break;
+        case TOOL_FLIGHT: {
+            igDummy((ImVec2){ 0.0f, 3.0f });
+            flight_clamp_transition(e);
+            char items[512];
+            size_t len = 0;
+            int shown = 0;
+            int current = 0;
+            for (int i = 0; i < FLIGHT_TRANSITION_COUNT; i++) {
+                FlightTransition t = (FlightTransition)i;
+                if (!flight_transition_valid(e->floor_index, t)) continue;
+                if (t == e->flight_transition) current = shown;
+                size_t n = strlen(FLIGHT_PRESETS[i].label);
+                memcpy(items + len, FLIGHT_PRESETS[i].label, n);
+                len += n;
+                items[len++] = '\0';
+                shown++;
+            }
+            items[len] = '\0';
+            int choice = current;
+            igSetNextItemWidth(160.0f);
+            if (igCombo("Transition##flight", &choice, items)) {
+                int seen = 0;
+                for (int i = 0; i < FLIGHT_TRANSITION_COUNT; i++) {
+                    if (!flight_transition_valid(e->floor_index,
+                                                 (FlightTransition)i)) {
+                        continue;
+                    }
+                    if (seen++ == choice) {
+                        e->flight_transition = (FlightTransition)i;
+                        break;
+                    }
+                }
+            }
+            int dir = (int)e->flight_dir;
+            igSetNextItemWidth(120.0f);
+            if (igCombo("Direction##flight", &dir,
+                        "North\0East\0South\0West\0")) {
+                e->flight_dir = (StairFlightDir)dir;
+            }
+            if (e->flight_draft_active) {
+                igTextColored(v4c(STAIR_FLIGHT_ENTRY_COL, 1.0f),
+                              "Handoff box set; click the landing cross");
+            }
+            small_note("Drag the handoff box, then click the landing cross. The flight is saved on the floor that owns its start state.");
+            if (e->floor_count <= 1) {
+                small_note("Only one floor is open. The flight still saves, but play mode needs the floor set.");
+            }
+            break;
+        }
         case TOOL_SELECT: {
             igDummy((ImVec2){ 0.0f, 3.0f });
             igCheckbox("Marquee next drag", &e->marquee_armed);
@@ -7258,6 +7493,11 @@ static void handle_shortcuts(Editor* e) {
             set_status(e, false, "Teleport pair cancelled");
             return;
         }
+        if (e->flight_draft_active && !gesture_is_drag(e)) {
+            cancel_flight_draft(e);
+            set_status(e, false, "Flight draft cancelled");
+            return;
+        }
         if (e->span_count > 0) {
             span_clear(e);
             set_status(e, false, "Sections cleared");
@@ -7305,6 +7545,7 @@ static bool enter_floor(Editor* e, int index) {
         set_status(e, true, "Floor %s has no level file", FLOOR_LABELS[index]);
         return false;
     }
+    cancel_flight_draft(e);
     cancel_gesture(e);
     sel_clear(e);
     span_clear(e);
@@ -7317,6 +7558,7 @@ static bool enter_floor(Editor* e, int index) {
     sync_active_floor(e);
     e->floor_index = index;
     e->level = e->floor_levels[index];
+    flight_clamp_transition(e);
     restore_onion_state(e);
     snprintf(e->current_path, sizeof e->current_path, "%s", e->floor_paths[index]);
     snprintf(e->path_buf, sizeof e->path_buf, "%s", e->floor_paths[index]);
@@ -7416,6 +7658,8 @@ Editor* editor_create(const char* startup_path) {
     e->stair_fade = STAIR_FADE_SMOOTH;
     e->stair_min_alpha = 0.0f;
     e->stair_max_alpha = STAIR_ALPHA_MAX;
+    e->flight_transition = FLIGHT_FLOOR_TO_UPPER_LANDING;
+    e->flight_dir = STAIR_FLIGHT_NORTH;
     e->fit_pending = true;
     e->modal = MODAL_NONE;
     e->request_modal = MODAL_NONE;
@@ -7523,6 +7767,7 @@ Editor* editor_create(const char* startup_path) {
         set_status(e, true, "No level loaded");
     }
     restore_onion_state(e);
+    flight_clamp_transition(e);
     return e;
 }
 
