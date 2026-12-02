@@ -171,6 +171,19 @@ player leaves every handoff box, so a landing trigger cannot fire the opposite
 flight immediately. This is what connects 1F, 2F, and 3F at the top-right
 stairwell; all other stair runs remain ordinary walkable geometry.
 
+The Flight tool writes those records. The active floor owns the start state, so
+the tool offers four transitions relative to F: floor to upper half landing,
+upper half landing to next floor, floor to lower half landing, and upper half
+landing to this floor. The panel filters them with `level_stair_flight_valid`,
+the same rule that `level_add_stair_flight`, `level_set_stair_flight`, and load
+use, so 1F drops the lower-landing transition and 3F keeps only that one.
+Placement is two steps. A `GESTURE_FLIGHT_DRAW` drag sets an Editor-owned draft
+box, and the landing cross click calls `level_add_stair_flight` once. Nothing
+enters the level before that click. The setter validates the whole record and
+assigns it in place, the move shifts entry and exit by one delta, and
+`StairFlight` itself does not change, so the save format and the play-mode
+handoff are untouched.
+
 The player marker is owned by one floor (`Editor.player_floor`) and stored only
 in that floor's `Level`. Switching the viewed floor only swaps documents; it
 does not copy or move the player, so the marker is never shown on a floor the
@@ -211,11 +224,12 @@ files still load.
 
 ## Fixed interaction choices
 
-The shipped UI has seven tools: Select, Line, Rectangle, Door, Stairs, Label,
-and Teleport, on keys 1 to 7, with Select as the default. A completed drawing action returns
+The shipped UI has eight tools: Select, Line, Rectangle, Door, Stairs, Label,
+Teleport, and Flight, on keys 1 to 8, with Select as the default. A completed drawing action returns
 the tool to Select unless the Q lock is on. The Q lock row in the left panel
-shows the locked state. `Esc` keeps a locked drawing tool active. One action is a closed chain, a completed rectangle or stair drag, a
-placed door, or a placed label. An open chain is not an action.
+shows the locked state. `Esc` keeps a locked drawing tool active. One action is a closed chain, a completed rectangle, stair, or flight
+drag plus its landing cross click, a placed door, or a placed label. An open
+chain is not an action.
 
 The Rectangle tool follows the Snap setting on press, preview, and release.
 The Door tool replaced the
@@ -224,8 +238,9 @@ and draws a ghost bar at the panel width, and a click places the door. The
 Stairs tool replaced the marquee box: a drag becomes a run with the panel's
 direction, steps, and fade end, and the fade end is saved.
 
-Selection is UI state in `editor.c`, not part of `Level`. It is four bounded
-per-kind sets plus a primary reference. Walls are selected as edges, and
+Selection is UI state in `editor.c`, not part of `Level`. It is six bounded
+per-kind sets plus a primary reference: walls, doors, labels, stairs,
+teleports, and flights. Walls are selected as edges, and
 hitting a wall selects that edge; clicking inside a closed shape selects all of
 its edges. Shift-click adds, Ctrl-click toggles, a box replaces or adds, and
 Delete removes every selected object in one snapshot. Full marquee mode is the
@@ -246,8 +261,9 @@ labels and stairs. `GESTURE_VERTEX` starts within 7 screen pixels of a wall
 endpoint and calls `level_move_vertex` on each drag step. A door stores a wall id and a normalized position, so it
 follows its host wall and cannot be translated independently.
 
-Snap applies to initial tool placement, rectangle draws, reshaping, and label,
-stair, door, and group drags. New geometry uses `draw_snap_point`, which runs
+Snap applies to initial tool placement, rectangle draws, stair flight boxes,
+reshaping, entry and stair edge resizes, landing cross drags, and label, stair,
+door, and group drags. New geometry uses `draw_snap_point`, which runs
 object targets first and the grid second; a continuing line uses
 `draw_snap_line_point` so only its free axis snaps and the run stays orthogonal.
 Group drags snap from the primary object's anchor so relative spacing is
@@ -282,7 +298,8 @@ active and either snap toggle is on.
   are what later edits and the file format need.
 - A union that removes a wall removes its doors. The count is reported.
 - Selection is a bounded set per object kind plus a primary reference. It is
-  cleared when an undo changes pool counts, so indices never retarget silently.
+  cleared when an undo changes pool counts, and the counts include stair
+  flights, so indices never retarget silently.
   Doors keep stable wall IDs, so no generational handles are needed.
 - `./fibs test` covers the pure core only. Canvas behavior is proven by driving
   the real window and screenshotting it.

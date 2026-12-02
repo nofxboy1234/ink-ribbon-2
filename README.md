@@ -66,28 +66,29 @@ The built executables live in `.fibs/dist/<config>/`; `./fibs config --get` prin
 
 ## What you can do
 
-- Press 1 to 7 for Select, Line, Rectangle, Door, Stairs, Label, and Teleport. After a drawing action the editor returns to Select. Hold Q while the action completes to keep the tool.
-- Stair flights are drawn as cyan handoff boxes with a travel arrow and a floor-state label, plus an orange cross at the landing reference. They are authored in the level file and are not selectable objects yet. In play mode, press D to reveal them alongside the teleport guides.
+- Press 1 to 8 for Select, Line, Rectangle, Door, Stairs, Label, Teleport, and Flight. After a drawing action the editor returns to Select. Hold Q while the action completes to keep the tool.
+- Stair flights are drawn as cyan handoff boxes with a travel arrow and a floor-state label, plus an orange cross at the landing reference. The Flight tool (8) writes them, and Select moves, resizes, retargets, and deletes them. In play mode, press D to reveal them alongside the teleport guides.
 - Draw a teleport with the Teleport tool. The first drag places a Dracula-green rectangle and leaves the tool ready; the next click places a Dracula-purple match of exactly the same size on any floor. Touching either half in play mode transfers the player’s offset and heading from the source centre to the target centre, so the walk carries straight through; overlaid halves such as a stairwell produce no visible jump. The remaining route and queued waypoints translate with the player. When the halves are offset, the camera pans smoothly to the destination like C recentring; when they overlap, it stays still. Floors switch when the halves are on different levels. Each half shows its pair number in its border colour at the rectangle centre. Teleport rectangles draw in edit mode only. Esc cancels a half-finished pair.
 - In edit mode the Up and Down arrow keys move between 1F, 2F, and 3F without changing the camera zoom. The order wraps: Up from 3F goes to 1F, and Down from 1F goes to 3F. In play mode, walk into a stair-flight entry in the direction of its arrow to cross the top-right switchback.
 - Drag a rectangle with the Rectangle tool. A rectangle that overlaps or shares an edge with a shape joins it. The outline is rebuilt as one closed loop, so a plus or L shaped room built from several rectangles has no interior lines and no doubled walls. A rectangle that only touches a corner starts a new shape, and a rectangle drawn fully inside another stays as a separate nested outline.
 - Hover a wall with the Door tool. A white ghost shows the door at the panel width, centred on the point projected onto the wall and snapped along it. Click to place the door. Drag either end with Select to change its length.
 - Drag a rectangle with the Stairs tool. New runs start Vertical, Smooth, and 0.00 min opacity; the run takes the panel's direction, step count, falloff, and faint/bright opacities. Flip reverses which end the tread fade starts from, and all of it is saved with the level. Drag any stair edge with Select to resize the footprint.
+- Draw a stair flight with the Flight tool (8). Pick one of the transitions the active floor allows and a travel direction in the panel, drag the handoff box, then click the landing cross. The box drag changes nothing; the exit click adds one `stair_flight` record on the active floor. On 1F the floor-to-lower-landing transition is not offered, and on 3F only that one is. Esc, another tool, another floor, play mode, or opening a level drops the draft. Select moves the box and cross together, drags an entry edge to resize, and drags the cross alone to move the landing. The inspector changes the transition and direction.
 - Draw walls click by click with the Line tool. Every segment is horizontal or vertical and continues from the last click. Click the first point or press Enter to close the loop; a chain whose last segment returns to the first point also closes automatically. Esc keeps the chain open; with the Q lock on, it also keeps the Line tool active instead of returning to Select.
 - Add text labels with the Label tool. The new label is selected with its inspector text field focused, so typing renames it. The panel sets the size for the next label and the inspector resizes and moves any label.
 - Press M (or tick "Marquee next drag" in the Select panel), then drag anywhere to start a marquee, including from inside a closed shape. A drag on empty canvas still starts one without arming. The Select panel's **Mode** combo defaults to **Full**, which selects every wall and object the box touches as a whole; **Partial** instead marks the crossed wall sections for cutting. A wall on the box edge counts as touched, so a box over the whole map takes every line.
-- Press Ctrl+A (or Edit > Select All) to select every wall, door, label, stair, and teleport on the active floor as whole objects.
-- Select, edit, duplicate, and delete the placed objects. Deleting a shape removes its walls and the doors hosted by them. Ctrl+D duplicates the selection one grid cell diagonally and keeps every setting, including door width/position, each stair's direction, steps, flip, falloff, and opacities, and a duplicated teleport pair's fresh link; doors on duplicated walls come along.
+- Press Ctrl+A (or Edit > Select All) to select every wall, door, label, stair, teleport, and stair flight on the active floor as whole objects.
+- Select, edit, duplicate, and delete the placed objects. Deleting a shape removes its walls and the doors hosted by them. Ctrl+D duplicates the selection one grid cell diagonally and keeps every setting, including door width/position, each stair's direction, steps, flip, falloff, and opacities, and a duplicated teleport pair's fresh link; doors on duplicated walls come along. Stair flights are not duplicated or copied yet, and a flight-only Ctrl+D or Ctrl+C reports that.
 - Lock the selected objects with L or the inspector checkbox. Locking a wall also locks the doors it hosts. Locked objects stay put while you select and edit other objects. Selecting a locked object and pressing L (or unticking the checkbox) unlocks it. A selection that contains any locked object cannot be moved, reshaped, deleted, duplicated, or edited.
-- Click to select, shift-click to add, Ctrl-click to remove. Full marquee mode, the default, selects whole labels, stairs, doors, and teleports plus the walls the box touches. Partial mode instead marks the crossed part of every wall for cutting. Delete cuts all the marked sections in one step and still removes the selected objects. Dragging a wall edge reshapes its shape, dragging a wall corner resizes the lines that meet there, and dragging labels, stairs, or teleports moves them together.
+- Click to select, shift-click to add, Ctrl-click to remove. Full marquee mode, the default, selects whole labels, stairs, doors, teleports, and stair flights plus the walls the box touches. Partial mode instead marks the crossed part of every wall for cutting. Delete cuts all the marked sections in one step and still removes the selected objects. Dragging a wall edge reshapes its shape, dragging a wall corner resizes the lines that meet there, and dragging labels, stairs, teleports, or stair flights moves them together.
 - Snap to the grid and to nearby object points while placing, drawing, dragging, and reshaping. Press S for grid snapping and Shift+S for object snapping. The drawn grid follows the selected Grid size, so every line is a position objects can land on. The grid sizes are 4, 8, 16, and 32 world units, and the Snap checkbox turns grid snapping off. The Grid display section sets the grid opacity and colour; every grid line uses the same dim colour.
-- Snap to nearby wall lines and endpoints with the Snap objects checkbox. Object and grid snapping are independent, and an object target wins on the axis it lands on. Drawing tools use the same chain on their first point and preview, so Line, Rectangle, Door, Stairs, Label, and Teleport place where the preview shows.
+- Snap to nearby wall lines and endpoints with the Snap objects checkbox. Object and grid snapping are independent, and an object target wins on the axis it lands on. Drawing tools use the same chain on their first point and preview, so Line, Rectangle, Door, Stairs, Label, Teleport, and Flight place where the preview shows.
 - While a drawing tool or Select is active and either Snap or Snap objects is on, a small Dracula-purple (`#bd93f9`) dot marks the snapped point the tool will use. With both toggles off there is no dot and the cursor stays free.
 - In edit mode, press **Place player** in the Player section, then click a walkable nav cell. You can also press P for play mode and click the map. At most one player exists. Once placed, each play-mode click queues a waypoint at that cell. Every waypoint draws as a numbered square in its own random Dracula palette colour, and the route leg ending at that waypoint takes the same colour. The route comes from A* over the 8-unit grid, then line-of-sight filtering and validated corner smoothing; every segment keeps the player radius clear of walls, and doorway crossings are routed through each door's centre. **double-click** executes it through the waypoints in order, removing each marker as it is reached and ending on the last waypoint. Esc clears the queue.
 - While walking, the camera follows the player at the current zoom. C recentres on the player without changing zoom. Middle-drag pans immediately, with no catch-up animation, and mouse-wheel zoom stays immediate.
 - Press N in edit mode to overlay the open nav cells in 50% Dracula cyan with cyan borders.
 - Pan, zoom, fit the level, undo and redo, save, and load.
-- Duplicate with Ctrl+D, copy with Ctrl+C, paste with Ctrl+V, and lock a selection with L. Copy and paste work across floors, so a room can move from 3F to 2F at the same world coordinates.
+- Duplicate with Ctrl+D, copy with Ctrl+C, paste with Ctrl+V, and lock a selection with L. Copy and paste work across floors, so a room can move from 3F to 2F at the same world coordinates. Stair flights are excluded from duplicate and copy, and they have no lock state.
 
 ## Floors
 
@@ -159,6 +160,14 @@ floor. The west stairwell, main-hall flights, library
 stair, and other east flights stay ordinary movement. **Place player** in edit
 mode moves ownership to the current floor.
 
+The Flight tool (8) writes these records. The active floor owns the start
+state, so the panel offers only the transitions that floor allows: floor to
+upper half landing, upper half landing to next floor, floor to lower half
+landing, and upper half landing to this floor. 1F drops the third and 3F keeps
+only the third. Drag the handoff box, then click the landing cross; the box
+alone does not touch the level. The saved record is the same `StairFlight` the
+play handoff reads.
+
 Reference linework that should draw without blocking movement is stored as a
 detail wall: an optional seventh field `1` on a `wall` record. The 1F balcony
 rails, counters and shelving outlines use it, so the plan keeps the reference's
@@ -179,7 +188,8 @@ run; reaching it while moving in `dir` changes the floor state without moving
 the player. The exit point is the landing reference drawn as the orange cross.
 Each flight lives in the document that owns its `from` state: mid-to-upper
 flights therefore live on the lower floor, while upper-to-mid flights live on
-the upper floor.
+the upper floor. The Flight tool writes this record, and Select edits its box,
+landing cross, transition, and direction.
 
 Level files may carry navigation-only openings as a sixth door field:
 `door 0 <wall> <t> <width> 1`. The reference has archways and open room passages
@@ -191,7 +201,7 @@ or write `0`. Older files with five fields still load.
 
 | Input | Action |
 | --- | --- |
-| 1, 2, 3, 4, 5, 6, 7 | Select, Line, Rectangle, Door, Stairs, Label, Teleport. Select is the default |
+| 1, 2, 3, 4, 5, 6, 7, 8 | Select, Line, Rectangle, Door, Stairs, Label, Teleport, Flight. Select is the default |
 | Up / Down | Next higher / next lower floor in edit mode, wrapping 3F to 1F and 1F to 3F |
 | Q | Toggle keeping the active drawing tool after an action |
 | Left click | Use the active tool |
@@ -202,6 +212,9 @@ or write `0`. Older files with five fields still load.
 | Drag a wall edge | Reshape the shape by sliding that edge and stretching its neighbours |
 | Drag a wall corner | Resize the walls that meet at that corner |
 | Drag a stair edge | Resize the stair footprint on the grid |
+| Drag a flight edge | Resize the handoff box; the opposite edge stays fixed |
+| Drag a flight cross | Move only the landing reference |
+| Drag a selected flight | Move its handoff box and landing cross together |
 | Drag on empty canvas | Marquee select; Full (default) selects whole walls and objects, Partial marks crossed wall sections. Shift adds to the selection |
 | M | Arm the next marquee so it can start inside a closed shape |
 | P | Toggle play mode; click to queue waypoints, double-click to walk |
@@ -239,11 +252,11 @@ A shape stores only its wall loop and a closed flag. A line chain that returns t
 
 Labels store a position, a size, and a string. Stairs store a min-corner box, a direction, a step count, which end of the run the fade starts from, a falloff curve (linear, ease in, ease out, or smooth), and the opacity at the faint and bright ends. `STAIR_STEP_DEPTH` and `STAIR_WIDTH` fix the tread spacing. The stair bottom flag, falloff, and opacities are optional trailing fields, so older stair records still load with the linear 0.18/0.68 default.
 
-Selection is UI state and is never saved into a level. It is a bounded set per object kind plus a primary object. Shift-click adds an object, Ctrl-click toggles it, a box replaces or adds to the set, and Delete removes every selected object with one undo step. A box also marks the crossed part of each wall it passes over as a section, and Delete cuts every marked section in the same step. Dragging a wall edge reshapes its shape, and dragging a wall corner moves that corner and every shared vertex that must follow. Selected labels and stairs move as a group when dragged. A door stores its host wall id and a normalized position, so a door travels with its wall and cannot leave it. A door dragged alone still slides along its wall, and a door end still resizes it.
+Selection is UI state and is never saved into a level. It is a bounded set per object kind plus a primary object. Shift-click adds an object, Ctrl-click toggles it, a box replaces or adds to the set, and Delete removes every selected object with one undo step. A box also marks the crossed part of each wall it passes over as a section, and Delete cuts every marked section in the same step. Dragging a wall edge reshapes its shape, and dragging a wall corner moves that corner and every shared vertex that must follow. Selected labels, stairs, teleports, and stair flights move as a group when dragged. A door stores its host wall id and a normalized position, so a door travels with its wall and cannot leave it. A door dragged alone still slides along its wall, and a door end still resizes it.
 
 Snap applies to line points, rectangle corners, labels, stair boxes and edges, door centres, door resize spans, reshapes, and object drags. A group drag snaps from the primary object, so the relative spacing of the group stays intact. Snap is on by default. The grid sizes are 4, 8, 16, and 32 world units.
 
-Ctrl+D duplicates every selected object with its full settings and copies doors hosted by duplicated walls. A door selected without its wall gets a copy of the host wall under it. Ctrl+C stores the selected shapes, doors, labels, and stairs in an Editor-owned clipboard that outlives floor switches. Ctrl+V adds them to the active floor at the same world coordinates. A paste back into the source floor offsets one grid cell down-right. Pasted objects are unlocked and become the selection in one undo step. Locks live on the objects for the session: they are not saved with the level, but they survive selecting other objects. Locked objects remain selectable so they can be unlocked; any edit or delete involving a locked object is refused.
+Ctrl+D duplicates every selected object with its full settings and copies doors hosted by duplicated walls. A door selected without its wall gets a copy of the host wall under it. Ctrl+C stores the selected shapes, doors, labels, stairs, and teleports in an Editor-owned clipboard that outlives floor switches. Stair flights stay out of the clipboard, and a flight-only selection reports that instead of copying nothing. Ctrl+V adds them to the active floor at the same world coordinates. A paste back into the source floor offsets one grid cell down-right. Pasted objects are unlocked and become the selection in one undo step. Locks live on the objects for the session: they are not saved with the level, but they survive selecting other objects. Locked objects remain selectable so they can be unlocked; any edit or delete involving a locked object is refused.
 
 Snap objects is a second, independent toggle. While it is on, a dragged edge or corner also snaps to nearby wall lines and wall endpoints within 8 screen pixels. A rigid object drag checks every moving edge and wall endpoint on each axis, so a selection can land by its right or bottom side as well as its top or left. Object snapping wins on an axis and grid snapping fills the other. It is on by default.
 
@@ -255,7 +268,7 @@ The canvas is near-black. Every wall, stair tread, and selection helper is a lin
 
 ## Player and navigation
 
-Play mode is a runtime view, not a seventh drawing tool. The player is one optional
+Play mode is a runtime view, not a drawing tool. The player is one optional
 level record (`player x y heading`), so a map holds at most one marker. In edit
 mode, use **Place player** in the Player section and click a walkable cell; the
 same click also works in play mode when no player exists. The nav
@@ -292,28 +305,44 @@ The player graphic is authored in `assets/player.svg`, rasterised with Krita to
 ./fibs verify
 ```
 
-`./fibs verify` rebuilds, runs the core tests, loads a legacy level with a fill, a room polygon, and a coloured door, then drives the real X11 window with xdotool. It checks that the fill is ignored, the wall is faint, the door is white, and the seven tool buttons activate in order. It draws two overlapping rectangles and checks from the saved file that one shape holds exactly the eight boundary walls with no interior lines, then reloads that file and compares every wall record. It hovers a wall and checks the ghost and the placed white door, then proves that the tool returned to Select and that the Q lock keeps it. It places a stair, checks the saved flip flag, and toggles the flag from the inspector. A recorded run:
+`./fibs verify` rebuilds, runs the core tests, loads a legacy level with a fill, a room polygon, and a coloured door, then drives the real X11 window with xdotool. It checks that the fill is ignored, the wall is faint, the door is white, and the eight tool buttons activate in order. It draws two overlapping rectangles and checks from the saved file that one shape holds exactly the eight boundary walls with no interior lines, then reloads that file and compares every wall record. It hovers a wall and checks the ghost and the placed white door, then proves that the tool returned to Select and that the Q lock keeps it. It places a stair, checks the saved flip flag, and toggles the flag from the inspector. It draws a stair flight with the Flight tool, checks the saved floor pair, direction, box, and landing cross, then reloads the file and checks the record again.
+
+`./fibs verify` starts with the core-test gate. At this head `./fibs test` reports 540 passes and two pre-existing `test_floors` failures, `every stairwell is reachable on foot` and `every 2F stair registers with a neighbouring floor`, so the full script stops there. The window checks below were recorded from a temporary copy with only that gate skipped. A recorded run:
 
 ```text
 PASS build without warnings
-PASS core tests (396 checks)
-PASS empty room (040404), faint wall (max 0.340974), white door (max 0.94902)
+SKIP core tests for this temporary copy (two pre-existing test_floors failures)
+PASS empty room (040404), faint wall (max 0.212083), white door (max 0.94902)
 PASS save writes fill 0, door colour 0, and no room record
-PASS seven tools activate in order on keys 1 to 7
-PASS key 8 is not a tool
+== eight tools on keys 1 to 8 ==
+eight tool buttons, one active per key
+PASS eight tools activate in order on keys 1 to 8
+PASS key 9 is not a tool
 PASS the tool returned to Select after the rectangle action
+one shape, eight boundary walls, exact union area
 PASS two overlapping rectangles are one eight-wall shape with no interior lines
 PASS level structure, doors, stairs, and labels
 PASS the union round-trips through save and load
 PASS hover ghost, click placed a white 10-unit door at the projected point
 PASS the tool returned to Select after placing the door
 PASS Q lock lights, holds the Door tool, and the next unheld action switches
-PASS a stair drag uses the panel direction, steps, and flip
+PASS a stair drag uses the panel direction, steps, flip, and the Smooth/0.00/0.68 defaults
 PASS the tool returned to Select after the stair action
 PASS the stair flip flag persists in the level
-PASS focus loss survived (rss=104296 KB)
+one 1F to upper landing flight, north, at the dragged box and clicked cross
+PASS the Flight tool writes the expected handoff record
+the reloaded flight keeps its floor pair, direction, and box
+PASS the flight survives save, open, and save
+PASS focus loss survived (rss=128988 KB)
+PASS Ctrl+D duplicates the selected shape at one grid offset
+PASS a marquee marks the crossed section, Delete splits the wall, the inside door goes and the outside door keeps its centre
+PASS a shift marquee adds a second section and Delete cuts both on one wall
+PASS Snap off keeps the free-form box corners
+PASS a corner drag moves the shared endpoint on both walls and keeps the shape closed
+PASS Esc restores the corner snapshot
+PASS a marquee Delete removes a label and a stair and cuts the crossed sections
 PASS no leftover processes
-ALL SEVEN-TOOL CHECKS PASSED
+ALL EIGHT-TOOL CHECKS PASSED
 ```
 
 The script assumes a 1280x800 window and the default panel widths, and it uses its own Xvfb display. Screenshots land in `/tmp/ink-ribbon-six-*.png`.
@@ -351,8 +380,9 @@ Only `main.c` and `editor.c` include sokol or ImGui headers. The `test_level` ta
 - A union drops a door whose wall becomes interior. The status strip reports how many doors were dropped.
 - Fixed capacities are 512 shapes, 512 walls, 256 doors, 128 labels, 64 stair runs, 64 teleport halves, and 64 stair flights. A capacity failure is reported in the status strip.
 - One floor set is open at a time. New and Open collapse back to a single level and do not ask before discarding unsaved changes. The clipboard is in memory only and is not saved with a level. There is no native file dialog.
-- Group drag moves walls, labels, and stairs. Doors follow their host walls, so a selected door whose wall is not selected stays put. A single selected door slides along its wall instead.
+- Group drag moves walls, labels, stairs, teleports, and stair flights. Doors follow their host walls, so a selected door whose wall is not selected stays put. A single selected door slides along its wall instead.
 - Locks are session-only. They are not written to the level file and are cleared by opening or creating a level.
+- Stair flights are not duplicated, copied, or pasted. A flight-only Ctrl+D or Ctrl+C reports that. A flight stores no locked field, so the lock checkbox is hidden while a flight is selected and L reports that flights have no lock state.
 - The editor was tested on Linux and X11 only.
 
 ## Third party
