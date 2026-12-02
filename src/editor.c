@@ -120,6 +120,7 @@ typedef enum {
     SEL_LABEL,
     SEL_STAIRS,
     SEL_TELEPORT,
+    SEL_FLIGHT,
     SEL_KIND_COUNT,
 } SelKind;
 
@@ -131,6 +132,7 @@ typedef enum {
     HIT_LABEL,
     HIT_STAIRS,
     HIT_TELEPORT,
+    HIT_FLIGHT,
 } HitKind;
 
 typedef enum {
@@ -153,6 +155,8 @@ typedef enum {
     GESTURE_DOOR_SLIDE,
     GESTURE_DOOR_RESIZE,
     GESTURE_STAIRS_RESIZE,
+    GESTURE_FLIGHT_RESIZE,
+    GESTURE_FLIGHT_EXIT,
     /* The Rectangle tool drags a new rectangle. The Stairs tool drags a stair
        footprint. */
     GESTURE_RECT_DRAW,
@@ -256,6 +260,7 @@ typedef struct {
     bool labels[LEVEL_MAX_LABELS];
     bool stairs[LEVEL_MAX_STAIRS];
     bool teleports[LEVEL_MAX_TELEPORTS];
+    bool flights[LEVEL_MAX_STAIR_FLIGHTS];
     SelRef primary;
 } Selection;
 
@@ -541,6 +546,12 @@ static bool primary_anchor(const Editor* e, Vec2* out) {
                 return false;
             }
             *out = e->level.teleports[ref.index].rect.min;
+            return true;
+        case SEL_FLIGHT:
+            if (ref.index < 0 || ref.index >= e->level.stair_flight_count) {
+                return false;
+            }
+            *out = e->level.stair_flights[ref.index].entry.min;
             return true;
         case SEL_WALL:
             if (ref.index < 0 || ref.index >= e->level.wall_count) return false;
@@ -980,6 +991,8 @@ static bool gesture_is_drag(const Editor* e) {
            e->gesture.kind == GESTURE_DOOR_SLIDE ||
            e->gesture.kind == GESTURE_DOOR_RESIZE ||
            e->gesture.kind == GESTURE_STAIRS_RESIZE ||
+           e->gesture.kind == GESTURE_FLIGHT_RESIZE ||
+           e->gesture.kind == GESTURE_FLIGHT_EXIT ||
            e->gesture.kind == GESTURE_RECT_DRAW ||
            e->gesture.kind == GESTURE_STAIRS_DRAW ||
            e->gesture.kind == GESTURE_TELEPORT_DRAW ||
@@ -1067,6 +1080,7 @@ static bool* sel_pool(Selection* s, SelKind kind) {
         case SEL_LABEL: return s->labels;
         case SEL_STAIRS: return s->stairs;
         case SEL_TELEPORT: return s->teleports;
+        case SEL_FLIGHT: return s->flights;
         case SEL_NONE:
         default: return NULL;
     }
@@ -1079,6 +1093,7 @@ static const bool* sel_pool_const(const Selection* s, SelKind kind) {
         case SEL_LABEL: return s->labels;
         case SEL_STAIRS: return s->stairs;
         case SEL_TELEPORT: return s->teleports;
+        case SEL_FLIGHT: return s->flights;
         case SEL_NONE:
         default: return NULL;
     }
@@ -1091,6 +1106,7 @@ static int sel_cap(SelKind kind) {
         case SEL_LABEL: return LEVEL_MAX_LABELS;
         case SEL_STAIRS: return LEVEL_MAX_STAIRS;
         case SEL_TELEPORT: return LEVEL_MAX_TELEPORTS;
+        case SEL_FLIGHT: return LEVEL_MAX_STAIR_FLIGHTS;
         case SEL_NONE:
         default: return 0;
     }
@@ -1139,6 +1155,9 @@ static bool object_locked(const Editor* e, SelKind kind, int index) {
         case SEL_TELEPORT:
             return index >= 0 && index < e->level.teleport_count &&
                    e->level.teleports[index].locked;
+        /* A stair flight stores no locked field, so it is never locked. */
+        case SEL_FLIGHT:
+            return false;
         case SEL_NONE:
         default:
             return false;
@@ -1199,6 +1218,7 @@ static void set_selection_locked(Editor* e, bool locked) {
                 case SEL_LABEL: e->level.labels[i].locked = locked; break;
                 case SEL_STAIRS: e->level.stairs[i].locked = locked; break;
                 case SEL_TELEPORT: e->level.teleports[i].locked = locked; break;
+                case SEL_FLIGHT: break;
                 case SEL_NONE:
                 default: break;
             }
@@ -1217,6 +1237,10 @@ static void toggle_selection_lock(Editor* e) {
     int n = sel_count(&e->selection);
     if (n == 0) {
         set_status(e, true, "Select something before locking it");
+        return;
+    }
+    if (n == sel_count_kind(&e->selection, SEL_FLIGHT)) {
+        set_status(e, true, "Stair flights have no lock state");
         return;
     }
     bool lock = !selection_all_locked(e);
@@ -1265,6 +1289,8 @@ static bool sel_valid(const Editor* e, SelRef ref) {
             return ref.index >= 0 && ref.index < e->level.stairs_count;
         case SEL_TELEPORT:
             return ref.index >= 0 && ref.index < e->level.teleport_count;
+        case SEL_FLIGHT:
+            return ref.index >= 0 && ref.index < e->level.stair_flight_count;
         case SEL_NONE:
         default:
             return false;
@@ -1362,6 +1388,9 @@ static void select_all(Editor* e) {
     for (int i = 0; i < e->level.teleport_count; i++) {
         sel_add(e, SEL_TELEPORT, i);
     }
+    for (int i = 0; i < e->level.stair_flight_count; i++) {
+        sel_add(e, SEL_FLIGHT, i);
+    }
     int n = sel_count(&e->selection);
     if (n == 0) set_status(e, false, "Nothing to select");
     else set_status(e, false, "%d object%s selected", n, n == 1 ? "" : "s");
@@ -1449,6 +1478,7 @@ static void target_from_hit(const Editor* e, Hit hit, Target* out) {
         case HIT_LABEL: out->kind = SEL_LABEL; out->index = hit.index; break;
         case HIT_STAIRS: out->kind = SEL_STAIRS; out->index = hit.index; break;
         case HIT_TELEPORT: out->kind = SEL_TELEPORT; out->index = hit.index; break;
+        case HIT_FLIGHT: out->kind = SEL_FLIGHT; out->index = hit.index; break;
         case HIT_NONE:
         default: out->kind = SEL_NONE; break;
     }
@@ -2501,6 +2531,19 @@ static Hit hit_test(const Editor* e, Vec2 world) {
             return hit;
         }
     }
+    /* A flight guide is small too. Its entry box answers from just outside the
+       box, and its landing cross answers within the same tolerance. */
+    for (int i = e->level.stair_flight_count - 1; i >= 0; i--) {
+        const StairFlight* f = &e->level.stair_flights[i];
+        Rect r = f->entry;
+        r.min.x -= tol; r.min.y -= tol;
+        r.max.x += tol; r.max.y += tol;
+        if (rect_contains(r, world) || v2_dist(world, f->exit) <= tol) {
+            hit.kind = HIT_FLIGHT;
+            hit.index = i;
+            return hit;
+        }
+    }
     /* A small stair inside a big room loses to the room's interior hit unless
        its box is grabbable from just outside, so the box is inflated by the
        hit tolerance before the containment test. */
@@ -2531,8 +2574,8 @@ static Hit hit_test(const Editor* e, Vec2 world) {
     return hit;
 }
 
-/* Removes the selected doors, labels, and stairs. Walls go only when asked,
-   because a marked section owns the wall otherwise. */
+/* Removes the selected doors, labels, stairs, teleports, and flights. Walls go
+   only when asked, because a marked section owns the wall otherwise. */
 static void delete_selected_objects(Editor* e, bool with_walls, int* doors,
                                     int* objects) {
     Selection* s = &e->selection;
@@ -2559,6 +2602,11 @@ static void delete_selected_objects(Editor* e, bool with_walls, int* doors,
     }
     for (int i = e->level.teleport_count - 1; i >= 0; i--) {
         if (s->teleports[i] && level_delete_teleport(&e->level, i)) {
+            (*objects)++;
+        }
+    }
+    for (int i = e->level.stair_flight_count - 1; i >= 0; i--) {
+        if (s->flights[i] && level_delete_stair_flight(&e->level, i)) {
             (*objects)++;
         }
     }
@@ -2698,7 +2746,7 @@ static void delete_selection(Editor* e) {
 }
 
 typedef struct {
-    int walls, shapes, doors, labels, stairs, teleports;
+    int walls, shapes, doors, labels, stairs, teleports, flights;
 } LevelCounts;
 
 static LevelCounts level_counts(const Level* level) {
@@ -2709,13 +2757,15 @@ static LevelCounts level_counts(const Level* level) {
         level->label_count,
         level->stairs_count,
         level->teleport_count,
+        level->stair_flight_count,
     };
 }
 
 static bool counts_equal(LevelCounts a, LevelCounts b) {
     return a.walls == b.walls && a.shapes == b.shapes &&
            a.doors == b.doors && a.labels == b.labels &&
-           a.stairs == b.stairs && a.teleports == b.teleports;
+           a.stairs == b.stairs && a.teleports == b.teleports &&
+           a.flights == b.flights;
 }
 
 static void sel_after_history(Editor* e, LevelCounts before) {
@@ -3726,6 +3776,17 @@ static void draw_selection_object(const Editor* e, SelKind kind, int index, bool
             else ImDrawList_AddRectEx(dl, pmin, pmax, col, 0.0f, 2.0f, 0);
             break;
         }
+        case SEL_FLIGHT: {
+            const StairFlight* f = &e->level.stair_flights[index];
+            ImVec2 pmin = world_to_screen(e, f->entry.min);
+            ImVec2 pmax = world_to_screen(e, f->entry.max);
+            pmin.x -= 3.0f; pmin.y -= 3.0f;
+            pmax.x += 3.0f; pmax.y += 3.0f;
+            if (primary) draw_selection_handles(dl, pmin, pmax);
+            else ImDrawList_AddRectEx(dl, pmin, pmax, col, 0.0f, 2.0f, 0);
+            draw_flight_cross(e, f->exit, col);
+            break;
+        }
         case SEL_WALL:
         case SEL_NONE:
         default: break;
@@ -3946,7 +4007,8 @@ static void draw_status_strip(Editor* e) {
 
 static int moved_objects(const Editor* e, int* left_behind) {
     const Selection* s = &e->selection;
-    int moved = sel_count_kind(s, SEL_LABEL) + sel_count_kind(s, SEL_STAIRS);
+    int moved = sel_count_kind(s, SEL_LABEL) + sel_count_kind(s, SEL_STAIRS) +
+                sel_count_kind(s, SEL_FLIGHT);
     for (int i = 0; i < e->level.wall_count; i++) {
         if (e->gesture.walls[i]) moved++;
     }
@@ -4124,11 +4186,10 @@ static void begin_reshape(Editor* e, int wall_index, Vec2 world) {
     }
 }
 
-/* Nearest stair edge within the screen-pixel grab tolerance, or
-   STAIR_EDGE_NONE. Corners answer with whichever edge the press is closest to. */
-static int stair_edge_at(const Editor* e, int idx, ImVec2 mouse) {
-    if (idx < 0 || idx >= e->level.stairs_count) return STAIR_EDGE_NONE;
-    Rect r = level_stairs_rect(&e->level.stairs[idx]);
+/* Nearest edge of a box within the screen-pixel grab tolerance, or
+   STAIR_EDGE_NONE. Corners answer with whichever edge the press is closest to.
+   Stairs and flights share the rule. */
+static int rect_edge_at(const Editor* e, Rect r, ImVec2 mouse) {
     ImVec2 a = world_to_screen(e, r.min);
     ImVec2 b = world_to_screen(e, r.max);
     float tol = HIT_TOL_PX;
@@ -4147,6 +4208,24 @@ static int stair_edge_at(const Editor* e, int idx, ImVec2 mouse) {
         if (d <= tol && d < best_dist) { best = STAIR_EDGE_BOTTOM; best_dist = d; }
     }
     return best;
+}
+
+static int stair_edge_at(const Editor* e, int idx, ImVec2 mouse) {
+    if (idx < 0 || idx >= e->level.stairs_count) return STAIR_EDGE_NONE;
+    return rect_edge_at(e, level_stairs_rect(&e->level.stairs[idx]), mouse);
+}
+
+static int flight_edge_at(const Editor* e, int idx, ImVec2 mouse) {
+    if (idx < 0 || idx >= e->level.stair_flight_count) return STAIR_EDGE_NONE;
+    return rect_edge_at(e, e->level.stair_flights[idx].entry, mouse);
+}
+
+/* The landing cross is a small drag target, so it answers from the same
+   screen tolerance as a wall. */
+static bool flight_exit_at(const Editor* e, int idx, ImVec2 mouse) {
+    if (idx < 0 || idx >= e->level.stair_flight_count) return false;
+    ImVec2 p = world_to_screen(e, e->level.stair_flights[idx].exit);
+    return screen_dist(mouse, p) <= HIT_TOL_PX;
 }
 
 /* The edge under the press moves; the opposite edge is pinned for the whole
@@ -4168,6 +4247,40 @@ static void begin_stairs_resize(Editor* e, int idx, int edge, Vec2 world) {
         default: g->stair_fixed = r.min.y; break;
     }
     set_status(e, false, "Drag the stair edge to resize");
+}
+
+/* A flight entry box resizes with the same fixed-opposite-edge rule as a stair
+   footprint. The rest of the record never moves. */
+static void begin_flight_resize(Editor* e, int idx, int edge, Vec2 world) {
+    Gesture* g = &e->gesture;
+    Rect r = e->level.stair_flights[idx].entry;
+    g->kind = GESTURE_FLIGHT_RESIZE;
+    g->object_index = idx;
+    g->stair_edge = edge;
+    g->press_world = world;
+    g->move_applied = v2(0.0f, 0.0f);
+    g->moved = false;
+    switch (edge) {
+        case STAIR_EDGE_LEFT: g->stair_fixed = r.max.x; break;
+        case STAIR_EDGE_RIGHT: g->stair_fixed = r.min.x; break;
+        case STAIR_EDGE_TOP: g->stair_fixed = r.max.y; break;
+        case STAIR_EDGE_BOTTOM:
+        default: g->stair_fixed = r.min.y; break;
+    }
+    set_status(e, false, "Drag the handoff box edge to resize");
+}
+
+/* The landing cross drags on its own; the entry box and the floor states stay
+   put. */
+static void begin_flight_exit(Editor* e, int idx, Vec2 world, ImVec2 mouse) {
+    Gesture* g = &e->gesture;
+    g->kind = GESTURE_FLIGHT_EXIT;
+    g->object_index = idx;
+    g->press_world = world;
+    g->press_screen = v2(mouse.x, mouse.y);
+    g->move_applied = v2(0.0f, 0.0f);
+    g->moved = false;
+    set_status(e, false, "Drag the landing cross");
 }
 
 /* The part of a wall the box crosses, in wall parameters. A wall lying
@@ -4268,6 +4381,11 @@ static void marquee_select(Editor* e, Rect rect, bool additive) {
     for (int i = 0; i < e->level.teleport_count; i++) {
         if (rect_overlaps(e->level.teleports[i].rect, rect)) {
             sel_add(e, SEL_TELEPORT, i);
+        }
+    }
+    for (int i = 0; i < e->level.stair_flight_count; i++) {
+        if (rect_overlaps(e->level.stair_flights[i].entry, rect)) {
+            sel_add(e, SEL_FLIGHT, i);
         }
     }
     if (!sel_has(&e->selection, e->selection.primary.kind, e->selection.primary.index)) {
@@ -4517,6 +4635,18 @@ static Vec2 snap_move_point(const Editor* e, const bool* moving, Vec2 anchor,
             snap_move_candidate(e, moving, r.max.y, shift.y, false, tol,
                                 &found_y, &best_y, &offset_y);
         }
+        for (int i = 0; i < e->level.stair_flight_count; i++) {
+            if (!sel_has(&e->selection, SEL_FLIGHT, i)) continue;
+            Rect r = e->level.stair_flights[i].entry;
+            snap_move_candidate(e, moving, r.min.x, shift.x, true, tol,
+                                &found_x, &best_x, &offset_x);
+            snap_move_candidate(e, moving, r.max.x, shift.x, true, tol,
+                                &found_x, &best_x, &offset_x);
+            snap_move_candidate(e, moving, r.min.y, shift.y, false, tol,
+                                &found_y, &best_y, &offset_y);
+            snap_move_candidate(e, moving, r.max.y, shift.y, false, tol,
+                                &found_y, &best_y, &offset_y);
+        }
         /* The primary anchor stays a candidate so a door-only group keeps
            snapping from the door's centre. */
         snap_move_candidate(e, moving, anchor.x + applied.x, shift.x, true, tol,
@@ -4599,6 +4729,12 @@ static void update_drag(Editor* e, bool have_pointer) {
                         r.min = v2_add(r.min, step);
                         r.max = v2_add(r.max, step);
                         if (level_set_teleport_rect(&e->level, i, r)) {
+                            moved_any = true;
+                        }
+                    }
+                    for (int i = 0; i < e->level.stair_flight_count; i++) {
+                        if (!sel_has(&e->selection, SEL_FLIGHT, i)) continue;
+                        if (level_move_stair_flight(&e->level, i, step)) {
                             moved_any = true;
                         }
                     }
@@ -4834,6 +4970,79 @@ static void update_drag(Editor* e, bool have_pointer) {
             }
             if (!down) {
                 if (g->moved) commit(e, "Stairs resized");
+                else collapse_click(e);
+                cancel_gesture(e);
+            }
+            break;
+        }
+        case GESTURE_FLIGHT_RESIZE: {
+            int idx = g->object_index;
+            if (idx < 0 || idx >= e->level.stair_flight_count) {
+                cancel_gesture(e);
+                break;
+            }
+            if (down) {
+                if (!have_pointer || !past_drag_start(e, io->MousePos)) break;
+                StairFlight f = e->level.stair_flights[idx];
+                Rect before = f.entry;
+                Rect next = before;
+                float min_size =
+                    e->snap ? fmaxf(STAIR_FLIGHT_MIN_SIZE, e->grid_size)
+                            : STAIR_FLIGHT_MIN_SIZE;
+                if (g->stair_edge == STAIR_EDGE_LEFT ||
+                    g->stair_edge == STAIR_EDGE_RIGHT) {
+                    float x = snap_edit_axis(e, NULL, world.x, true);
+                    if (g->stair_edge == STAIR_EDGE_LEFT) {
+                        next.min.x = fminf(x, g->stair_fixed - min_size);
+                    } else {
+                        next.max.x = fmaxf(x, g->stair_fixed + min_size);
+                    }
+                } else if (g->stair_edge == STAIR_EDGE_TOP ||
+                           g->stair_edge == STAIR_EDGE_BOTTOM) {
+                    float y = snap_edit_axis(e, NULL, world.y, false);
+                    if (g->stair_edge == STAIR_EDGE_TOP) {
+                        next.min.y = fminf(y, g->stair_fixed - min_size);
+                    } else {
+                        next.max.y = fmaxf(y, g->stair_fixed + min_size);
+                    }
+                }
+                if (level_set_stair_flight(&e->level, idx, f.from_floor,
+                                           f.from_mid, f.to_floor, f.to_mid,
+                                           f.dir, next, f.exit)) {
+                    Rect after = e->level.stair_flights[idx].entry;
+                    if (fabsf(after.min.x - before.min.x) > 0.0001f ||
+                        fabsf(after.min.y - before.min.y) > 0.0001f ||
+                        fabsf(after.max.x - before.max.x) > 0.0001f ||
+                        fabsf(after.max.y - before.max.y) > 0.0001f) {
+                        g->moved = true;
+                    }
+                }
+            }
+            if (!down) {
+                if (g->moved) commit(e, "Stair flight resized");
+                else collapse_click(e);
+                cancel_gesture(e);
+            }
+            break;
+        }
+        case GESTURE_FLIGHT_EXIT: {
+            int idx = g->object_index;
+            if (idx < 0 || idx >= e->level.stair_flight_count) {
+                cancel_gesture(e);
+                break;
+            }
+            if (down && have_pointer && past_drag_start(e, io->MousePos)) {
+                StairFlight f = e->level.stair_flights[idx];
+                Vec2 exit = draw_snap_point(e, world);
+                if (!v2_equal(exit, f.exit, 0.0001f) &&
+                    level_set_stair_flight(&e->level, idx, f.from_floor,
+                                           f.from_mid, f.to_floor, f.to_mid,
+                                           f.dir, f.entry, exit)) {
+                    g->moved = true;
+                }
+            }
+            if (!down) {
+                if (g->moved) commit(e, "Landing cross moved");
                 else collapse_click(e);
                 cancel_gesture(e);
             }
@@ -5231,6 +5440,7 @@ static void place_flight(Editor* e, Vec2 world) {
         return;
     }
     e->flight_draft_active = false;
+    sel_only(e, SEL_FLIGHT, idx);
     cancel_gesture(e);
     commit(e, "Stair flight added");
     auto_select_after_action(e);
@@ -5553,6 +5763,18 @@ static void begin_select(Editor* e, Vec2 world, ImVec2 mouse) {
         return;
     }
 
+    if (target.kind == SEL_FLIGHT && !in_group) {
+        if (flight_exit_at(e, target.index, mouse)) {
+            begin_flight_exit(e, target.index, world, mouse);
+            return;
+        }
+        int edge = flight_edge_at(e, target.index, mouse);
+        if (edge != STAIR_EDGE_NONE) {
+            begin_flight_resize(e, target.index, edge, world);
+            return;
+        }
+    }
+
     if (target.kind == SEL_STAIRS && !in_group) {
         int edge = stair_edge_at(e, target.index, mouse);
         if (edge != STAIR_EDGE_NONE) {
@@ -5567,7 +5789,8 @@ static void begin_select(Editor* e, Vec2 world, ImVec2 mouse) {
     set_status(e, false, "%s selected",
                target.kind == SEL_LABEL ? "Label"
                : target.kind == SEL_TELEPORT ? "Teleport"
-                                             : "Stairs");
+               : target.kind == SEL_FLIGHT ? "Flight"
+                                           : "Stairs");
 }
 
 static void begin_wall_click(Editor* e, Vec2 world, ImVec2 mouse) {
@@ -6055,7 +6278,8 @@ static void draw_menu(Editor* e) {
                                   e->level.door_count > 0 ||
                                   e->level.label_count > 0 ||
                                   e->level.stairs_count > 0 ||
-                                  e->level.teleport_count > 0))) {
+                                  e->level.teleport_count > 0 ||
+                                  e->level.stair_flight_count > 0))) {
                 select_all(e);
             }
             igSeparator();
@@ -6227,8 +6451,11 @@ static void draw_left_panel(Editor* e) {
             }
             items[len] = '\0';
             int choice = current;
-            igSetNextItemWidth(160.0f);
-            if (igCombo("Transition##flight", &choice, items)) {
+            /* The four labels are long, so the narrow panel gives the combo
+               the whole width and names the field on the line above. */
+            igTextDisabled("Transition");
+            igSetNextItemWidth(-FLT_MIN);
+            if (igCombo("##flight_transition", &choice, items)) {
                 int seen = 0;
                 for (int i = 0; i < FLIGHT_TRANSITION_COUNT; i++) {
                     if (!flight_transition_valid(e->floor_index,
@@ -6241,15 +6468,16 @@ static void draw_left_panel(Editor* e) {
                     }
                 }
             }
+            igTextDisabled("Direction");
             int dir = (int)e->flight_dir;
-            igSetNextItemWidth(120.0f);
-            if (igCombo("Direction##flight", &dir,
+            igSetNextItemWidth(-FLT_MIN);
+            if (igCombo("##flight_direction", &dir,
                         "North\0East\0South\0West\0")) {
                 e->flight_dir = (StairFlightDir)dir;
             }
             if (e->flight_draft_active) {
                 igTextColored(v4c(STAIR_FLIGHT_ENTRY_COL, 1.0f),
-                              "Handoff box set; click the landing cross");
+                              "Handoff box set.");
             }
             small_note("Drag the handoff box, then click the landing cross. The flight is saved on the floor that owns its start state.");
             if (e->floor_count <= 1) {
@@ -6584,6 +6812,93 @@ static void inspector_teleport(Editor* e, int idx) {
     object_delete_button(e);
 }
 
+/* Which of the four transitions a record expresses on the active floor, or -1
+   when its floor states match none of them. */
+static int flight_transition_of(int floor, const StairFlight* f) {
+    for (int i = 0; i < FLIGHT_TRANSITION_COUNT; i++) {
+        const FlightPreset* p = &FLIGHT_PRESETS[i];
+        if (f->from_floor == floor && f->from_mid == p->from_mid &&
+            f->to_floor == floor + p->to_offset && f->to_mid == p->to_mid) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void inspector_flight(Editor* e, int idx) {
+    if (idx < 0 || idx >= e->level.stair_flight_count) return;
+    StairFlight* f = &e->level.stair_flights[idx];
+    heading("Stair flight");
+    igText("Flight %d of %d", idx + 1, e->level.stair_flight_count);
+
+    int current = flight_transition_of(e->floor_index, f);
+    if (current >= 0 &&
+        !flight_transition_valid(e->floor_index, (FlightTransition)current)) {
+        current = -1;
+    }
+    char items[576];
+    size_t len = 0;
+    int shown = 0;
+    int combo_index = 0;
+    if (current < 0) {
+        memcpy(items, "Custom", 7);
+        len = 7;
+        shown = 1;
+    }
+    for (int i = 0; i < FLIGHT_TRANSITION_COUNT; i++) {
+        FlightTransition t = (FlightTransition)i;
+        if (!flight_transition_valid(e->floor_index, t)) continue;
+        if (i == current) combo_index = shown;
+        size_t n = strlen(FLIGHT_PRESETS[i].label);
+        memcpy(items + len, FLIGHT_PRESETS[i].label, n);
+        len += n;
+        items[len++] = '\0';
+        shown++;
+    }
+    items[len] = '\0';
+    int choice = combo_index;
+    igTextDisabled("Transition");
+    igSetNextItemWidth(-FLT_MIN);
+    if (igCombo("##inspector_flight_transition", &choice, items)) {
+        int seen = current < 0 ? 1 : 0;
+        for (int i = 0; i < FLIGHT_TRANSITION_COUNT; i++) {
+            FlightTransition t = (FlightTransition)i;
+            if (!flight_transition_valid(e->floor_index, t)) continue;
+            if (seen++ != choice) continue;
+            const FlightPreset* p = &FLIGHT_PRESETS[i];
+            if (level_set_stair_flight(&e->level, idx, e->floor_index,
+                                       p->from_mid,
+                                       e->floor_index + p->to_offset, p->to_mid,
+                                       f->dir, f->entry, f->exit)) {
+                commit(e, "Stair flight transition changed");
+            }
+            break;
+        }
+    }
+
+    igTextDisabled("Direction");
+    int dir = (int)f->dir;
+    igSetNextItemWidth(-FLT_MIN);
+    if (igCombo("##inspector_flight_direction", &dir,
+                "North\0East\0South\0West\0")) {
+        if (level_set_stair_flight(&e->level, idx, f->from_floor, f->from_mid,
+                                   f->to_floor, f->to_mid,
+                                   (StairFlightDir)dir, f->entry, f->exit)) {
+            commit(e, "Stair flight direction changed");
+        }
+    }
+
+    f = &e->level.stair_flights[idx];
+    igText("Entry   %.1f, %.1f", f->entry.min.x, f->entry.min.y);
+    igText("Size    %.1f x %.1f", f->entry.max.x - f->entry.min.x,
+           f->entry.max.y - f->entry.min.y);
+    igText("Exit    %.1f, %.1f", f->exit.x, f->exit.y);
+    igText("Floors  %s to %s", f->from_mid ? "M" : FLOOR_LABELS[f->from_floor],
+           f->to_mid ? "M" : FLOOR_LABELS[f->to_floor]);
+    small_note("In play mode the player must reach the cyan handoff box while moving in the arrow direction. The flight is saved on the floor that owns its start state.");
+    object_delete_button(e);
+}
+
 static void inspector_many(Editor* e) {
     Selection* s = &e->selection;
     heading("Selection");
@@ -6595,6 +6910,9 @@ static void inspector_many(Editor* e) {
     if (sel_count_kind(s, SEL_STAIRS)) igText("Stairs  %d", sel_count_kind(s, SEL_STAIRS));
     if (sel_count_kind(s, SEL_TELEPORT)) {
         igText("Teleports %d", sel_count_kind(s, SEL_TELEPORT));
+    }
+    if (sel_count_kind(s, SEL_FLIGHT)) {
+        igText("Flights %d", sel_count_kind(s, SEL_FLIGHT));
     }
     igDummy((ImVec2){ 0.0f, 6.0f });
     small_note("Walls and doors move with the group. Drag an edge to reshape the selected edges.");
@@ -6617,16 +6935,21 @@ static void draw_inspector(Editor* e) {
     sel_prune(e);
     bool have_selection = sel_count(&e->selection) > 0;
     bool any_locked = have_selection && selection_has_locked(e);
-    if (have_selection) {
+    bool has_flight = sel_count_kind(&e->selection, SEL_FLIGHT) > 0;
+    /* A flight has no locked field, so the checkbox would claim a lock that
+       cannot happen. Hide it while any flight is selected. */
+    if (have_selection && !has_flight) {
         bool locked = selection_all_locked(e);
         if (igCheckbox("Lock selection", &locked)) {
             set_selection_locked(e, locked);
             set_status(e, false, locked ? "Selection locked"
                                         : "Selection unlocked");
         }
-        if (any_locked) {
-            small_note("Locked objects stay put while you select and edit others. Press L or the checkbox to unlock the selected objects.");
-        }
+    } else if (has_flight) {
+        small_note("Stair flights have no lock state.");
+    }
+    if (any_locked) {
+        small_note("Locked objects stay put while you select and edit others. Press L or the checkbox to unlock the selected objects.");
     }
     igBeginDisabled(any_locked);
     SelRef single;
@@ -6637,6 +6960,7 @@ static void draw_inspector(Editor* e) {
             case SEL_LABEL: inspector_label(e, single.index); break;
             case SEL_STAIRS: inspector_stairs(e, single.index); break;
             case SEL_TELEPORT: inspector_teleport(e, single.index); break;
+            case SEL_FLIGHT: inspector_flight(e, single.index); break;
             case SEL_NONE:
             default: break;
         }
@@ -6657,10 +6981,11 @@ static void draw_inspector(Editor* e) {
         igText("Labels  %d", e->level.label_count);
         igText("Stairs  %d", e->level.stairs_count);
         igText("Teleports %d", e->level.teleport_count);
+        igText("Flights %d", e->level.stair_flight_count);
         igDummy((ImVec2){ 0.0f, 4.0f });
         heading("Controls");
         igPushFontFloat(igGetFont(), 12.0f);
-        igTextDisabled("1 Select, 2 Line, 3 Rectangle, 4 Door, 5 Stairs, 6 Label, 7 Teleport");
+        igTextDisabled("1 Select, 2 Line, 3 Rectangle, 4 Door, 5 Stairs, 6 Label, 7 Teleport, 8 Flight");
         igTextDisabled("Up/Down arrow changes floors in edit mode (wraps)");
         igTextDisabled("F fit level, G toggle grid");
         igTextDisabled("Shift-click adds; Ctrl-click toggles");
@@ -6668,6 +6993,7 @@ static void draw_inspector(Editor* e) {
         igTextDisabled("Drag selected edges to reshape them");
         igTextDisabled("Drag a wall corner to resize the walls that meet there");
         igTextDisabled("Drag a stair edge to resize its footprint");
+        igTextDisabled("Drag a flight entry edge to resize it; drag its cross alone");
         igTextDisabled("Drag a group to move walls, doors, labels, or stairs");
         igTextDisabled("Drag a door to slide; drag an end to resize");
         igTextDisabled("Delete removes every selected object");
@@ -6742,7 +7068,9 @@ static void draw_help_modal(Editor* e) {
     igSeparator();
     igText("Tools");
     igBullet();
-    igText("1 Select   2 Line   3 Rectangle   4 Door   5 Stairs   6 Label");
+    igText("1 Select   2 Line   3 Rectangle   4 Door");
+    igBullet();
+    igText("5 Stairs   6 Label   7 Teleport   8 Flight");
     igBullet();
     igText("A drawing action returns to Select unless Q is held.");
     igText("Canvas");
@@ -6770,6 +7098,8 @@ static void draw_help_modal(Editor* e) {
     igText("Door hovers a wall; click places a white door.");
     igBullet();
     igText("Stairs drags a footprint; Flip reverses the tread fade.");
+    igBullet();
+    igText("Flight drags a handoff box, then a click sets the landing cross.");
     igBullet();
     igText("Delete removes every selected object.");
     igBullet();
@@ -6945,6 +7275,12 @@ static void duplicate_selection(Editor* e) {
         set_status(e, true, "Nothing selected to duplicate");
         return;
     }
+    /* Flights have no duplicate or clipboard support yet. Refuse a
+       flight-only selection instead of silently copying nothing. */
+    if (sel_count_kind(sel, SEL_FLIGHT) == sel_count(sel)) {
+        set_status(e, true, "Stair flights are not duplicated yet");
+        return;
+    }
     Vec2 off = v2(e->grid_size, e->grid_size);
     int made = 0;
     int wall_map[LEVEL_MAX_WALLS];
@@ -7083,6 +7419,10 @@ static void copy_selection(Editor* e) {
         return;
     }
     Selection* sel = &e->selection;
+    if (sel_count_kind(sel, SEL_FLIGHT) == sel_count(sel)) {
+        set_status(e, true, "Stair flights are not copied yet");
+        return;
+    }
     level_init(&e->clipboard);
     e->clipboard_has_content = false;
 
