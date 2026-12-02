@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end check for the seven-tool empty-line editor.
+# End-to-end check for the eight-tool empty-line editor.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # The app opens maximized, so give the test display the layout the fixed
@@ -56,6 +56,9 @@ hover() { xdotool mousemove --sync $((WX + $1)) $((WY + $2)); sleep 0.4; }
 drag() { xdotool mousemove --sync $((WX + $1)) $((WY + $2)); xdotool mousedown 1; sleep 0.15; xdotool mousemove --sync $((WX + $3)) $((WY + $4)); sleep 0.3; xdotool mouseup 1; sleep 0.4; }
 key() { xdotool key --clearmodifiers "$1"; sleep 0.3; }
 new_level() { click 35 11; click 30 35; sleep 0.5; }
+# New resets the Select marquee mode to Full. Sections that want cut sections
+# pick Partial from the Mode combo after switching back to Select.
+partial_mode() { click 60 455; click 60 488; sleep 0.3; }
 _save_once() {
     local path=$1
     xdotool keydown ctrl; sleep 0.1; xdotool keydown shift; sleep 0.1; xdotool key s; sleep 0.1
@@ -95,8 +98,8 @@ grep -q "^door 0 1 " "$out-empty-saved.lvl" || { echo "FAIL the saved door is no
 if grep -q "^room " "$out-empty-saved.lvl"; then echo "FAIL the room record survived the save"; exit 1; fi
 echo "PASS save writes fill 0, door colour 0, and no room record"
 
-echo "== seven tools on keys 1 to 7 =="
-for k in 1 2 3 4 5 6 7; do
+echo "== eight tools on keys 1 to 8 =="
+for k in 1 2 3 4 5 6 7 8; do
     key "$k"
     shot "$out-tool-$k.png"
 done
@@ -109,28 +112,28 @@ def hexat(path, x, y):
     return out.decode().strip()
 def lum(h):
     return int(h[0:2], 16) + int(h[2:4], 16) + int(h[4:6], 16)
-for k in range(1, 8):
+for k in range(1, 9):
     path = f"{base}-tool-{k}.png"
-    for row in range(1, 8):
+    for row in range(1, 9):
         y = 76 + (row - 1) * 26
         active = lum(hexat(path, 165, y)) > 140
         want = row == k
         if active != want:
             print(f"key {k}: row {row} active={active}, want {want}")
             raise SystemExit(1)
-print("seven tool buttons, one active per key")
+print("eight tool buttons, one active per key")
 PYEOF
-echo "PASS seven tools activate in order on keys 1 to 7"
-key 7; key 8; shot "$out-tool-8.png"
+echo "PASS eight tools activate in order on keys 1 to 8"
+key 8; key 9; shot "$out-tool-9.png"
 python3 - "$out" <<'PYEOF'
 import subprocess, sys
-path = sys.argv[1] + "-tool-8.png"
-out = subprocess.check_output(["convert", path, "-format", "%[hex:p{165,232}]",
+path = sys.argv[1] + "-tool-9.png"
+out = subprocess.check_output(["convert", path, "-format", "%[hex:p{165,258}]",
                                "info:"], stderr=subprocess.DEVNULL).decode().strip()
 if int(out[0:2], 16) + int(out[2:4], 16) + int(out[4:6], 16) <= 140:
-    print("key 8 changed the active tool"); raise SystemExit(1)
+    print("key 9 changed the active tool"); raise SystemExit(1)
 PYEOF
-echo "PASS key 8 is not a tool"
+echo "PASS key 9 is not a tool"
 
 echo "== rectangles union into one shape with no interior lines =="
 new_level
@@ -325,8 +328,8 @@ echo "PASS Q lock lights, holds the Door tool, and the next unheld action switch
 
 echo "== stairs drag with a persisted flip =="
 key 5
-click 22 379
-click 22 456
+click 22 428
+click 22 510
 drag 300 620 500 700
 save_as "$out-stairs-1.lvl"
 xdotool key --clearmodifiers Escape; sleep 0.3
@@ -369,6 +372,48 @@ if len(stairs) != 1 or stairs[0][7] != "0":
     raise SystemExit(1)
 PYEOF
 echo "PASS the stair flip flag persists in the level"
+
+echo "== the Flight tool writes a stair flight that survives a reload =="
+new_level
+key 8
+drag 385 315 485 355
+shot "$out-flight-draft.png"
+click 485 275
+shot "$out-flight.png"
+save_as "$out-flight.lvl"
+python3 - "$out-flight.lvl" <<'PYEOF'
+import sys
+flights = [l.split() for l in open(sys.argv[1]) if l.startswith("stair_flight ")]
+if len(flights) != 1:
+    print(f"{len(flights)} flights after the exit click, want 1"); raise SystemExit(1)
+f = flights[0]
+# 1F owns the start state, the default transition is floor to upper landing,
+# and the default direction is north.
+if f[1:6] != ["0", "0", "0", "1", "0"]:
+    print("the flight floor pair or direction is wrong", f); raise SystemExit(1)
+entry = [float(v) for v in f[6:10]]
+exit_at = [float(v) for v in f[10:12]]
+want_entry = [-200.0, -96.0, -104.0, -56.0]
+want_exit = [-104.0, -136.0]
+if entry != want_entry or exit_at != want_exit:
+    print("the flight entry or exit is wrong", entry, exit_at); raise SystemExit(1)
+print("one 1F to upper landing flight, north, at the dragged box and clicked cross")
+PYEOF
+echo "PASS the Flight tool writes the expected handoff record"
+open_level "$out-flight.lvl"
+save_as "$out-flight-reload.lvl"
+python3 - "$out-flight-reload.lvl" <<'PYEOF'
+import sys
+flights = [l.split() for l in open(sys.argv[1]) if l.startswith("stair_flight ")]
+if len(flights) != 1 or flights[0][1:6] != ["0", "0", "0", "1", "0"]:
+    print("the flight did not survive save, open, and save", flights)
+    raise SystemExit(1)
+entry = [float(v) for v in flights[0][6:10]]
+if entry != [-200.0, -96.0, -104.0, -56.0]:
+    print("the reloaded flight moved", entry); raise SystemExit(1)
+print("the reloaded flight keeps its floor pair, direction, and box")
+PYEOF
+echo "PASS the flight survives save, open, and save"
 
 echo "== losing focus during a line draft must not freeze =="
 new_level
@@ -423,6 +468,7 @@ drag 385 315 585 515
 key 4; hover 465 315; click 465 315
 key 4; hover 561 315; click 561 315
 key 1
+partial_mode
 # Start well above the top wall and end below it, so the box crosses the line.
 drag 445 250 525 380
 shot "$out-span.png"
@@ -471,6 +517,7 @@ new_level
 key 3
 drag 385 315 585 515
 key 1
+partial_mode
 drag 420 250 480 380
 xdotool keydown shift; sleep 0.2
 drag 500 250 530 380
@@ -507,8 +554,9 @@ echo "== a marquee with Snap off keeps the free box corners =="
 new_level
 key 3
 drag 385 315 585 515
-click 21 316
+click 21 372
 key 1
+partial_mode
 drag 445 250 525 380
 shot "$out-span-free.png"
 span=$(px "$out-span-free.png" 485 315)
@@ -540,7 +588,7 @@ echo "PASS Snap off keeps the free-form box corners"
 echo "== drag a wall corner to resize the walls that meet there =="
 new_level
 # The free-form section above turned Snap off; the corner drag snaps.
-click 21 316
+click 21 372
 key 3
 drag 385 315 585 515
 key 1
@@ -613,6 +661,7 @@ click 435 412
 # Leave the label text field and clear its selection with a plain click outside.
 click 350 250
 key 1
+partial_mode
 drag 350 250 500 450
 shot "$out-objects.png"
 key Delete
@@ -644,4 +693,4 @@ cleanup
 overflow=$(test_leftovers)
 [ -z "$overflow" ] || { echo "FAIL leftover:"; echo "$overflow"; exit 1; }
 echo "PASS no leftover processes"
-echo "ALL SEVEN-TOOL CHECKS PASSED"
+echo "ALL EIGHT-TOOL CHECKS PASSED"
