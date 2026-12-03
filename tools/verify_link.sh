@@ -150,16 +150,6 @@ open_level() {
     xdotool type --clearmodifiers --delay 20 "$path"; sleep 0.3
     xdotool key --clearmodifiers Return; sleep 0.8
 }
-# Count pixels of one guide colour in a crop of a screenshot.
-pixel_count() {
-    convert "$1" -crop "$2" +repage txt: 2>/dev/null |
-        awk -F'[(),]' -v mode="$3" '/srgb/ {
-            r=$3+0; g=$4+0; b=$5+0
-            if (mode == "cyan" && b-r>60 && g-r>60 && b>120) c++
-            if (mode == "purple" && r>160 && r<220 && g>120 && g<180 && b>220) c++
-            if (mode == "orange" && r>200 && g>130 && b<180 && r-b>60 && g-b>30) c++
-        } END { print c+0 }'
-}
 # Count the cyan "First end on ..." pixels in the Link panel. The crop only
 # covers that line, so a non-zero count means a draft is shown.
 draft_pixels() {
@@ -184,7 +174,7 @@ expect_draft() {
 # OCR the right inspector panel.
 inspector_text() {
     convert "$1" -crop 300x560+980+23 +repage -resize 250% \
-        -colorspace gray -auto-level "$1.panel.png"
+        -colorspace gray -auto-level "$1.panel.png" 2>/dev/null
     tesseract "$1.panel.png" stdout --psm 6 2>/dev/null | tr -d '\r'
 }
 expect_inspector() {
