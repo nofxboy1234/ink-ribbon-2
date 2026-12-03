@@ -11,7 +11,7 @@ before the X11 maximize request.
 The frame builds a full-viewport ImGui layout:
 
 - A main menu bar at the top: File, Edit, View, Help.
-- A left tool panel, 190 px wide, from below the menu bar to the bottom. It shows the eight tool buttons, the Q lock row, then Grid, Snap, Show grid, and Snap objects, then only the active tool's settings, a Grid display section with opacity and colour, an Image onion section and a Floor onion section in edit mode, and a Player section at the bottom with Play mode, Remove player, and a recenter hint.
+- A left tool panel, 190 px wide, from below the menu bar to the bottom. It shows the seven tool buttons, the Q lock row, then Grid, Snap, Show grid, and Snap objects, then only the active tool's settings, a Grid display section with opacity and colour, an Image onion section and a Floor onion section in edit mode, and a Player section at the bottom with Play mode, Remove player, and a recenter hint.
 - A right inspector panel, 300 px wide, same vertical span.
 - A canvas filling the middle. The canvas rect is stored in the editor so the mouse can be converted between screen and world.
 - A one-line status strip overlaid at the bottom of the canvas. It shows the active tool hint, cursor world coordinates, zoom, the current snap size or `snap off`, and the latest action or error.
@@ -30,7 +30,7 @@ The embedded scalable ImGui default font at 15 px is fine. Do not depend on syst
 
 ## Snap indicator
 
-While a drawing tool or Select is active in edit mode and either Snap or Snap objects is on, the tool previews the point it will use and draws a small filled Dracula-purple dot `#bd93f9` (3 px radius with a thin dark outline) there. Line uses the free-axis rule for a continuing chain; Rectangle, Stairs, Label, Flight, and Select use the full object-then-grid point; Door marks the projected wall centre. The dot is hidden in play mode, with image-transform mode active, and with both snap toggles off.
+While a drawing tool or Select is active in edit mode and either Snap or Snap objects is on, the tool previews the point it will use and draws a small filled Dracula-purple dot `#bd93f9` (3 px radius with a thin dark outline) there. Line uses the free-axis rule for a continuing chain; Rectangle, Stairs, Label, and Select use the full object-then-grid point; Door marks the projected wall centre. The dot is hidden in play mode, with image-transform mode active, and with both snap toggles off.
 
 ## Floors and onion skins
 
@@ -56,7 +56,7 @@ ImGui clears the pointer position to `-FLT_MAX` when the window loses focus. Nev
 
 ## Tools, keys, and auto-select
 
-Exactly eight tools, in this order and on these keys:
+Exactly seven tools, in this order and on these keys:
 
 1. Select
 2. Line
@@ -64,12 +64,11 @@ Exactly eight tools, in this order and on these keys:
 4. Door
 5. Stairs
 6. Label
-7. Teleport
-8. Flight
+7. Link
 
 Select is the default. The tool is the only owner of which gesture a press starts, so there is no second mode flag.
 
-After one drawing action the editor switches to Select unless the Q lock is on when the action completes. A drawing action is one completed rectangle drag, one closed line chain, one placed door, one placed stair, one placed label, one complete teleport pair, or one completed stair flight. The Flight box drag is not an action; the landing cross click is. A green teleport half is a committed change that keeps the Teleport tool ready for its purple match. An open line chain does not switch. The switch keeps the action's status message. A small `Q lock: tool stays` row in the left panel lights while the lock is on. The row is always present so the panel does not jump. Typing Q into a label field is not a lock.
+After one drawing action the editor switches to Select unless the Q lock is on when the action completes. A drawing action is one completed rectangle drag, one closed line chain, one placed door, one placed stair, one placed label, or one complete Link pair. An open line chain does not switch. The switch keeps the action's status message. A small `Q lock: tool stays` row in the left panel lights while the lock is on. The row is always present so the panel does not jump. Typing Q into a label field is not a lock.
 
 Switching tools ends any open chain without committing it. A drag that was live restores the last committed snapshot.
 
@@ -174,44 +173,42 @@ At most one player record exists. The Player section at the bottom of the left p
 - The player turns toward each next waypoint as it moves. There is no turning-circle arc.
 - `C` recentres on the player at the current zoom. `Esc` stops the player. `P` returns to editing. The player position and heading are saved in the level.
 
-## Teleport
+## Link
 
-The Teleport tool draws linked travel rectangles. The first drag places a green half (`#50fa7b`) and sets a pending link, then keeps the tool active. A ghost of the same width and height follows the pointer; click on the same or another floor to place the purple half (`#bd93f9`) with the same link and size. The pair completes and the tool returns to Select unless Q is locked. `Esc` or the panel's Cancel pair button drops a pending green half. A full marquee, Delete, drag, Ctrl+D, copy, and paste all understand teleport halves.
+The Link tool joins two existing stair runs at chosen ends, one on each of two neighbouring floors. Key 7 selects it. It creates no new record type: one action writes two one-way `StairFlight` records, one into each floor's `Level`.
 
-Teleport rectangles draw only in edit mode, including their colour on the floor onion. They never draw in play mode unless D toggles debug drawing. Entering either half transfers the player’s offset and heading from the source centre to the target centre, so the remaining walk continues. Offset halves start the same smooth camera pan as C; overlaid halves produce a zero delta and leave the camera still. Each half shows its shared pair number in its border colour at its centre. If the halves are on different floors, the single player marker moves to the destination floor and the floor selector follows. A hold flag ignores teleports until the player leaves the destination rectangle, so overlapping halves cannot ping-pong.
+### Run ends
 
-## Flight
+A run end is the centre of the run rectangle's end edge. For a `STAIRS_V` run the min end is `min.y` (top) and the max end is `max.y` (bottom); for a `STAIRS_H` run the min end is `min.x` (left) and the max end is `max.x` (right). `link_run_end_at` searches the active floor's runs from newest to oldest. The click must lie inside the run rectangle inflated by `LINK_END_TOL` (16 world units) and within the same tolerance of the nearer end point. The outward direction is north or south for a vertical run and west or east for a horizontal one.
 
-The Flight tool authors one `StairFlight` record on the active floor. The floor owns the record's start state, so the panel offers only the transitions that floor allows:
+### Two-step flow
 
-1. Floor to upper half landing: `(F,0) -> (F,1)`.
-2. Upper half landing to next floor: `(F,1) -> (F+1,0)`.
-3. Floor to lower half landing: `(F,0) -> (F-1,1)`.
-4. Upper half landing to this floor: `(F,1) -> (F,0)`.
+The first click stores an Editor-owned draft with the floor, run rectangle, linked end point, chosen end, and outward direction. Nothing enters a level. The panel's Direction combo sets the first side's travel direction and defaults to the outward direction at the clicked end. The status reads `First end set; switch floors and click the other end`.
 
-On 1F the third transition is not offered. On 3F only the third is offered, because the upper half landing above 3F does not exist. The Direction combo chooses the required travel direction through the handoff box, north, east, south, or west, independent of the run orientation.
+The draft survives a floor switch. `Esc`, a tool switch, entering play mode, New, and Open drop it. A second click on the same floor reports `The second end must be on another floor`; a non-adjacent floor reports `Link joins neighbouring floors only`. Both keep the draft. A second miss outside every run end keeps it as well.
 
-Placement is two steps. Drag the handoff box with the same snap chain as the other shape tools. With Snap on the minimum is `max(STAIR_FLIGHT_MIN_SIZE, grid_size)`; with Snap off it is `STAIR_FLIGHT_MIN_SIZE`. Turn both snap toggles off to match a handoff box that is not on the grid or on a wall point. The box drag does not change the level and does not commit. On release the box stays as a draft and the status reads `Handoff box set; click the landing cross`. The next canvas click sets the exit with the snap chain and calls `level_add_stair_flight` once with the chosen floor pair, direction, box, and exit. It selects the new record, commits `Stair flight added`, and returns to Select unless the Q lock is on.
+The second click finds a run end on the now active floor and adds both records:
 
-The draft drops on `Esc`, a tool switch, a floor switch, entering play mode, or opening another level. While the draft is active the panel shows `Handoff box set; click the landing cross`. The draft entry box draws in cyan `#8be9fd` and the exit cross follows the snapped pointer in orange `#ffb86c`. Saved records keep drawing through the stair-flight guide renderer.
+- On the first floor: `from_floor` A, `from_mid` false, `to_floor` B, `to_mid` false, `dir` from the panel, `entry` at A's end, and `exit` at B's linked end point.
+- On the active floor: the reverse, with `dir` set to B's outward direction, `entry` at B's end, and `exit` at A's linked end point.
 
-The panel's Transition combo lists only the valid transitions for the active floor and defaults to the first valid one. A floor change clamps a stored choice that the new floor does not allow. The panel notes that the flight is saved on the floor that owns its start state. With one floor open the tool still writes a record; play mode needs the full floor set.
+Both entry boxes are the run width across and `LINK_ENTRY_DEPTH` (8 world units) along, centred on the end so the box centre sits on the run boundary. `level_add_stair_flight` validates each record. The editor commits both floor histories, selects the active side, clears the draft, and reports `Stair flights linked`. Select still edits either record; the two records are one-way and deleting one leaves the other in place.
 
-Select hit-tests flights before stairs. A press inside the entry box, inflated by the hit tolerance, or within the hit tolerance of the landing cross selects the flight. A drag moves entry and exit by the same step through `level_move_stair_flight`; entry box edges join the move snap candidates. Dragging an entry corner handle resizes both axes with the opposite corner fixed and the creation minimum, then commits `Stair flight resized`. Dragging the landing cross moves only the exit through the snap chain and commits `Landing cross moved`.
+While the draft is active, a cyan (`#8be9fd`) entry box and a diamond mark the first end on its own floor. The marker is omitted while another floor is viewed.
 
-The inspector shows the record number, a Transition combo, a Direction combo, the entry position and size, the exit position, the floor pair, and Delete. Each combo change calls `level_set_stair_flight` and commits. A record whose floor states match none of the four presets shows `Custom` and does not crash; choosing a preset converts it. The selected flight draws an accent outline around the entry box and an accent cross at the exit over the cyan guide. Delete, Ctrl+A, a full marquee, and group moves include flights.
+### Presets
 
-A `StairFlight` stores no locked field, so the lock checkbox is hidden while a flight is selected and `L` reports that flights have no lock state. Duplicate, copy, paste, and the clipboard ignore flights. A flight-only selection with Ctrl+D or Ctrl+C reports that flights are not duplicated or copied yet instead of copying nothing.
+The flight inspector offers six transitions, the four half-landing presets plus `Floor to next floor` `(F,0) -> (F+1,0)` and `Floor to previous floor` `(F,0) -> (F-1,0)`. Each side of a Link pair matches one of the two full-floor presets, so a new record never shows `Custom`. A floor that does not allow a preset filters it out with `level_stair_flight_valid`.
 
 ## Stair flights
 
-A stair flight is an authored directed segment of a switchback stairwell, written by the Flight tool and stored in the level file. The editor draws each flight's handoff box at the landing end in cyan (`#8be9fd`) with a travel arrow, a `2F>M` style from/to label, where `M` is the half landing, and an orange (`#ffb86c`) cross at the landing reference. The guides draw in edit mode, on the floor onion, and in play mode while D debug drawing is on.
+A stair flight is an authored directed segment of a switchback stairwell, written by the Link tool or loaded from an older level file. The editor draws each flight's handoff box at the landing end in cyan (`#8be9fd`) with a travel arrow, a `2F>M` style from/to label, where `M` is the half landing, and an orange (`#ffb86c`) cross at the landing reference. The guides draw in edit mode, on the floor onion, and in play mode while D debug drawing is on.
 
-The top-right stairwell uses two flights per floor gap. A flight hands off only while the player's `player_floor` and half-landing flag match its `from` state; the player must also reach the landing-end handoff box while moving along the flight's arrow. Click the cyan box or the landing just beyond it to queue that handoff. Click-to-walk first routes to the far end of the same run, so it cannot loop around the shared south end and take the other flight; when landing windows overlap, the nearest run wins. Clicking the middle of a run only walks onto the treads. The player can walk onto, stop on, or walk back along any tread before that; the handoff keeps their exact world position, so nothing is pushed across the run. Crossing the first flight reaches the half landing, where the second flight continues to the next floor. The return trip uses the opposite flights. An arrival lock remains set until the player steps clear of every handoff box, so a landing trigger cannot fire the opposite flight immediately. Other stair runs remain ordinary walkable geometry.
+The top-right stairwell uses two flights per floor gap. A flight hands off only while the player's `player_floor` and half-landing flag match its `from` state; the player must also reach the landing-end handoff box while moving along the flight's arrow. Click the cyan box or the landing just beyond it to queue that handoff. Click-to-walk first routes to the far end of the same run, so it cannot loop around the shared south end and take the other flight; when landing windows overlap, the nearest run wins. Clicking the middle of a run only walks onto the treads. The player can walk onto, stop on, or walk back along any tread before that; the handoff moves the player to the record's `exit`, which is the orange cross for a standalone flight and the other run's linked end for a Link pair. The heading is kept, and a landing away from the crossing point starts the same smooth camera pan as `C`. Crossing the first flight reaches the half landing, where the second flight continues to the next floor. The return trip uses the opposite flights. An arrival lock remains set until the player steps clear of every handoff box, so a landing trigger cannot fire the opposite flight immediately. Other stair runs remain ordinary walkable geometry.
 
 ## Tool options in the left panel
 
-Below the eight tool buttons and the Q lock row:
+Below the seven tool buttons and the Q lock row:
 
 - Grid size: combo 4, 8, 16, 32; default 8. A Snap toggle, default on. A Show grid toggle, default on. A Snap objects toggle, default on. The Grid display section has an opacity slider (0 to 1, default 0.18) and a colour picker (default `#333b45`).
 - Select: a **Marquee next drag** checkbox (same as pressing M), a **Mode** combo with Full (default) and Partial, and a hint that a wall corner drags to resize.
@@ -220,8 +217,7 @@ Below the eight tool buttons and the Q lock row:
 - Door: a hint and a door width slider from `DOOR_MIN_WIDTH` to 200, default 10. New doors are 3 px thick.
 - Stairs: direction buttons, a steps slider, a Flip checkbox, a falloff combo (Linear, Ease in, Ease out, Smooth), faint and bright opacity sliders, and a hint. New runs default to Vertical, 10 steps, Smooth falloff, 0.00 min opacity, 0.68 max opacity, and Flip off.
 - Label: a size slider from 8 to 48.
-- Teleport: the pending pair number and a Cancel pair button while a green half waits for its match; otherwise a note that the next drag places green.
-- Flight: a Transition combo with only the valid transitions for the active floor, a Direction combo with North, East, South, and West, the draft status while a box waits, a hint for the two steps, and a note that the flight is saved on the floor that owns its start state.
+- Link: a Direction combo with North, East, South, and West that defaults to the outward direction at the first end, the first-end floor while a draft waits, a hint for the two steps, and a note that a link needs the floor set when only one floor is open.
 
 There is no Fill palette.
 
@@ -238,11 +234,11 @@ Use `igInputText` with a stable `char` buffer in the editor. Do not use native f
 
 ## Undo
 
-`History` stores whole-level snapshots. The UI commits after each completed mutation: add wall, close chain, add or join a rectangle, place a door, add a label, add stairs, place a teleport half, delete, and a finished drag or inspector edit. Do not commit every mouse move. Undo/redo records the seven pool counts. If any count changed, the selection clears. If counts are equal, it prunes invalid references.
+`History` stores whole-level snapshots. The UI commits after each completed mutation: add wall, close chain, add or join a rectangle, place a door, add a label, add stairs, link a stair pair (both floors), delete, and a finished drag or inspector edit. Do not commit every mouse move. Undo/redo records the seven pool counts. If any count changed, the selection clears. If counts are equal, it prunes invalid references.
 
 ## Keyboard summary
 
-1 to 8 tools, Up/Down changes floors in edit mode and wraps 3F to 1F and 1F to 3F, `Q` toggles the lock that keeps the drawing tool (and keeps the Line tool through `Esc`), `L` lock/unlock the selection, `M` arm the next marquee, `P` play mode, `D` toggle teleport and stair-flight debug drawing in play mode, `C` recentre the player, `N` toggle the nav-cell overlay in edit mode, `Ctrl+A` select all, `Ctrl+D` duplicate, `Delete` cut the marked sections and delete selected objects, `Shift` plus click add to selection, `Ctrl` plus click toggle, drag a box on empty canvas to marquee (Full selects whole walls and objects; Partial marks sections), drag a wall corner or edge to resize, `Esc` cancel/deselect, `Enter` close, `Backspace` undo last chain wall, `F` fit, `G` toggle grid, `S` toggle grid snapping, `Shift+S` toggle object snapping, `Ctrl+Z/Y` undo/redo, `Ctrl+S/O` save/open, `H` help.
+1 to 7 tools, Up/Down changes floors in edit mode and wraps 3F to 1F and 1F to 3F, `Q` toggles the lock that keeps the drawing tool (and keeps the Line tool through `Esc`), `L` lock/unlock the selection, `M` arm the next marquee, `P` play mode, `D` toggle teleport and stair-flight debug drawing in play mode, `C` recentre the player, `N` toggle the nav-cell overlay in edit mode, `Ctrl+A` select all, `Ctrl+D` duplicate, `Delete` cut the marked sections and delete selected objects, `Shift` plus click add to selection, `Ctrl` plus click toggle, drag a box on empty canvas to marquee (Full selects whole walls and objects; Partial marks sections), drag a wall corner or edge to resize, `Esc` cancel/deselect, `Enter` close, `Backspace` undo last chain wall, `F` fit, `G` toggle grid, `S` toggle grid snapping, `Shift+S` toggle object snapping, `Ctrl+Z/Y` undo/redo, `Ctrl+S/O` save/open, `H` help.
 
 ## Acceptance checks
 
@@ -250,7 +246,7 @@ The UI owner must verify these on the real X11 window and report the commands an
 
 1. `./fibs build` builds with no warnings from `src/`.
 2. Load a legacy level with fills, a room polygon, and a coloured door. Screenshot shows faint walls, a white door, and a black interior. Save it and confirm fill 0, door colour 0, and no room record.
-3. Press 1 to 8 and confirm one tool button lights per key and key 9 changes nothing.
+3. Press 1 to 7 and confirm one tool button lights per key and key 8 changes nothing.
 4. Draw two overlapping rectangles. The saved level has one shape with exactly the boundary walls, no interior lines, and the union area.
 5. Reload that saved level and compare every wall record.
 6. Hover a wall with the Door tool and confirm the ghost. Click and confirm a white door at the panel width and projected point. Confirm the next click does not add a door.
@@ -258,9 +254,9 @@ The UI owner must verify these on the real X11 window and report the commands an
 8. Drag a stair with Flip set and confirm the saved flag. Toggle Flip in the inspector and confirm the saved flag changes.
 9. Lose focus during a line draft and confirm the editor redraws afterwards.
 10. Drag a box from above the top wall of a rectangle to below it and confirm the accent highlight on the crossed part. Press Delete and save. The level has five walls with a gap where the box crossed. A door inside the gap is gone and a door outside keeps its saved world centre. Drag a rectangle corner and confirm both walls at that corner share the new endpoint and every saved wall is still horizontal or vertical.
-11. Draw a green teleport on one floor, switch floors with the Up/Down keys, and draw the purple match. Save and confirm both files carry the same link with opposite roles. Enter play mode inside one half and confirm the player and the single player marker move to the other half.
-12. Walk up the top-right stairwell's northbound flight on 1F. Confirm the player can stop on the middle treads without changing floors, then continue to the landing-end handoff and reach the half landing. Walk south down the adjoining flight to the next landing-end box and confirm the player arrives on 2F at the same position. Repeat on 2F to reach 3F, then walk the reverse flights back to 1F.
+11. On 1F press 7 and click near one end of a stair run. Confirm the cyan end marker and `First end set; switch floors and click the other end`. Switch to 2F and confirm the draft and its panel line survive. Click near a different run end on 2F and confirm `Stair flights linked`. Save and confirm one new `stair_flight` record on each floor, with opposite floor pairs and outward directions, and that the selected record shows `Floor to next floor` or `Floor to previous floor` rather than `Custom`. Delete one side and confirm the other stays on its floor.
+12. Walk up the top-right stairwell's northbound flight on 1F. Confirm the player can stop on the middle treads without changing floors, then continue to the landing-end handoff and reach the half landing at the flight's exit. Walk south down the adjoining flight to the next landing-end box and confirm the player lands on 2F at the flight's exit, with a camera pan when it differs from the crossing point. Repeat on 2F to reach 3F, then walk the reverse flights back to 1F.
 13. On the 2F floor, choose Full mode and drag a box across every object. The inspector reports every wall, door, label, stair, and stair flight selected. Press Ctrl+A and confirm the same total. A Partial box drawn from the level bounds marks every wall and selects every non-wall object. Press Shift+S and confirm the Snap objects checkbox toggles with the status line.
-14. Press 8, drag a handoff box, and click the landing cross. Save, reload, and confirm one `stair_flight` record with the chosen floor pair, direction, box, and exit. Change the inspector Transition and Direction and confirm the saved record changes.
+14. With a Link draft pending, confirm Esc, a tool switch, play mode, New, and Open each drop it, and that a second click on the same floor or a non-adjacent floor keeps it. Walk the player through a saved pair and confirm the floor changes and the player lands on the other record's exit. Change the inspector Transition and Direction and confirm the saved record changes.
 
-Screenshots go to `/tmp/ink-ribbon-six-*.png`. Do not commit them.
+`tools/verify_link.sh` covers checks 11 and 14 on the real window and writes its evidence to `/tmp/ink-ribbon-link-*.png`. `tools/verify.sh` screenshots go to `/tmp/ink-ribbon-six-*.png`. Do not commit them.
