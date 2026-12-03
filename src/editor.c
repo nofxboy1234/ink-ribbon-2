@@ -87,6 +87,10 @@ static const char* FLOOR_LABELS[FLOOR_MAX] = { "1F", "2F", "3F" };
    and its handoff box is this deep along the run. */
 #define LINK_END_TOL 16.0f
 #define LINK_ENTRY_DEPTH 8.0f
+/* Two sides of a Link meet when each record's exit sits on the other record's
+   entry box centre. Floating point round-trip through the file needs a tiny
+   tolerance. */
+#define LINK_MATE_TOL 1.0f
 #define TEXT_COL 0xd9dadd
 #define MUTED_COL 0x7f868e
 #define ERROR_COL 0xd07373
@@ -3072,11 +3076,12 @@ static void draw_flight_cross(const Editor* e, Vec2 at, ImU32 col) {
                          (ImVec2){ p.x, p.y + cross }, col, 1.5f, 0);
 }
 
-/* Stair flights are authoring guides too. The entry box carries the required
-   travel arrow and its floor-state pair; the orange cross is the landing spot
-   on the destination floor. M marks the half landing. */
+/* A stair flight is an authoring guide. Its entry box, travel arrow, and
+   floor-state label belong to the from floor. Its orange landing cross belongs
+   to the to floor, so a floor never marks an arrival that lands elsewhere. M
+   marks the half landing. */
 static void draw_stair_flights_level(const Editor* e, const Level* level,
-                                     float alpha_scale) {
+                                     int floor, float alpha_scale) {
     if (e->play_mode && !e->play_debug) return;
     if (level->stair_flight_count == 0) return;
     ImDrawList* dl = igGetWindowDrawList();
@@ -3086,6 +3091,7 @@ static void draw_stair_flights_level(const Editor* e, const Level* level,
     float font_size = clampf(11.0f * e->camera.zoom, 9.0f, 20.0f);
     for (int i = 0; i < level->stair_flight_count; i++) {
         const StairFlight* f = &level->stair_flights[i];
+        if (f->from_floor != floor) continue;
         ImVec2 a = world_to_screen(e, f->entry.min);
         ImVec2 b = world_to_screen(e, f->entry.max);
         ImDrawList_AddRectEx(dl, a, b, entry_col, 0.0f, 1.5f, 0);
@@ -3118,7 +3124,29 @@ static void draw_stair_flights_level(const Editor* e, const Level* level,
         ImVec2 text_pos = { center.x - text_size.x * 0.5f, label_y };
         ImDrawList_AddTextImFontPtrEx(dl, igGetFont(), font_size, text_pos,
                                       entry_col, label, NULL, 0.0f, NULL);
-        draw_flight_cross(e, f->exit, exit_col);
+        if (f->to_floor == floor) draw_flight_cross(e, f->exit, exit_col);
+    }
+}
+
+/* The orange cross marks the landing on a record's to_floor. Each floor draws
+   the crosses of every loaded record that lands there, including records that
+   start on another floor, so the guide never draws an arrival on the wrong
+   plan. */
+static void draw_stair_flight_arrivals(const Editor* e, int floor,
+                                       float alpha_scale) {
+    if (e->play_mode && !e->play_debug) return;
+    ImU32 col = col32a(STAIR_FLIGHT_EXIT_COL,
+                       (unsigned)(255.0f * alpha_scale + 0.5f));
+    for (int f = 0; f < e->floor_count; f++) {
+        if (f != e->floor_index && !e->floor_loaded[f]) continue;
+        const Level* level = f == e->floor_index ? &e->level
+                                                 : &e->floor_levels[f];
+        for (int i = 0; i < level->stair_flight_count; i++) {
+            const StairFlight* flight = &level->stair_flights[i];
+            if (flight->to_floor == floor) {
+                draw_flight_cross(e, flight->exit, col);
+            }
+        }
     }
 }
 
@@ -3379,7 +3407,10 @@ static void draw_onion_skin(const Editor* e) {
                              ? &e->level
                              : &e->floor_levels[e->onion_floor];
     draw_stairs_level(e, level, alpha);
-    draw_stair_flights_level(e, level, alpha);
+    draw_stair_flights_level(e, level, e->onion_floor, alpha);
+    if (e->onion_floor != e->floor_index) {
+        draw_stair_flight_arrivals(e, e->onion_floor, alpha);
+    }
     draw_walls_level(e, level, alpha);
     draw_doors_level(e, level, alpha);
     draw_labels_level(e, level, alpha);
@@ -5933,7 +5964,8 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     draw_stairs(e);
     draw_walls(e);
     draw_doors(e);
-    draw_stair_flights_level(e, &e->level, 1.0f);
+    draw_stair_flights_level(e, &e->level, e->floor_index, 1.0f);
+    draw_stair_flight_arrivals(e, e->floor_index, 1.0f);
     draw_spans(e);
     draw_vertex_handles(e);
     if (e->tool == TOOL_DOOR && e->cursor_valid && !gesture_active(e)) {
@@ -6475,6 +6507,40 @@ static int flight_transition_of(int floor, const StairFlight* f) {
     return -1;
 }
 
+static Vec2 flight_entry_center(const StairFlight* f) {
+    return v2((f->entry.min.x + f->entry.max.x) * 0.5f,
+              (f->entry.min.y + f->entry.max.y) * 0.5f);
+}
+
+/* The reverse record of a Link pair. Its floor ends swap, and each record's
+   exit sits on the other record's entry box centre. The search covers every
+   loaded floor so the inspector can switch sides across floors. */
+static bool find_link_mate(const Editor* e, int index, int* out_floor,
+                           int* out_index) {
+    if (index < 0 || index >= e->level.stair_flight_count) return false;
+    const StairFlight* f = &e->level.stair_flights[index];
+    Vec2 entry_center = flight_entry_center(f);
+    for (int floor = 0; floor < e->floor_count; floor++) {
+        if (floor != e->floor_index && !e->floor_loaded[floor]) continue;
+        const Level* level = floor == e->floor_index ? &e->level
+                                                     : &e->floor_levels[floor];
+        for (int i = 0; i < level->stair_flight_count; i++) {
+            if (floor == e->floor_index && i == index) continue;
+            const StairFlight* mate = &level->stair_flights[i];
+            if (mate->from_floor != f->to_floor) continue;
+            if (mate->to_floor != f->from_floor) continue;
+            if (v2_dist(mate->exit, entry_center) > LINK_MATE_TOL) continue;
+            if (v2_dist(flight_entry_center(mate), f->exit) > LINK_MATE_TOL) {
+                continue;
+            }
+            if (out_floor) *out_floor = floor;
+            if (out_index) *out_index = i;
+            return true;
+        }
+    }
+    return false;
+}
+
 static void inspector_flight(Editor* e, int idx) {
     if (idx < 0 || idx >= e->level.stair_flight_count) return;
     StairFlight* f = &e->level.stair_flights[idx];
@@ -6545,6 +6611,17 @@ static void inspector_flight(Editor* e, int idx) {
     igText("Exit    %.1f, %.1f", f->exit.x, f->exit.y);
     igText("Floors  %s to %s", f->from_mid ? "M" : FLOOR_LABELS[f->from_floor],
            f->to_mid ? "M" : FLOOR_LABELS[f->to_floor]);
+    int mate_floor = -1;
+    int mate_index = -1;
+    if (find_link_mate(e, idx, &mate_floor, &mate_index)) {
+        if (igButtonEx("Switch to the other side",
+                       (ImVec2){ -FLT_MIN, 24.0f })) {
+            if (mate_floor != e->floor_index) enter_floor(e, mate_floor);
+            if (mate_floor == e->floor_index) {
+                sel_only(e, SEL_FLIGHT, mate_index);
+            }
+        }
+    }
     small_note("In play mode the player must reach the cyan handoff box while moving in the arrow direction. The Link is saved on the floor that owns its start state.");
     small_note("A Link pair is two one-way records; the other side is the matching record on the adjacent floor.");
     object_delete_button(e);
