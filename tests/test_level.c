@@ -2424,9 +2424,9 @@ static void test_floors(void) {
           "every 2F stair registers with a neighbouring floor");
 }
 
-/* Walk the top-right switchback in both directions through the authored
-   flight records. Each step supplies the actual movement segment, so this
-   exercises the same state-and-direction test play mode uses. */
+/* The shipped level set holds two fresh Link pairs. Each side is a one-way
+   northbound record that starts on one floor and lands on the adjacent floor's
+   top-right run end. */
 static void test_stair_flight_network(void) {
     Level floors[3];
     check(load_floor("levels/re2-library-1f.lvl", &floors[0]),
@@ -2435,10 +2435,10 @@ static void test_stair_flight_network(void) {
           "loads the 2F flight document");
     check(load_floor("levels/re2-library.lvl", &floors[2]),
           "loads the 3F flight document");
-    check(floors[0].stair_flight_count == 3 &&
-              floors[1].stair_flight_count == 4 &&
+    check(floors[0].stair_flight_count == 1 &&
+              floors[1].stair_flight_count == 2 &&
               floors[2].stair_flight_count == 1,
-          "the top-right switchback has all eight directed flights");
+          "the shipped floors hold the four fresh Links");
 
     NavGrid navs[3];
     bool nav_ok[3];
@@ -2460,113 +2460,42 @@ static void test_stair_flight_network(void) {
             if (!nav_cell_is_open(&navs[f->to_floor], dc)) all_exits_open = false;
         }
     }
-    check(all_entries_open, "every flight entry sits on a walkable cell");
-    check(all_exits_open, "every flight landing reference is on a walkable cell");
+    check(all_entries_open, "every Link entry sits on a walkable cell");
+    check(all_exits_open, "every Link landing reference is on a walkable cell");
 
-    int floor = 0;
-    bool mid = false;
-    Vec2 pos = v2(320, -96);
-
-    /* The middle of the run is ordinary floor: only the landing-end box
-       hands the player to the next floor state. */
-    check(level_stair_flight_hit(&floors[0], 0, false, v2(320, -96),
-                                 v2(320, -110)) < 0,
-          "walking onto the middle of a flight does not hand off");
-    check(level_stair_flight_hit(&floors[0], 0, false, v2(320, -110),
-                                 v2(320, -120)) < 0,
-          "walking up the treads does not hand off early");
-
-    int hit = level_stair_flight_hit(&floors[floor], floor, mid,
-                                     v2(320, -120), v2(320, -128));
-    check(hit >= 0, "1F hands off at the landing end");
-    if (hit >= 0) {
-        StairFlight f = floors[floor].stair_flights[hit];
-        floor = f.to_floor;
-        mid = f.to_mid;
-        pos = v2(320, -128);
+    /* Every shipped side is northbound, so walking north into its box hands
+       the player off. Check each of the four sides on the floor that owns
+       it. The chained 1F to 3F walk belongs to the cross-floor target phase. */
+    struct {
+        int floor;
+        int index;
+        Vec2 from;
+        Vec2 to;
+        Vec2 exit;
+        const char* label;
+    } sides[] = {
+        { 0, 0, { 320, -120 }, { 320, -128 }, { 336, -129.5f },
+          "1F hands off at the A entry" },
+        { 1, 0, { 336, -124 }, { 336, -129.5f }, { 320, -128 },
+          "2F hands off at the A reverse entry" },
+        { 1, 1, { 320, -120 }, { 320, -128 }, { 336, -129.5f },
+          "2F hands off at the B entry" },
+        { 2, 0, { 336, -124 }, { 336, -129.5f }, { 320, -128 },
+          "3F hands off at the B reverse entry" },
+    };
+    for (int i = 0; i < 4; i++) {
+        int hit = level_stair_flight_hit(&floors[sides[i].floor],
+                                         sides[i].floor, false,
+                                         sides[i].from, sides[i].to);
+        check(hit == sides[i].index, sides[i].label);
+        if (hit != sides[i].index) continue;
+        const StairFlight* f = &floors[sides[i].floor].stair_flights[hit];
+        check(f->dir == STAIR_FLIGHT_NORTH, "the shipped Link sides are north");
+        check(abs(f->from_floor - f->to_floor) == 1,
+              "a Link side joins neighbouring floors");
+        check(nearv(f->exit, sides[i].exit),
+              "the Link side lands on its exit");
     }
-    check(floor == 0 && mid && nearv(pos, v2(320, -128)),
-          "1F arrives on the half landing without a jump");
-
-    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(332, -128),
-                                 v2(332, -96));
-    check(hit >= 0, "the landing-end southbound flight reaches 2F");
-    if (hit >= 0) {
-        StairFlight f = floors[floor].stair_flights[hit];
-        floor = f.to_floor;
-        mid = f.to_mid;
-        pos = v2(332, -96);
-    }
-    check(floor == 1 && !mid && nearv(pos, v2(332, -96)),
-          "2F receives the player at the same stair position");
-
-    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(320, -96),
-                                 v2(320, -128));
-    check(hit >= 0, "2F hands off at the next landing end");
-    if (hit >= 0) {
-        StairFlight f = floors[floor].stair_flights[hit];
-        floor = f.to_floor;
-        mid = f.to_mid;
-        pos = v2(320, -128);
-    }
-    check(floor == 1 && mid, "2F reaches the upper half landing");
-
-    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(332, -128),
-                                 v2(332, -96));
-    check(hit >= 0, "the upper landing reaches 3F");
-    if (hit >= 0) {
-        StairFlight f = floors[floor].stair_flights[hit];
-        floor = f.to_floor;
-        mid = f.to_mid;
-        pos = v2(332, -96);
-    }
-    check(floor == 2 && !mid, "the switchback reaches 3F");
-
-    /* Reverse the exact runs back down to 1F. */
-    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(332, -96),
-                                 v2(332, -128));
-    check(hit >= 0, "3F hands off at the landing end");
-    if (hit >= 0) {
-        StairFlight f = floors[floor].stair_flights[hit];
-        floor = f.to_floor;
-        mid = f.to_mid;
-        pos = v2(332, -128);
-    }
-    check(floor == 1 && mid, "3F reaches the half landing");
-
-    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(320, -128),
-                                 v2(320, -96));
-    check(hit >= 0, "the half landing returns to 2F");
-    if (hit >= 0) {
-        StairFlight f = floors[floor].stair_flights[hit];
-        floor = f.to_floor;
-        mid = f.to_mid;
-        pos = v2(320, -96);
-    }
-    check(floor == 1 && !mid, "the upper landing returns to 2F");
-
-    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(332, -96),
-                                 v2(332, -128));
-    check(hit >= 0, "2F hands off to the lower half landing");
-    if (hit >= 0) {
-        StairFlight f = floors[floor].stair_flights[hit];
-        floor = f.to_floor;
-        mid = f.to_mid;
-        pos = v2(332, -128);
-    }
-    check(floor == 0 && mid, "2F returns to the lower half landing");
-
-    hit = level_stair_flight_hit(&floors[floor], floor, mid, v2(320, -128),
-                                 v2(320, -96));
-    check(hit >= 0, "the lower landing returns to 1F");
-    if (hit >= 0) {
-        StairFlight f = floors[floor].stair_flights[hit];
-        floor = f.to_floor;
-        mid = f.to_mid;
-        pos = v2(320, -96);
-    }
-    check(floor == 0 && !mid, "the switchback returns to 1F");
-    (void)pos;
 }
 
 int main(void) {
