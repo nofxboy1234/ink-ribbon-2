@@ -1970,6 +1970,52 @@ static bool add_waypoint_raw(Editor* e, int cell) {
 /* The run whose footprint contains a handoff goal, plus the cell at its far
    end. Clicking a handoff box then routes up or down the correct flight
    instead of taking the shorter loop around the south end. */
+/* The run that hosts a flight's entry box, plus the point at the far end of
+   that run, behind the travel direction. A walk from there crosses the handoff
+   while moving the way the flight expects. The near end would drop the player
+   inside the box from the wrong side, and the direction check would refuse the
+   handoff. */
+static bool stair_far_end_approach(const Level* level, const StairFlight* flight,
+                                   Rect* out_run, Vec2* out_point) {
+    Vec2 center = v2((flight->entry.min.x + flight->entry.max.x) * 0.5f,
+                     (flight->entry.min.y + flight->entry.max.y) * 0.5f);
+    Rect run = { { 0, 0 }, { 0, 0 } };
+    bool have_run = false;
+    float best_area = FLT_MAX;
+    for (int k = 0; k < level->stairs_count; k++) {
+        Rect r = level_stairs_rect(&level->stairs[k]);
+        if (!rect_contains(r, center)) continue;
+        float area = (r.max.x - r.min.x) * (r.max.y - r.min.y);
+        if (area < best_area) {
+            best_area = area;
+            run = r;
+            have_run = true;
+        }
+    }
+    if (!have_run) return false;
+
+    Vec2 approach = center;
+    float mid_x = (run.min.x + run.max.x) * 0.5f;
+    float mid_y = (run.min.y + run.max.y) * 0.5f;
+    switch (flight->dir) {
+        case STAIR_FLIGHT_NORTH:
+            approach = v2(mid_x, run.max.y - 6.0f);
+            break;
+        case STAIR_FLIGHT_SOUTH:
+            approach = v2(mid_x, run.min.y + 6.0f);
+            break;
+        case STAIR_FLIGHT_EAST:
+            approach = v2(run.min.x + 6.0f, mid_y);
+            break;
+        case STAIR_FLIGHT_WEST:
+            approach = v2(run.max.x - 6.0f, mid_y);
+            break;
+    }
+    if (out_run) *out_run = run;
+    if (out_point) *out_point = approach;
+    return true;
+}
+
 static int stair_approach_cell(const Editor* e, Vec2 goal, int* out_cell) {
     const StairFlight* best = NULL;
     float best_lateral = FLT_MAX;
@@ -1991,45 +2037,11 @@ static int stair_approach_cell(const Editor* e, Vec2 goal, int* out_cell) {
     }
     if (!best) return 0;
 
-    Vec2 center = v2((best->entry.min.x + best->entry.max.x) * 0.5f,
-                     (best->entry.min.y + best->entry.max.y) * 0.5f);
     Rect run = { { 0, 0 }, { 0, 0 } };
-    bool have_run = false;
-    float best_area = FLT_MAX;
-    for (int k = 0; k < e->level.stairs_count; k++) {
-        Rect r = level_stairs_rect(&e->level.stairs[k]);
-        if (!rect_contains(r, center)) continue;
-        float area = (r.max.x - r.min.x) * (r.max.y - r.min.y);
-        if (area < best_area) {
-            best_area = area;
-            run = r;
-            have_run = true;
-        }
-    }
-    if (!have_run) return 0;
+    Vec2 approach = v2(0.0f, 0.0f);
+    if (!stair_far_end_approach(&e->level, best, &run, &approach)) return 0;
     if (rect_contains(run, e->level.player_pos)) return 0;
 
-    /* Start at the far end of the run, behind the flight direction, so the
-       walk crosses the handoff box while moving the way the flight expects.
-       The near end would drop the player inside the box from the wrong side,
-       and the direction check would then refuse the handoff. */
-    Vec2 approach = center;
-    float mid_x = (run.min.x + run.max.x) * 0.5f;
-    float mid_y = (run.min.y + run.max.y) * 0.5f;
-    switch (best->dir) {
-        case STAIR_FLIGHT_NORTH:
-            approach = v2(mid_x, run.max.y - 6.0f);
-            break;
-        case STAIR_FLIGHT_SOUTH:
-            approach = v2(mid_x, run.min.y + 6.0f);
-            break;
-        case STAIR_FLIGHT_EAST:
-            approach = v2(run.min.x + 6.0f, mid_y);
-            break;
-        case STAIR_FLIGHT_WEST:
-            approach = v2(run.max.x - 6.0f, mid_y);
-            break;
-    }
     int cell = nav_cell_at_world(&e->nav, approach);
     if (!nav_cell_is_open(&e->nav, cell)) {
         cell = nav_nearest_open_cell(&e->nav, cell, 3);
