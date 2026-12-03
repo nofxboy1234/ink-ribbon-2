@@ -6760,10 +6760,11 @@ static void draw_left_panel(Editor* e) {
             level_remove_player(&e->level);
             e->player_floor = -1;
             e->player_mid = false;
-                    e->stair_hold = false;
+            e->stair_hold = false;
             e->player_moving = false;
             e->player_path_count = 0;
             clear_waypoints(e);
+            clear_cross_target(e);
             e->follow_player = false;
             set_status(e, false, "Player removed");
         }
