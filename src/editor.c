@@ -3549,7 +3549,7 @@ static void draw_player(const Editor* e) {
    after object and grid snapping. */
 static void draw_snap_indicator(const Editor* e) {
     if (e->play_mode || e->image_onion_edit || !e->cursor_valid) return;
-    if (!e->snap && !e->snap_objects) return;
+    if (!e->snap && !e->snap_objects && e->tool != TOOL_LINK) return;
     Vec2 p = e->cursor_world;
     bool show = false;
     const Gesture* g = &e->gesture;
@@ -3589,6 +3589,24 @@ static void draw_snap_indicator(const Editor* e) {
             if (door_hover(e, e->cursor_world, &wall, &t) && wall >= 0) {
                 p = segment_point(e->level.walls[wall].a,
                                   e->level.walls[wall].b, t);
+                show = true;
+            }
+            break;
+        }
+        /* The Link tool ignores the grid. Put the dot on the run end the
+           click will use, not on the raw cursor. A draft pending on this
+           floor has no valid second end here, so show nothing. */
+        case TOOL_LINK: {
+            if (e->link_draft.active &&
+                e->floor_index == e->link_draft.floor) {
+                break;
+            }
+            int run = -1;
+            Vec2 end = v2(0.0f, 0.0f);
+            StairFlightDir outward = STAIR_FLIGHT_NORTH;
+            if (link_run_end_at(&e->level, e->cursor_world, &run, &end,
+                                &outward)) {
+                p = end;
                 show = true;
             }
             break;
@@ -5198,25 +5216,49 @@ static void draw_shape_preview(const Editor* e) {
     ImDrawList_AddRectEx(dl, a, b, col32(ACCENT_COL), 0.0f, 1.0f, 0);
 }
 
-/* The Link tool marks its chosen first end in the flight guide colour until
-   the second click commits the pair. It draws only on the floor that owns the
-   end, so a floor switch never shows a marker on the wrong plan. */
-static void draw_link_draft(const Editor* e) {
-    if (e->play_mode || e->tool != TOOL_LINK || !e->link_draft.active) return;
-    if (e->floor_index != e->link_draft.floor) return;
-    Rect box = link_entry_box(e->link_draft.run, e->link_draft.end,
-                              e->link_draft.outward);
+/* The cyan box and diamond that mark one chosen Link end. Both the pending
+   draft and the live hover use it, so the marker never drifts from the point
+   the click will use. */
+static void draw_link_end_marker(const Editor* e, Rect run, Vec2 end,
+                                 StairFlightDir outward) {
     ImDrawList* dl = igGetWindowDrawList();
+    Rect box = link_entry_box(run, end, outward);
     ImDrawList_AddRectEx(dl, world_to_screen(e, box.min),
                          world_to_screen(e, box.max),
                          col32(STAIR_FLIGHT_ENTRY_COL), 0.0f, 2.0f, 0);
-    ImVec2 p = world_to_screen(e, e->link_draft.end);
+    ImVec2 p = world_to_screen(e, end);
     const float r = 5.0f;
     ImDrawList_AddQuadFilled(dl, (ImVec2){ p.x, p.y - r },
                              (ImVec2){ p.x + r, p.y },
                              (ImVec2){ p.x, p.y + r },
                              (ImVec2){ p.x - r, p.y },
                              col32(STAIR_FLIGHT_ENTRY_COL));
+}
+
+/* The Link tool marks its chosen first end in the flight guide colour until
+   the second click commits the pair. It draws only on the floor that owns the
+   end, so a floor switch never shows a marker on the wrong plan. */
+static void draw_link_draft(const Editor* e) {
+    if (e->play_mode || e->tool != TOOL_LINK || !e->link_draft.active) return;
+    if (e->floor_index != e->link_draft.floor) return;
+    draw_link_end_marker(e, e->link_draft.run, e->link_draft.end,
+                         e->link_draft.outward);
+}
+
+/* Before the first click, or after the author switches floors with a draft
+   pending, the run end under the pointer is the exact point the next click
+   would use. Draw it live so the author sees it before clicking. */
+static void draw_link_hover(const Editor* e) {
+    if (e->play_mode || e->tool != TOOL_LINK || !e->cursor_valid) return;
+    if (e->link_draft.active && e->floor_index == e->link_draft.floor) return;
+    int run = -1;
+    Vec2 end = v2(0.0f, 0.0f);
+    StairFlightDir outward = STAIR_FLIGHT_NORTH;
+    if (!link_run_end_at(&e->level, e->cursor_world, &run, &end, &outward)) {
+        return;
+    }
+    draw_link_end_marker(e, level_stairs_rect(&e->level.stairs[run]), end,
+                         outward);
 }
 
 /* Nearest wall endpoint to the pointer within the grab radius. Coincident
@@ -5887,6 +5929,7 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     draw_nav_hover(e);
     draw_shape_preview(e);
     draw_link_draft(e);
+    draw_link_hover(e);
     draw_stairs(e);
     draw_walls(e);
     draw_doors(e);
