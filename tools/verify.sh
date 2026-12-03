@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end check for the eight-tool empty-line editor.
+# End-to-end check for the seven-tool empty-line editor.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # The app opens maximized, so give the test display the layout the fixed
@@ -58,7 +58,7 @@ key() { xdotool key --clearmodifiers "$1"; sleep 0.3; }
 new_level() { click 35 11; click 30 35; sleep 0.5; }
 # New resets the Select marquee mode to Full. Sections that want cut sections
 # pick Partial from the Mode combo after switching back to Select.
-partial_mode() { click 60 455; click 60 488; sleep 0.3; }
+partial_mode() { click 60 429; click 60 462; sleep 0.3; }
 _save_once() {
     local path=$1
     xdotool keydown ctrl; sleep 0.1; xdotool keydown shift; sleep 0.1; xdotool key s; sleep 0.1
@@ -98,8 +98,8 @@ grep -q "^door 0 1 " "$out-empty-saved.lvl" || { echo "FAIL the saved door is no
 if grep -q "^room " "$out-empty-saved.lvl"; then echo "FAIL the room record survived the save"; exit 1; fi
 echo "PASS save writes fill 0, door colour 0, and no room record"
 
-echo "== eight tools on keys 1 to 8 =="
-for k in 1 2 3 4 5 6 7 8; do
+echo "== seven tools on keys 1 to 7 =="
+for k in 1 2 3 4 5 6 7; do
     key "$k"
     shot "$out-tool-$k.png"
 done
@@ -112,28 +112,33 @@ def hexat(path, x, y):
     return out.decode().strip()
 def lum(h):
     return int(h[0:2], 16) + int(h[2:4], 16) + int(h[4:6], 16)
-for k in range(1, 9):
+for k in range(1, 8):
     path = f"{base}-tool-{k}.png"
-    for row in range(1, 9):
+    for row in range(1, 8):
         y = 76 + (row - 1) * 26
         active = lum(hexat(path, 165, y)) > 140
         want = row == k
         if active != want:
             print(f"key {k}: row {row} active={active}, want {want}")
             raise SystemExit(1)
-print("eight tool buttons, one active per key")
+print("seven tool buttons, one active per key")
 PYEOF
-echo "PASS eight tools activate in order on keys 1 to 8"
-key 8; key 9; shot "$out-tool-9.png"
+echo "PASS seven tools activate in order on keys 1 to 7"
+key 8; key 9; shot "$out-tool-8.png"
 python3 - "$out" <<'PYEOF'
 import subprocess, sys
-path = sys.argv[1] + "-tool-9.png"
-out = subprocess.check_output(["convert", path, "-format", "%[hex:p{165,258}]",
-                               "info:"], stderr=subprocess.DEVNULL).decode().strip()
-if int(out[0:2], 16) + int(out[2:4], 16) + int(out[4:6], 16) <= 140:
-    print("key 9 changed the active tool"); raise SystemExit(1)
+path = sys.argv[1] + "-tool-8.png"
+def lum(x, y):
+    out = subprocess.check_output(["convert", path, "-format",
+                                   f"%[hex:p{{{x},{y}}}]", "info:"],
+                                  stderr=subprocess.DEVNULL).decode().strip()
+    return int(out[0:2], 16) + int(out[2:4], 16) + int(out[4:6], 16)
+if lum(165, 232) <= 140:
+    print("key 8 dropped the Link tool"); raise SystemExit(1)
+if lum(165, 258) > 140:
+    print("key 8 or 9 activated an eighth tool"); raise SystemExit(1)
 PYEOF
-echo "PASS key 9 is not a tool"
+echo "PASS key 8 is not a tool"
 
 echo "== rectangles union into one shape with no interior lines =="
 new_level
@@ -304,7 +309,7 @@ key 4
 key q
 sleep 0.4
 shot "$out-q-held.png"
-qheld=$(convert "$out-q-held.png" -crop 160x14+12+222 +repage -channel B -separate \
+qheld=$(convert "$out-q-held.png" -crop 160x14+12+250 +repage -channel B -separate \
     +channel -format "%[fx:maxima]" info: 2>/dev/null)
 click 385 415
 click 585 415
@@ -328,8 +333,8 @@ echo "PASS Q lock lights, holds the Door tool, and the next unheld action switch
 
 echo "== stairs drag with a persisted flip =="
 key 5
-click 22 428
-click 22 510
+click 22 404
+click 22 482
 drag 300 620 500 700
 save_as "$out-stairs-1.lvl"
 xdotool key --clearmodifiers Escape; sleep 0.3
@@ -372,106 +377,6 @@ if len(stairs) != 1 or stairs[0][7] != "0":
     raise SystemExit(1)
 PYEOF
 echo "PASS the stair flip flag persists in the level"
-
-echo "== the Flight tool writes a stair flight that survives a reload =="
-new_level
-key 8
-drag 385 315 485 355
-shot "$out-flight-draft.png"
-click 485 275
-shot "$out-flight.png"
-save_as "$out-flight.lvl"
-python3 - "$out-flight.lvl" <<'PYEOF'
-import sys
-flights = [l.split() for l in open(sys.argv[1]) if l.startswith("stair_flight ")]
-if len(flights) != 1:
-    print(f"{len(flights)} flights after the exit click, want 1"); raise SystemExit(1)
-f = flights[0]
-# 1F owns the start state, the default transition is floor to upper landing,
-# and the default direction is north.
-if f[1:6] != ["0", "0", "0", "1", "0"]:
-    print("the flight floor pair or direction is wrong", f); raise SystemExit(1)
-entry = [float(v) for v in f[6:10]]
-exit_at = [float(v) for v in f[10:12]]
-want_entry = [-200.0, -96.0, -104.0, -56.0]
-want_exit = [-104.0, -136.0]
-if entry != want_entry or exit_at != want_exit:
-    print("the flight entry or exit is wrong", entry, exit_at); raise SystemExit(1)
-print("one 1F to upper landing flight, north, at the dragged box and clicked cross")
-PYEOF
-echo "PASS the Flight tool writes the expected handoff record"
-open_level "$out-flight.lvl"
-save_as "$out-flight-reload.lvl"
-python3 - "$out-flight-reload.lvl" <<'PYEOF'
-import sys
-flights = [l.split() for l in open(sys.argv[1]) if l.startswith("stair_flight ")]
-if len(flights) != 1 or flights[0][1:6] != ["0", "0", "0", "1", "0"]:
-    print("the flight did not survive save, open, and save", flights)
-    raise SystemExit(1)
-entry = [float(v) for v in flights[0][6:10]]
-if entry != [-200.0, -96.0, -104.0, -56.0]:
-    print("the reloaded flight moved", entry); raise SystemExit(1)
-print("the reloaded flight keeps its floor pair, direction, and box")
-PYEOF
-echo "PASS the flight survives save, open, and save"
-
-echo "== a small flight box moves from its centre and resizes from a corner =="
-new_level
-key 8
-drag 385 315 401 323
-click 485 275
-save_as "$out-flight-small-before.lvl"
-python3 - "$out-flight-small-before.lvl" <<'PYEOF'
-import sys
-flights = [l.split() for l in open(sys.argv[1]) if l.startswith("stair_flight ")]
-if len(flights) != 1:
-    print(f"{len(flights)} flights after the small box, want 1"); raise SystemExit(1)
-entry = [float(v) for v in flights[0][6:10]]
-exit_at = [float(v) for v in flights[0][10:12]]
-if entry != [-200.0, -96.0, -184.0, -88.0] or exit_at != [-104.0, -136.0]:
-    print("the small flight box is wrong", entry, exit_at); raise SystemExit(1)
-PYEOF
-# The new flight is selected. Drag its centre; the whole record must move.
-drag 393 319 401 327
-save_as "$out-flight-small-moved.lvl"
-python3 - "$out-flight-small-before.lvl" "$out-flight-small-moved.lvl" <<'PYEOF'
-import sys
-def flight(path):
-    rows = [l.split() for l in open(path) if l.startswith("stair_flight ")]
-    if len(rows) != 1:
-        print(f"{path} has {len(rows)} flights, want 1"); raise SystemExit(1)
-    return ([float(v) for v in rows[0][6:10]],
-            [float(v) for v in rows[0][10:12]])
-before_entry, before_exit = flight(sys.argv[1])
-entry, exit_at = flight(sys.argv[2])
-if entry != [v + 8.0 for v in before_entry]:
-    print("dragging the small box centre did not move the entry by one grid cell", entry); raise SystemExit(1)
-if exit_at != [v + 8.0 for v in before_exit]:
-    print("dragging the small box centre did not move the exit by the same delta", exit_at); raise SystemExit(1)
-PYEOF
-echo "PASS a small flight box moves from its centre"
-# After the move the entry is at screen (393,323)-(409,331). Drag its top-left
-# corner: the opposite corner and the exit must stay put.
-drag 393 324 385 316
-save_as "$out-flight-small-corner.lvl"
-python3 - "$out-flight-small-moved.lvl" "$out-flight-small-corner.lvl" <<'PYEOF'
-import sys
-def flight(path):
-    rows = [l.split() for l in open(path) if l.startswith("stair_flight ")]
-    if len(rows) != 1:
-        print(f"{path} has {len(rows)} flights, want 1"); raise SystemExit(1)
-    return ([float(v) for v in rows[0][6:10]],
-            [float(v) for v in rows[0][10:12]])
-before_entry, before_exit = flight(sys.argv[1])
-entry, exit_at = flight(sys.argv[2])
-if entry[0] >= before_entry[0] or entry[1] >= before_entry[1]:
-    print("dragging the corner did not grow the box left and up", entry); raise SystemExit(1)
-if entry[2:] != before_entry[2:]:
-    print("the opposite corner moved", entry); raise SystemExit(1)
-if exit_at != before_exit:
-    print("the corner drag moved the exit", exit_at); raise SystemExit(1)
-PYEOF
-echo "PASS a flight corner resizes the box and leaves the exit alone"
 
 echo "== losing focus during a line draft must not freeze =="
 new_level
@@ -612,7 +517,7 @@ echo "== a marquee with Snap off keeps the free box corners =="
 new_level
 key 3
 drag 385 315 585 515
-click 21 372
+click 21 346
 key 1
 partial_mode
 drag 445 250 525 380
@@ -646,7 +551,7 @@ echo "PASS Snap off keeps the free-form box corners"
 echo "== drag a wall corner to resize the walls that meet there =="
 new_level
 # The free-form section above turned Snap off; the corner drag snaps.
-click 21 372
+click 21 346
 key 3
 drag 385 315 585 515
 key 1
@@ -751,4 +656,4 @@ cleanup
 overflow=$(test_leftovers)
 [ -z "$overflow" ] || { echo "FAIL leftover:"; echo "$overflow"; exit 1; }
 echo "PASS no leftover processes"
-echo "ALL EIGHT-TOOL CHECKS PASSED"
+echo "ALL SEVEN-TOOL CHECKS PASSED"
