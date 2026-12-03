@@ -271,9 +271,9 @@ expect_walk_sequence "3F to 1F" \
     "Stairs down to 2F" \
     "Stairs down to 1F" \
     "Target reached"
-# The route starts on the player's own floor, so the marker on 1F disappears.
-shot "$out-down-marker-hidden.png"
-expect_amber "$out-down-marker-hidden.png" "48x48+738+273" 0 absent
+# The route starts on the player's own floor, so the 1F marker draws nowhere
+# in the 3F view. The gold player sprite accounts for about ten amber pixels.
+expect_amber "$out-down-2.png" "790x780+190+20" 40 absent
 # The arrival keeps the marker on the target floor.
 shot "$out-1f-arrived.png"
 expect_status "$out-1f-arrived.png" "Target reached"
@@ -303,12 +303,43 @@ expect_walk_sequence "1F to 3F" \
     "Stairs up to 2F" \
     "Stairs up to 3F" \
     "Target reached"
+# The 3F marker is not drawn in the 1F view at the start of the return.
+expect_amber "$out-up-2.png" "790x780+190+20" 40 absent
 shot "$out-3f-arrived.png"
 expect_status "$out-3f-arrived.png" "Target reached"
 expect_amber "$out-3f-arrived.png" "36x36+567+391" 40 present
 save_all
 check_player 3F 300 -100
 echo "PASS the 1F player reached the 3F target through two Links"
+
+echo "== a floor set without Links reports the missing chain and keeps the marker =="
+nolink="$root/nolink"
+rm -rf "$nolink"
+mkdir -p "$nolink/levels"
+cp levels/*.lvl "$nolink/levels/"
+python3 - "$nolink/levels" <<'PYEOF'
+import sys, pathlib
+for path in pathlib.Path(sys.argv[1]).glob("*.lvl"):
+    lines = [l for l in open(path) if not l.startswith("stair_flight ")]
+    path.write_text("".join(lines))
+PYEOF
+kill "$pid" 2>/dev/null || true
+wait "$pid" 2>/dev/null || true
+pid=""
+sleep 0.5
+start_editor "$nolink"
+key Down; key Down
+key p
+click 762 297
+shot "$out-1f-nolink-target.png"
+expect_status "$out-1f-nolink-target.png" "Target set on 1F; double-click to walk"
+expect_amber "$out-1f-nolink-target.png" "48x48+738+273" 50 present
+dclick 762 297
+sleep 0.6
+shot "$out-1f-nolink-miss.png"
+expect_status "$out-1f-nolink-miss.png" "No cross-floor route to that target"
+expect_amber "$out-1f-nolink-miss.png" "48x48+738+273" 50 present
+echo "PASS a target with no Link chain keeps its marker"
 
 echo "== the route left no record and no leftover process =="
 python3 - "$root/levels" <<'PYEOF'
