@@ -200,7 +200,6 @@ typedef struct {
     bool active;
     int floor;
     Rect run;
-    StairsDir run_dir;
     Vec2 end;
     StairRunEnd which;
     StairFlightDir outward;
@@ -1667,7 +1666,6 @@ static void link_click(Editor* e, Vec2 world) {
             true,
             e->floor_index,
             level_stairs_rect(&e->level.stairs[run]),
-            e->level.stairs[run].dir,
             end,
             which,
             outward,
