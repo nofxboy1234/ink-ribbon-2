@@ -83,6 +83,7 @@ if float(left[0][8]) > float(right[0][6]):
     print("the two 2F entry boxes overlap")
     raise SystemExit(1)
 print("two pairs, four northbound one-way records, 3F player kept")
+print("the 2F boxes 312..328 and 328..344 touch but do not overlap")
 PYEOF
 echo "PASS the shipped levels hold the four fresh Links"
 
