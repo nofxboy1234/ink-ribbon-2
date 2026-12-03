@@ -2391,8 +2391,9 @@ static bool stair_goal_allows(const Editor* e, const StairFlight* flight) {
 /* A walk that reaches a flight's handoff zone while moving along the flight
    direction has walked the whole run. The from-floor and mid flag must match,
    so a trigger lying under the same rectangle on another floor never fires.
-   The handoff keeps the player exactly where they are; only the floor state
-   changes, so the player is never pushed across the treads. */
+   The player lands on the record's exit, which is the linked run end for a
+   Link pair and the orange cross for a standalone flight. The heading is
+   kept, and a landing away from the crossing point starts a camera pan. */
 static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
     if (!e->play_mode || e->floor_count <= 1 || e->player_floor < 0) return;
     if (!source->player_present) return;
@@ -2416,17 +2417,17 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
     bool old_mid = e->player_mid;
     int to_floor = flight->to_floor;
     bool to_mid = flight->to_mid;
-    Vec2 handoff = to;
+    Vec2 arrival = flight->exit;
     float heading = source->player_heading;
 
     if (dest == source) {
-        source->player_pos = handoff;
+        source->player_pos = arrival;
         e->player_mid = to_mid;
         enforce_single_player(e, e->player_floor);
     } else {
         source->player_present = false;
         dest->player_present = true;
-        dest->player_pos = handoff;
+        dest->player_pos = arrival;
         dest->player_heading = heading;
         e->player_floor = to_floor;
         e->player_mid = to_mid;
@@ -2435,7 +2436,7 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
             if (!enter_floor(e, to_floor)) {
                 /* Keep the marker on the source half instead of losing it. */
                 source->player_present = true;
-                source->player_pos = handoff;
+                source->player_pos = arrival;
                 source->player_heading = heading;
                 dest->player_present = false;
                 e->player_floor = old_floor;
@@ -2448,9 +2449,10 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
                                  PLAYER_RADIUS);
     }
 
-    /* The handoff happens at the landing where the player already stands, so
-       there is no position delta and no camera pan. The destination plan is a
-       different document from the queued route's floor, so stop the walk. */
+    /* The destination plan is a different document from the queued route's
+       floor, so stop the walk. A landing away from the crossing point moves
+       the player, so follow it with the same pan as C. */
+    if (v2_dist(arrival, to) > 0.01f) start_camera_pan_to_player(e);
     e->player_moving = false;
     e->player_pivot = false;
     e->player_path_count = 0;
