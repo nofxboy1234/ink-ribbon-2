@@ -221,10 +221,10 @@ does not copy or move the player, so the marker is never shown on a floor the
 player has not reached. Ownership moves through a Link record or through the
 explicit Place player action. A walk belongs to the owning floor too: while another floor is
 viewed the player keeps advancing in that floor's stored `Level`, and the
-active document catches up when the player's floor is shown again. In play mode
-a click on a floor that does not own the player is refused with the owner
-floor's name; the camera fits the viewed floor instead of staying parked on the
-player elsewhere.
+active document catches up when the player's floor is shown again. In play mode a click on a floor that does not
+own the player sets a cross-floor target there instead of refusing the click;
+the camera fits the viewed floor instead of staying parked on the player
+elsewhere.
 
 Navigation uses the player as the walking seed. `nav_build` clears cells by the
 player radius, then floods from the player's cell across connected clear cells,
@@ -235,6 +235,44 @@ the grid also floods clear cells from its border and opens anything the exterior
 cannot reach, in addition to closed shapes and geometric loops. That enclosed
 region is what lets the first placement click go inside a hybrid room built
 from several open line and rectangle shapes.
+
+A cross-floor target and its route are `Editor` state. `CrossTarget` holds a
+present flag, a floor, and a cell-centre point. `CrossRoute` holds an active
+flag, an ordered `PlannedLink` list (`floor`, `index`, `exit_point`), and a
+cursor. The existing `player_path` carries the points, and the parallel
+`player_path_floor` array tags each point with its floor. Nothing is written to
+a level, so the save format and every level record stay unchanged and a route
+never enters an undo snapshot.
+
+The planner builds the chain in two passes. It walks every loaded floor and
+takes each `stair_flight` record with `!from_mid && !to_mid` as a directed edge
+from the floor that stores it to its `to_floor`. A breadth-first search from
+`player_floor` to the target floor returns the fewest handoffs, and the chosen
+records are reversed into walk order. For each floor in that order the planner
+builds a scratch `NavGrid` (`route_nav`), routes from the player position or
+the previous exit to the far end of the Link's run, then from that approach
+cell through the handoff box. `stair_far_end_approach` computes the run
+and the far-end point for both click routing and the planner. The route
+picks the open cell inside the entry box that lies furthest along the travel
+direction, so the final segment ends well inside the trigger instead of on its
+edge. The record exit is appended with the destination floor tag, followed by
+the next leg. The target point closes the list.
+
+`try_stair_transition` reads the planned Link at the cursor while a route is
+active. It matches the record against the player floor, the entry box, and the
+travel direction, and it ignores every other flight. It bypasses
+`stair_goal_allows` because the path goal is now on another floor. The handoff
+keeps the path, the path index, the waypoints, and `player_moving`; it advances
+the cursor and points the path index at the appended exit, so the next update
+continues from the exit on the new floor. The view switches through
+`enter_floor` and sets the player as the follow target, so the camera follows
+every handoff. When the last point is reached, `update_player` clears the
+active route, keeps the target marker, and reports `Target reached`.
+
+Drawing filters both the path and the marker by floor. A segment draws only
+when both point tags equal the active floor, so no segment bridges two
+documents. The marker is a distinct amber diamond so it cannot be read as a
+numbered waypoint or a cyan or orange Link guide.
 
 `OnionSkin` in `Level` stores the image path, show flag, opacity, move offset,
 scale, frozen fit rectangle, checked floor index, and floor opacity. The editor
@@ -357,8 +395,8 @@ toggles off.
   route leg feeding it share that colour. `N` in edit mode draws open nav cells
   as 50% cyan fills with cyan borders. The player record lives in
   `Level`, so bounds, save/load, and undo snapshots carry it. The editor owns the
-  movement state, turning/pivot rule, play-mode camera, and the Krita-sourced
-  sprite texture.
+  movement state, turning/pivot rule, play-mode camera, cross-floor target and
+  Link chain, and the Krita-sourced sprite texture.
 
 ## Synthesis decision
 

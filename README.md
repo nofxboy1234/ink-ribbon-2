@@ -84,6 +84,7 @@ The built executables live in `.fibs/dist/<config>/`; `./fibs config --get` prin
 - Snap to nearby wall lines and endpoints with the Snap objects checkbox. Object and grid snapping are independent, and an object target wins on the axis it lands on. Drawing tools use the same chain on their first point and preview, so Line, Rectangle, Door, Stairs, and Label place where the preview shows.
 - While a drawing tool or Select is active and either Snap or Snap objects is on, a small Dracula-purple (`#bd93f9`) dot marks the snapped point the tool will use. With both toggles off there is no dot and the cursor stays free. The Link tool ignores the grid: its dot sits on the run end under the pointer, and its cyan box and diamond show that exact point even with both snap toggles off.
 - In edit mode, press **Place player** in the Player section, then click a walkable nav cell. You can also press P for play mode and click the map. At most one player exists. Once placed, each play-mode click queues a waypoint at that cell. Every waypoint draws as a numbered square in its own random Dracula palette colour, and the route leg ending at that waypoint takes the same colour. The route comes from A* over the 8-unit grid, then line-of-sight filtering and validated corner smoothing; every segment keeps the player radius clear of walls, and doorway crossings are routed through each door's centre. **double-click** executes it through the waypoints in order, removing each marker as it is reached and ending on the last waypoint. Esc clears the queue.
+- In play mode, switch to a floor that does not hold the player and click a walkable cell. The click sets a target on that floor and draws an amber `Target` diamond there. A single click reports `Target set on 1F; double-click to walk`. A double-click plans the route through the shipped Links, switches the view to the player's floor, and walks there. The chain for 3F to 1F is B reverse then A reverse. The chain for 1F to 3F is A forward then B forward. The target marker stays on the target floor while the view follows the player through each Link. The player stops on the target cell and reports `Target reached`. When no Link chain reaches the target floor, the editor reports `No cross-floor route to that target` and keeps the marker. A click on the player's floor clears the marker and returns to queued waypoints. Esc, leaving play mode, New, and Open clear the target and the route. Switching the viewed floor does not stop a cross-floor walk. Only full-floor Links take part in a chain, so a legacy half-landing record is skipped. The target and the route are Editor-only state and are not saved.
 - While walking, the camera follows the player at the current zoom. C recentres on the player without changing zoom. Middle-drag pans immediately, with no catch-up animation, and mouse-wheel zoom stays immediate.
 - Press N in edit mode to overlay the open nav cells in 50% Dracula cyan with cyan borders.
 - Pan, zoom, fit the level, undo and redo, save, and load.
@@ -235,10 +236,12 @@ or write `0`. Older files with five fields still load.
 | Drag a selected Link | Move its handoff box and landing cross together |
 | Drag on empty canvas | Marquee select; Full (default) selects whole walls and objects, Partial marks crossed wall sections. Shift adds to the selection |
 | M | Arm the next marquee so it can start inside a closed shape |
-| P | Toggle play mode; click to queue waypoints, double-click to walk |
+| P | Toggle play mode. On the player's floor a click queues waypoints and a double-click walks them; on another floor a click sets a cross-floor target and a double-click walks the Link chain |
 | D | In play mode, toggle debug drawing of Link guides |
 | C | Recentre the camera on the player at the current zoom |
-| Esc | In play mode, stop the player and clear queued waypoints |
+| Esc | In play mode, stop the player and clear queued waypoints, the cross-floor target, and the route |
+| Click another floor in play mode | Set the target marker on that floor |
+| Double-click another floor in play mode | Plan the Link chain and walk to the target |
 | Ctrl+S | Save, including in play mode; it does not toggle Snap |
 | Drag a section end | Resize a marked section along its wall |
 | Middle drag, or Space plus left drag | Pan |
@@ -311,6 +314,18 @@ pan to the player at the current zoom. Middle-drag and wheel zoom apply
 immediately, with no catch-up animation; middle-drag disables follow until the
 next move or `C`.
 
+A cross-floor route is a separate plan. The editor keeps the target on the
+`Editor` (`cross_target`) and the handoff chain beside it (`cross_route`), not
+in a level. The planner builds a nav grid for each floor in the chain, takes a
+directed graph of every full-floor `stair_flight` record, and runs a
+breadth-first search from the player's floor to the target floor. For each
+chosen Link it routes from the previous exit to the far end of the Link's run,
+then through the handoff box, and appends the record's exit on the next floor.
+The walk carries a floor tag per path point, so drawing shows only the active
+floor and a segment never jumps between documents. `try_stair_transition`
+accepts only the current planned Link while a route is active and keeps the
+path, so the walk continues from the exit on the new floor.
+
 The player graphic is authored in `assets/player.svg`, rasterised with Krita to
 `assets/player.png`, and packed by `tools/gen_player_sprite.py` into
 `src/player_sprite.h` so the editor needs no image decoder at runtime.
@@ -320,9 +335,13 @@ The player graphic is authored in `assets/player.svg`, rasterised with Krita to
 ```sh
 ./fibs test
 ./fibs verify
+tools/verify_link.sh
+tools/verify_cross.sh
 ```
 
 `./fibs verify` rebuilds, runs the core tests, loads a legacy level with a fill, a room polygon, and a coloured door, then drives the real X11 window with xdotool. It checks that the fill is ignored, the wall is faint, the door is white, and the seven tool buttons activate in order, with key 8 as no tool. It draws two overlapping rectangles and checks from the saved file that one shape holds exactly the eight boundary walls with no interior lines, then reloads that file and compares every wall record. It hovers a wall and checks the ghost and the placed white door, then proves that the tool returned to Select and that the Q lock keeps it. It places a stair, checks the saved flip flag, and toggles the flag from the inspector.
+
+`tools/verify_cross.sh` is the cross-floor target check. It runs on a temporary copy of the shipped levels. It views 1F from the 3F player, sets a target at world `(300, -100)`, double-clicks it, and checks the status sequence `Walking to 1F through 2 Links`, `Stairs down to 2F`, `Stairs down to 1F`, and `Target reached`. It checks that the target marker draws on 1F and not on the 3F view, that the saved player record is on 1F at `(300, -100)`, and that a click after the landing is the waypoint branch, so the view followed to 1F. It then views 3F, sets the same target there, double-clicks, and checks `Walking to 3F through 2 Links`, `Stairs up to 2F`, `Stairs up to 3F`, and `Target reached`, with the saved player back on 3F. It also checks that no target or route record reached the saved files, and that a copy with every `stair_flight` removed reports `No cross-floor route to that target` and keeps the marker. Evidence goes to `/tmp/ink-ribbon-cross-*.png`.
 
 `tools/verify_link.sh` is the floor-set check. It checks the four fresh records in the shipped files and that 1F and 2F carry no player. It copies `levels/*.lvl` to a temporary directory and creates another pair with the real Link tool, then checks the two one-way records. It checks the hover box, the purple snap dot on the run end, the Link inspector text, the **Switch to the other side** button, and that an exit cross draws on its destination floor only. It walks all four shipped sides with a temporary player on the source floor and checks the floor change and the landing on the linked exit. It also checks that Esc, a tool switch, play mode, New, and Open drop a draft, and that a floor switch keeps it.
 
