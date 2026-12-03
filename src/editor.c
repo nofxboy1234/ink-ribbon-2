@@ -7350,7 +7350,7 @@ static void handle_shortcuts(Editor* e) {
         } else if (igIsKeyPressedEx(ImGuiKey_D, false)) {
             e->play_debug = !e->play_debug;
             set_status(e, false, e->play_debug
-                                     ? "Debug mode: stair flight guides shown"
+                                     ? "Debug mode: Link guides shown"
                                      : "Debug mode off");
         }
         return;
