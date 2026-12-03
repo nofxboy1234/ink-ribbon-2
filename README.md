@@ -341,7 +341,7 @@ PASS Q lock lights, holds the Door tool, and the next unheld action switches
 PASS a stair drag uses the panel direction, steps, flip, and the Smooth/0.00/0.68 defaults
 PASS the tool returned to Select after the stair action
 PASS the stair flip flag persists in the level
-PASS focus loss survived (rss=128784 KB)
+PASS focus loss survived (rss=128548 KB)
 PASS Ctrl+D duplicates the selected shape at one grid offset
 PASS a marquee marks the crossed section, Delete splits the wall, the inside door goes and the outside door keeps its centre
 PASS a shift marquee adds a second section and Delete cuts both on one wall
