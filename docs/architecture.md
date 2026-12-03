@@ -15,8 +15,8 @@ graph under arbitrary wall edits.
 
 ## Shape
 
-One pointer-free `Level` document of six typed pools: shapes, walls, doors,
-labels, stairs, teleports. Every pool has a fixed capacity and a live count. A whole
+One pointer-free `Level` document of seven typed pools: shapes, walls, doors,
+labels, stairs, teleports, and stair flights. Every pool has a fixed capacity and a live count. A whole
 document copy is a struct assignment, which makes snapshot undo and
 load-after-validate trivial.
 
@@ -50,21 +50,11 @@ fade-end flag, the falloff curve, and the faint/bright end opacities are stored
 fields rather than derived UI state.
 
 A teleport half is a rectangle, a positive shared `link`, and a `green` role.
-Both floors of a pair carry the same link but opposite roles. The editor no
-longer authors halves; loaded pairs keep their shape and still play. Each floor stores
-its own halves, so a link may span floor files. The editor draws them only in
-edit mode: green `#50fa7b` for the first half and purple `#bd93f9` for its
-match. In play mode the rectangles are invisible and act as trigger volumes;
-entering either transfers the player’s offset and heading from the source
-centre to the target centre, moves the remaining route and queued waypoints by
-the same delta, and either pans the camera smoothly when the halves are offset
-or leaves it still when they overlap, so a stairwell pair passes the player
-through without a visible jump. Each half draws its shared pair number in its
-border colour at its centre. In play mode the rectangles stay hidden unless D
-toggles debug drawing. If the
-halves are on different floors, ownership of the single player marker moves
-with the player and the viewed floor follows. A hold flag keeps an overlapping
-pair from bouncing the player back before it leaves the destination rectangle. Every object also carries a session-only
+Both floors of a pair carry the same link but opposite roles. The editor keeps
+the records for the file format, so they load and save unchanged. It does not
+draw, select, edit, or play them: there is no teleport trigger in play mode and
+no inspector row. Each floor stores its own halves, so a link may span floor
+files. Every object also carries a session-only
 `locked` flag; it is not serialized, but it rides along with the object through
 array shifts and undo snapshots. Older stair records omit the last three,
 so they load with the linear 0.18/0.68 default.
@@ -140,45 +130,56 @@ therefore share world rectangles across floors; the core tests assert those
 overlaps.
 
 A stair run is ordinary walkable geometry. Walking over its treads alone never
-changes floors. The top-right switchback adds an explicit `StairFlight` layer on
-top of the two tread rectangles: a directed segment with a `from` floor state,
-a `to` floor state, a handoff box at the landing end, a required travel
-direction, and an `exit` arrival point. The two flights of one dog-leg meet
-at a half landing, represented by a `mid` flag instead of a separate level
-document. `Editor.player_mid` records that the marker is on the half landing
-above `player_floor`, and the marker stays in that lower floor's `Level`, so no
-extra document or save record is needed. A flight lives in the document that
-owns its `from` state: the mid-to-upper flight therefore lives on the lower
-floor, while the upper-to-mid flight lives on the upper floor.
+changes floors. The top-right stairwell adds an explicit `StairFlight` layer on
+top of the tread rectangles: a directed segment with a `from` floor state, a
+`to` floor state, a handoff box at the landing end, a required travel direction,
+and an `exit` arrival point. Each record lives in the document that owns its
+`from` state. A `mid` flag represents the half landing between a floor and the
+one above it, and `Editor.player_mid` records that the marker is on that landing.
+The shipped levels no longer use a mid flag. They carry two fresh Link pairs on
+the top-right runs. Pair A joins the 1F left run top end to the 2F right run top
+end. Pair B joins the 2F left run top end to the 3F right run top end. All four
+records point north. The forward A record lives on 1F, the reverse A record and
+the forward B record live on 2F, and the reverse B record lives on 3F. The old
+switchback records are gone, and the four half-landing presets stay for files
+that still carry them.
 
 The handoff box sits at the far end of the run, not at its foot. The player can
 walk onto any tread, stop, turn around, or walk back out; only reaching the
-landing-end box while moving in the flight direction changes the floor state.
-The handoff moves the player to the record's `exit`, which is the orange cross
-for a standalone flight and the other run's linked end for a Link pair. The
-heading is kept. A landing away from the crossing point starts the same smooth
-camera pan as C. The destination is chosen by the `from` state and the specific
-box, so the northbound handoff of the left flight climbs, the northbound
-handoff of the right flight descends, and the two southbound boxes choose
-between the lower and upper destination. A movement direction check rejects a
-sideways step or a walk out of the flight. A handoff only fires when the path's current goal lies
-in that flight's landing window: the handoff box plus the clear landing just
-beyond it in the travel direction. A path crossing another flight's window on
-its way to a same-floor target is ignored. When the player clicks inside a
-landing window, `stair_approach_cell` prepends the far end of the same run as a
-waypoint, so click-to-walk traverses the intended flight rather than taking the
-shorter loop around the shared south end. If several windows overlap on the
-shared landing, the flight whose run center is nearest the click wins. After a handoff an arrival lock survives until the
-player leaves every handoff box, so a landing trigger cannot fire the opposite
-flight immediately. This is what connects 1F, 2F, and 3F at the top-right
-stairwell; all other stair runs remain ordinary walkable geometry.
+landing-end box while moving in the record's direction changes the floor state.
+The handoff moves the player to the record's `exit`, which is the other run's
+linked end for a Link pair or the orange cross for a legacy record. The heading
+is kept. A landing away from the crossing point starts the same smooth camera
+pan as C. The destination is chosen by the `from` state and the specific box, so
+a movement direction check rejects a sideways step or a walk out of the record. A
+handoff only fires when the path's current goal lies in that record's landing
+window: the handoff box plus the clear landing just beyond it in the travel
+direction. A path crossing another record's window on its way to a same-floor
+target is ignored. When the player clicks inside a landing window,
+`stair_approach_cell` prepends the far end of the same run as a waypoint, so
+click-to-walk traverses the intended record rather than taking the shorter loop
+around the shared south end. If several windows overlap on a shared landing, the
+record whose run center is nearest the click wins. After a handoff an arrival
+lock survives until the player leaves every handoff box, so a landing trigger
+cannot fire the opposite record immediately. The chain is 1F to 2F on A, then
+2F to 3F on B, and the reverse records return through 3F, 2F, and 1F.
 
-The Link tool writes those records, and loaded files may still carry flights
-written by the removed Flight tool. One Link action joins two existing stair
-runs at chosen ends, one on each of two neighbouring floors, and writes two
-one-way `StairFlight` records, one into each floor's `Level`. `StairFlight` is
-reused unchanged: there is no link id, no group record, no new record type, and
-no save-version bump. The two records are the link.
+A record's entry box, travel arrow, and `2F>3F` style label belong to its
+`from_floor`, so `draw_stair_flights_level` draws them only when the drawn floor
+matches `from_floor`. Its exit cross belongs to its `to_floor`, so that function
+draws the cross only when `to_floor` matches the drawn floor. The helper
+`draw_stair_flight_arrivals` scans every loaded floor for records whose
+`to_floor` is the floor being drawn and draws those crosses there. A floor
+therefore shows the boxes that start on it and the crosses that land on it, never
+an arrival on the wrong plan. The active floor and the onion floor use the same
+rule, and the onion call is skipped when the onion floor is the active floor.
+
+The Link tool writes those records, and loaded files may still carry legacy
+half-landing records written by the removed Flight tool. One Link action joins
+two existing stair runs at chosen ends, one on each of two neighbouring floors,
+and writes two one-way `StairFlight` records, one into each floor's `Level`.
+`StairFlight` is reused unchanged: there is no link id, no group record, no new
+record type, and no save-version bump. The two records are the link.
 
 A run end is the centre of the run rectangle's end edge. For a vertical run the
 min end is `min.y` and the max end is `max.y`; for a horizontal run they are
@@ -190,22 +191,35 @@ Placement is two steps. The first click stores an Editor-owned `LinkDraft` with
 the floor, run rectangle, linked end point, and outward direction.
 Nothing enters a level. Because the draft is Editor state rather than level
 state, a floor switch keeps it, while Esc, a tool switch, play mode, New, and
-Open drop it. The second click builds both entry boxes from the run width and
-`LINK_ENTRY_DEPTH` (8 world units), calls `level_add_stair_flight` once per
-floor, and commits both floor histories. The first side uses the panel's
-direction; the second side always points outward from its run. Each record's
-`exit` is the other run's linked end, so the walk lands on the other side.
+Open drop it. Before the first click, and again after a floor switch with the
+draft pending, `draw_link_hover` calls the same `link_run_end_at`, so the cyan
+box and diamond show the exact point the next click will use on the active
+floor. `draw_snap_indicator` has a `TOOL_LINK` case that puts the purple dot on
+that run end instead of the raw cursor, and the Link tool bypasses the
+both-snap-toggles-off early return because it does not use the grid. The second
+click builds both entry boxes from the run width and `LINK_ENTRY_DEPTH` (8 world
+units), calls `level_add_stair_flight` once per floor, and commits both floor
+histories. The first side uses the panel's direction; the second side always
+points outward from its run. Each record's `exit` is the other run's linked end,
+so the walk lands on the other side.
 
-The flight inspector keeps the four half-landing presets and adds `Floor to
-next floor` and `Floor to previous floor`, so a Link record matches a preset
-instead of `Custom`. The inspector still edits the box, exit, transition, and
-direction. Deleting one side leaves the other on its floor.
+The inspector calls the records Links. It shows `Link <n> of <count>`, the
+Transition and Direction combos, entry position and size, exit position, floor
+pair, and **Switch to the other side** when a mate exists. `find_link_mate`
+scans every loaded floor for a record whose `from_floor` and `to_floor` are
+swapped, whose exit is within `LINK_MATE_TOL` (1 world unit) of this entry box
+centre, and whose entry box centre is within the same tolerance of this exit.
+The button calls `enter_floor` first when the mate lives elsewhere, then
+`sel_only(SEL_FLIGHT, mate)`. The four half-landing presets stay for old files,
+and `Floor to next floor` and `Floor to previous floor` let a fresh Link record
+match a preset instead of `Custom`. The inspector still edits the box, exit,
+transition, and direction. Deleting one side leaves the other on its floor.
 
 The player marker is owned by one floor (`Editor.player_floor`) and stored only
 in that floor's `Level`. Switching the viewed floor only swaps documents; it
 does not copy or move the player, so the marker is never shown on a floor the
-player has not reached. Ownership moves through a stair flight or a teleport,
-or through the explicit Place player action. A walk belongs to the owning floor too: while another floor is
+player has not reached. Ownership moves through a Link record or through the
+explicit Place player action. A walk belongs to the owning floor too: while another floor is
 viewed the player keeps advancing in that floor's stored `Level`, and the
 active document catches up when the player's floor is shown again. In play mode
 a click on a floor that does not own the player is refused with the owner
@@ -247,9 +261,11 @@ action returns the tool to Select unless the Q lock is on. The Q lock row in
 the left panel shows the locked state. `Esc` keeps a locked drawing tool
 active. One action is a closed chain, a completed rectangle or stair, a placed
 door, a placed label, or a complete Link pair. An open chain is not an action.
-The Teleport and Flight authoring tools were removed: their records, play
-handoffs, inspector, and Select editing stay, but their keys, panels, gestures,
-previews, and drafts are gone.
+The Teleport authoring tool was removed and its editor surface is gone: the
+editor does not draw, select, edit, or play teleport records, and its records,
+inspector, Select row, and play trigger no longer exist. The Flight authoring
+tool was replaced by Link. Link records are `StairFlight` records and keep their
+guides, inspector, Select editing, and play handoffs.
 
 The Rectangle tool follows the Snap setting on press, preview, and release.
 The Door tool replaced the
@@ -258,9 +274,9 @@ and draws a ghost bar at the panel width, and a click places the door. The
 Stairs tool replaced the marquee box: a drag becomes a run with the panel's
 direction, steps, and fade end, and the fade end is saved.
 
-Selection is UI state in `editor.c`, not part of `Level`. It is six bounded
-per-kind sets plus a primary reference: walls, doors, labels, stairs,
-teleports, and flights. Walls are selected as edges, and
+Selection is UI state in `editor.c`, not part of `Level`. It is five bounded
+per-kind sets plus a primary reference: walls, doors, labels, stairs, and
+flights (the Link records). Walls are selected as edges, and
 hitting a wall selects that edge; clicking inside a closed shape selects all of
 its edges. Shift-click adds, Ctrl-click toggles, a box replaces or adds, and
 Delete removes every selected object in one snapshot. Full marquee mode is the
@@ -281,8 +297,8 @@ labels and stairs. `GESTURE_VERTEX` starts within 7 screen pixels of a wall
 endpoint and calls `level_move_vertex` on each drag step. A door stores a wall id and a normalized position, so it
 follows its host wall and cannot be translated independently.
 
-Snap applies to initial tool placement, rectangle draws, stair flight boxes,
-reshaping, flight corner and stair edge resizes, landing cross drags, and label, stair,
+Snap applies to initial tool placement, rectangle draws, Link boxes,
+reshaping, Link corner and stair edge resizes, landing cross drags, and label, stair,
 door, and group drags. New geometry uses `draw_snap_point`, which runs
 object targets first and the grid second; a continuing line uses
 `draw_snap_line_point` so only its free axis snaps and the run stays orthogonal.
@@ -290,7 +306,9 @@ Group drags snap from the primary object's anchor so relative spacing is
 preserved. The Snap checkbox, Snap objects checkbox, and grid size remain user
 controls; `S` toggles grid snap and `Shift+S` toggles object snap. A small
 Dracula-purple dot draws at the live snap point whenever a drawing tool is
-active and either snap toggle is on.
+active and either snap toggle is on. The Link tool is the exception: it ignores
+the grid, so the dot sits on the run end under the pointer and draws with both
+toggles off.
 
 ## Alternatives rejected
 
@@ -308,9 +326,11 @@ active and either snap toggle is on.
   traversal, and one cascade.
 - Command-delta undo. More code, more inverses, no benefit at this document
   size.
-- A link id or grouped link record. It would need a new record type, a save
-  format change, and a mate finder. Two one-way `StairFlight` records already
-  express the link, and each side stays editable on its own floor.
+- A link id or grouped link record. It would need a new record type and a save
+  format change. Two one-way `StairFlight` records already express the link, and
+  each side stays editable on its own floor. The inspector derives the reverse
+  side by swapped floors and matching entry and exit points, so no stored mate
+  reference can go stale.
 
 ## Tradeoffs
 
