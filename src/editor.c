@@ -196,6 +196,32 @@ typedef struct {
     StairFlightDir outward;
 } LinkDraft;
 
+/* A play-mode destination on a floor that may not own the player. The marker
+   is drawn on that floor only; the player still exists in exactly one Level. */
+typedef struct {
+    bool present;
+    int floor;
+    Vec2 pos;
+} CrossTarget;
+
+/* One Link chosen for a cross-floor route. floor is the Level that owns the
+   record, index its stair_flights slot, and exit_point the player_path entry
+   that lands on the next floor. */
+typedef struct {
+    int floor;
+    int index;
+    int exit_point;
+} PlannedLink;
+
+/* The planned handoff chain and its cursor. The route walks links in order;
+   each one hands the player to its to_floor at the record exit. */
+typedef struct {
+    bool active;
+    PlannedLink links[FLOOR_MAX];
+    int link_count;
+    int link_index;
+} CrossRoute;
+
 /* The six floor-state transitions the stair flight inspector offers. The
    active floor owns the start state, so a transition is a fixed from/to shape
    relative to it. Whether a floor allows one is decided by
@@ -425,7 +451,15 @@ struct Editor {
     bool nav_ready;
     NavGrid nav;
     Vec2 player_path[NAV_MAX_PATH];
+    /* Parallel floor tag per player_path point, so a cross-floor route never
+       draws or steps across a floor it has not reached. */
+    int player_path_floor[NAV_MAX_PATH];
     int player_path_count;
+    CrossTarget cross_target;
+    CrossRoute cross_route;
+    /* Scratch nav grid for the viewed floor and for each planned floor. The
+       live walk keeps using nav, which follows the player's floor. */
+    NavGrid route_nav;
     Vec2 player_waypoints[PLAYER_MAX_WAYPOINTS];
     unsigned player_waypoint_colors[PLAYER_MAX_WAYPOINTS];
     unsigned waypoint_rng;
@@ -467,6 +501,11 @@ static void copy_selection(Editor* e);
 static void paste_clipboard(Editor* e);
 static Level* player_move_level(Editor* e);
 static bool stair_goal_window(const StairFlight* flight, Vec2 goal);
+static void clear_cross_route(Editor* e);
+static void clear_cross_target(Editor* e);
+static bool start_cross_route(Editor* e);
+static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
+                             Vec2* points, int* out_floors, int* out_count);
 static Vec2 draw_snap_point(const Editor* e, Vec2 p);
 static Vec2 draw_snap_line_point(const Editor* e, Vec2 anchor, Vec2 cursor);
 static float screen_dist(ImVec2 a, ImVec2 b);
@@ -1804,13 +1843,15 @@ static void set_play_mode(Editor* e, bool on) {
             e->follow_player = false;
             set_status(e, false, "Play mode: click waypoints; double-click to walk; stair landings change floors");
         } else if (e->player_floor >= 0 && e->player_floor != e->floor_index) {
-            set_status(e, false, "Player is on %s; switch to that floor",
+            set_status(e, false,
+                       "Player on %s; click a cell here to set a target",
                        FLOOR_LABELS[e->player_floor]);
         } else {
             set_status(e, false, "Play mode: click to place the player");
         }
     } else {
         e->follow_player = false;
+        clear_cross_target(e);
         set_status(e, false, "Edit mode");
     }
 }
@@ -1821,6 +1862,9 @@ static bool start_player_path(Editor* e, const int* cells, int raw) {
                                 NAV_MAX_PATH);
     if (count <= 0) return false;
     e->player_path_count = count;
+    for (int i = 0; i < count; i++) {
+        e->player_path_floor[i] = e->floor_index;
+    }
     e->player_path_index = 0;
     while (e->player_path_index < count - 1 &&
            v2_dist(e->level.player_pos,
@@ -1844,6 +1888,9 @@ static bool start_player_vec_path(Editor* e, const Vec2* pts, int count) {
         e->player_path[i] = pts[i];
     }
     e->player_path_count = count < NAV_MAX_PATH ? count : NAV_MAX_PATH;
+    for (int i = 0; i < e->player_path_count; i++) {
+        e->player_path_floor[i] = e->floor_index;
+    }
     e->player_path_index = 0;
     while (e->player_path_index < e->player_path_count - 1 &&
            v2_dist(e->level.player_pos,
@@ -2113,22 +2160,60 @@ static void execute_waypoints(Editor* e) {
                waypoints == 1 ? "" : "s");
 }
 
-static void player_click_play(Editor* e, Vec2 world, bool double_click) {
-    if (!e->level.player_present && e->player_floor >= 0 &&
-        e->player_floor != e->floor_index) {
-        set_status(e, true, "Player is on %s; switch to that floor",
-                   FLOOR_LABELS[e->player_floor]);
+/* A target on a floor the player does not stand on. One click marks it and a
+   double-click plans the Link chain and starts the walk. */
+static void cross_target_click(Editor* e, Vec2 world, bool double_click) {
+    if (!e->nav_ready) {
+        e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
+                                 PLAYER_RADIUS);
+    }
+    if (!e->nav_ready) {
+        set_status(e, true, "No navigation grid for this level");
         return;
     }
+    int cell = nav_cell_at_world(&e->nav, world);
+    if (!nav_cell_is_open(&e->nav, cell)) {
+        set_status(e, true, "Click a walkable nav cell");
+        return;
+    }
+    if (e->player_moving) {
+        e->player_moving = false;
+        e->player_pivot = false;
+        e->player_path_count = 0;
+        e->player_path_index = 0;
+    }
+    clear_waypoints(e);
+    clear_cross_route(e);
+    e->cross_target.present = true;
+    e->cross_target.floor = e->floor_index;
+    e->cross_target.pos = nav_cell_center(&e->nav, cell);
+    if (double_click) {
+        if (!start_cross_route(e)) {
+            set_status(e, true, "No cross-floor route to that target");
+        }
+        return;
+    }
+    set_status(e, false, "Target set on %s; double-click to walk",
+               FLOOR_LABELS[e->floor_index]);
+}
+
+static void player_click_play(Editor* e, Vec2 world, bool double_click) {
+    if (e->player_floor >= 0 && e->player_floor != e->floor_index) {
+        cross_target_click(e, world, double_click);
+        return;
+    }
+    if (!e->level.player_present) {
+        player_command(e, world);
+        return;
+    }
+    /* Back on the player's floor the target marker has no job; a click here
+       returns to the queued-waypoint behaviour. */
+    clear_cross_target(e);
     if (!e->nav_ready) {
         e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
                                  PLAYER_RADIUS);
     }
     int cell = nav_cell_at_world(&e->nav, world);
-    if (!e->level.player_present) {
-        player_command(e, world);
-        return;
-    }
     if (!nav_cell_is_open(&e->nav, cell)) {
         set_status(e, true, "Click a walkable nav cell");
         return;
@@ -2247,6 +2332,256 @@ static bool stair_goal_allows(const Editor* e, const StairFlight* flight) {
     return stair_goal_window(flight, goal);
 }
 
+static void clear_cross_route(Editor* e) {
+    e->cross_route.active = false;
+    e->cross_route.link_count = 0;
+    e->cross_route.link_index = 0;
+}
+
+/* The marker and the route are separate: reaching the target clears the route
+   but keeps the marker on the target floor. */
+static void clear_cross_target(Editor* e) {
+    e->cross_target.present = false;
+    e->cross_target.floor = -1;
+    clear_cross_route(e);
+}
+
+/* The open nav cell inside a handoff box that lies furthest along the travel
+   direction, so the path ends well inside the box instead of on its edge. The
+   cell centre nearest the box centre is the fallback. */
+static int stair_entry_goal_cell(const NavGrid* nav, const StairFlight* flight) {
+    Vec2 dir = level_stair_flight_dir_vec(flight->dir);
+    Vec2 center = v2((flight->entry.min.x + flight->entry.max.x) * 0.5f,
+                     (flight->entry.min.y + flight->entry.max.y) * 0.5f);
+    int x0 = (int)floorf((flight->entry.min.x - nav->origin.x) / nav->cell);
+    int x1 = (int)floorf((flight->entry.max.x - nav->origin.x) / nav->cell);
+    int y0 = (int)floorf((flight->entry.min.y - nav->origin.y) / nav->cell);
+    int y1 = (int)floorf((flight->entry.max.y - nav->origin.y) / nav->cell);
+    int best = -1;
+    float best_along = -FLT_MAX;
+    float best_lateral = FLT_MAX;
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            if (x < 0 || y < 0 || x >= nav->cols || y >= nav->rows) continue;
+            int cell = y * nav->cols + x;
+            if (!nav_cell_is_open(nav, cell)) continue;
+            Vec2 p = nav_cell_center(nav, cell);
+            if (!rect_contains(flight->entry, p)) continue;
+            Vec2 rel = v2_sub(p, center);
+            float along = rel.x * dir.x + rel.y * dir.y;
+            float lateral = fabsf(rel.x * dir.y - rel.y * dir.x);
+            if (along > best_along + 0.0001f ||
+                (fabsf(along - best_along) <= 0.0001f &&
+                 lateral < best_lateral)) {
+                best = cell;
+                best_along = along;
+                best_lateral = lateral;
+            }
+        }
+    }
+    if (best >= 0) return best;
+    int cell = nav_cell_at_world(nav, center);
+    if (!nav_cell_is_open(nav, cell)) cell = nav_nearest_open_cell(nav, cell, 3);
+    return cell;
+}
+
+/* One smoothed A* leg with a floor tag per point. Consecutive duplicates are
+   dropped so the handoff exit can be appended directly after the entry. */
+static bool append_route_leg(const NavGrid* nav, int from_cell, int to_cell,
+                             int floor, Vec2* points, int* floors, int* count) {
+    int cells[NAV_MAX_PATH];
+    int raw = nav_find_path(nav, from_cell, to_cell, cells, NAV_MAX_PATH);
+    if (raw <= 0) return false;
+    Vec2 leg[NAV_MAX_PATH];
+    int n = nav_smooth_path(nav, cells, raw, leg, NAV_MAX_PATH);
+    if (n <= 0) return false;
+    for (int i = 0; i < n; i++) {
+        if (*count > 0 && v2_dist(points[*count - 1], leg[i]) <= 0.01f) {
+            continue;
+        }
+        if (*count >= NAV_MAX_PATH) return false;
+        points[*count] = leg[i];
+        floors[*count] = floor;
+        (*count)++;
+    }
+    return true;
+}
+
+/* Breadth-first search over the full-floor Link records. Each edge is one
+   record that starts on the floor holding it and ends on a loaded floor. The
+   first record for an unvisited floor wins, so the chain is the fewest
+   handoffs from the player's floor to the target floor. */
+static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
+                             Vec2* points, int* out_floors, int* out_count) {
+    int start_floor = e->player_floor;
+    int target_floor = e->cross_target.floor;
+    if (start_floor < 0 || target_floor < 0 || start_floor == target_floor) {
+        return false;
+    }
+    int prev_floor[FLOOR_MAX];
+    int prev_link[FLOOR_MAX];
+    for (int i = 0; i < FLOOR_MAX; i++) {
+        prev_floor[i] = -1;
+        prev_link[i] = -1;
+    }
+    int queue[FLOOR_MAX];
+    int head = 0;
+    int tail = 0;
+    queue[tail++] = start_floor;
+    prev_floor[start_floor] = start_floor;
+    while (head < tail && prev_floor[target_floor] < 0) {
+        int floor = queue[head++];
+        const Level* level = level_for_floor(e, floor);
+        if (!level) continue;
+        for (int i = 0; i < level->stair_flight_count; i++) {
+            const StairFlight* f = &level->stair_flights[i];
+            if (f->from_mid || f->to_mid) continue;
+            if (f->from_floor != floor) continue;
+            int to = f->to_floor;
+            if (to < 0 || to >= e->floor_count || to >= FLOOR_MAX) continue;
+            if (!e->floor_loaded[to]) continue;
+            if (prev_floor[to] >= 0) continue;
+            prev_floor[to] = floor;
+            prev_link[to] = i;
+            queue[tail++] = to;
+        }
+    }
+    if (prev_floor[target_floor] < 0) return false;
+
+    int chain_floor[FLOOR_MAX];
+    int chain_link[FLOOR_MAX];
+    int chain_len = 0;
+    int floor = target_floor;
+    while (floor != start_floor) {
+        if (chain_len >= FLOOR_MAX) return false;
+        chain_floor[chain_len] = prev_floor[floor];
+        chain_link[chain_len] = prev_link[floor];
+        chain_len++;
+        floor = prev_floor[floor];
+    }
+    for (int i = 0; i < chain_len / 2; i++) {
+        int j = chain_len - 1 - i;
+        int f = chain_floor[i];
+        int l = chain_link[i];
+        chain_floor[i] = chain_floor[j];
+        chain_link[i] = chain_link[j];
+        chain_floor[j] = f;
+        chain_link[j] = l;
+    }
+
+    Level* start_level = level_for_floor(e, start_floor);
+    if (!start_level || !start_level->player_present) return false;
+    Vec2 start = start_level->player_pos;
+    int count = 0;
+    for (int k = 0; k < chain_len; k++) {
+        int from_floor = chain_floor[k];
+        Level* level = level_for_floor(e, from_floor);
+        if (!level) return false;
+        int index = chain_link[k];
+        if (index < 0 || index >= level->stair_flight_count) return false;
+        const StairFlight* flight = &level->stair_flights[index];
+        if (flight->from_mid || flight->to_mid) return false;
+        if (!nav_build(&e->route_nav, level, NAV_CELL_SIZE, PLAYER_RADIUS)) {
+            return false;
+        }
+        int start_cell = nav_cell_at_world(&e->route_nav, start);
+        if (!nav_cell_is_open(&e->route_nav, start_cell)) {
+            start_cell = nav_nearest_open_cell(&e->route_nav, start_cell, 3);
+        }
+        int goal_cell = stair_entry_goal_cell(&e->route_nav, flight);
+        if (start_cell < 0 || goal_cell < 0) return false;
+        Vec2 approach;
+        int approach_cell = -1;
+        if (stair_far_end_approach(level, flight, NULL, &approach)) {
+            approach_cell = nav_cell_at_world(&e->route_nav, approach);
+            if (!nav_cell_is_open(&e->route_nav, approach_cell)) {
+                approach_cell =
+                    nav_nearest_open_cell(&e->route_nav, approach_cell, 3);
+            }
+        }
+        if (approach_cell >= 0 && approach_cell != goal_cell) {
+            if (!append_route_leg(&e->route_nav, start_cell, approach_cell,
+                                  from_floor, points, out_floors, &count)) {
+                return false;
+            }
+            start_cell = approach_cell;
+        }
+        if (!append_route_leg(&e->route_nav, start_cell, goal_cell, from_floor,
+                              points, out_floors, &count)) {
+            return false;
+        }
+        if (count >= NAV_MAX_PATH) return false;
+        links[k] = (PlannedLink){ from_floor, index, count };
+        points[count] = flight->exit;
+        out_floors[count] = flight->to_floor;
+        count++;
+        start = flight->exit;
+    }
+
+    Level* target_level = level_for_floor(e, target_floor);
+    if (!target_level) return false;
+    if (!nav_build(&e->route_nav, target_level, NAV_CELL_SIZE, PLAYER_RADIUS)) {
+        return false;
+    }
+    int start_cell = nav_cell_at_world(&e->route_nav, start);
+    if (!nav_cell_is_open(&e->route_nav, start_cell)) {
+        start_cell = nav_nearest_open_cell(&e->route_nav, start_cell, 3);
+    }
+    int goal_cell = nav_cell_at_world(&e->route_nav, e->cross_target.pos);
+    if (!nav_cell_is_open(&e->route_nav, goal_cell)) {
+        goal_cell = nav_nearest_open_cell(&e->route_nav, goal_cell, 3);
+    }
+    if (start_cell < 0 || goal_cell < 0) return false;
+    if (goal_cell != start_cell) {
+        if (!append_route_leg(&e->route_nav, start_cell, goal_cell,
+                              target_floor, points, out_floors, &count)) {
+            return false;
+        }
+    }
+    if (count >= NAV_MAX_PATH) return false;
+    points[count] = e->cross_target.pos;
+    out_floors[count] = target_floor;
+    count++;
+
+    *out_link_count = chain_len;
+    *out_count = count;
+    return true;
+}
+
+/* Starts the planned route from the player's own floor, so the sprite is
+   visible while the camera follows it through each Link. */
+static bool start_cross_route(Editor* e) {
+    if (e->player_floor < 0 || e->cross_target.floor == e->player_floor) {
+        return false;
+    }
+    PlannedLink links[FLOOR_MAX];
+    Vec2 points[NAV_MAX_PATH];
+    int floors[NAV_MAX_PATH];
+    int link_count = 0;
+    int count = 0;
+    if (!plan_cross_route(e, links, &link_count, points, floors, &count)) {
+        return false;
+    }
+    if (e->floor_index != e->player_floor) {
+        if (!enter_floor(e, e->player_floor)) return false;
+    }
+    if (!start_player_vec_path(e, points, count)) return false;
+    for (int i = 0; i < e->player_path_count; i++) {
+        e->player_path_floor[i] = floors[i];
+    }
+    clear_waypoints(e);
+    e->cross_route.active = true;
+    e->cross_route.link_count = link_count;
+    e->cross_route.link_index = 0;
+    for (int i = 0; i < link_count; i++) {
+        e->cross_route.links[i] = links[i];
+    }
+    set_status(e, false, "Walking to %s through %d Link%s",
+               FLOOR_LABELS[e->cross_target.floor], link_count,
+               link_count == 1 ? "" : "s");
+    return true;
+}
+
 /* A walk that reaches a flight's handoff zone while moving along the flight
    direction has walked the whole run. The from-floor and mid flag must match,
    so a trigger lying under the same rectangle on another floor never fires.
@@ -2264,11 +2599,36 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
         e->stair_hold = false;
     }
 
-    int hit = level_stair_flight_hit(source, e->player_floor, e->player_mid,
-                                     from, to);
-    if (hit < 0) return;
-    const StairFlight* flight = &source->stair_flights[hit];
-    if (!stair_goal_allows(e, flight)) return;
+    const StairFlight* flight = NULL;
+    bool planned_handoff = false;
+    if (e->cross_route.active) {
+        /* A planned route may only fire its current Link. The path goal lives
+           on another floor, so the same-floor goal window does not apply. */
+        int link_index = e->cross_route.link_index;
+        if (link_index < 0 || link_index >= e->cross_route.link_count) return;
+        const PlannedLink* planned = &e->cross_route.links[link_index];
+        if (planned->floor != e->player_floor) return;
+        if (planned->index < 0 || planned->index >= source->stair_flight_count) {
+            return;
+        }
+        const StairFlight* p = &source->stair_flights[planned->index];
+        if (p->from_floor != e->player_floor ||
+            p->from_mid != e->player_mid) {
+            return;
+        }
+        if (!rect_contains(p->entry, to)) return;
+        Vec2 step = v2_sub(to, from);
+        Vec2 dir = level_stair_flight_dir_vec(p->dir);
+        if (step.x * dir.x + step.y * dir.y <= 0.0001f) return;
+        flight = p;
+        planned_handoff = true;
+    } else {
+        int hit = level_stair_flight_hit(source, e->player_floor, e->player_mid,
+                                         from, to);
+        if (hit < 0) return;
+        flight = &source->stair_flights[hit];
+        if (!stair_goal_allows(e, flight)) return;
+    }
     Level* dest = level_for_floor(e, flight->to_floor);
     if (!dest) return;
 
@@ -2312,6 +2672,23 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
        floor, so stop the walk. A landing away from the crossing point moves
        the player, so follow it with the same pan as C. */
     if (v2_dist(arrival, to) > 0.01f) start_camera_pan_to_player(e);
+    if (planned_handoff) {
+        /* Keep the path and its cursor. The transition lands on the appended
+           exit point, so the walk resumes there on the new floor. */
+        e->cross_route.link_index++;
+        int exit_point =
+            e->cross_route.links[e->cross_route.link_index - 1].exit_point;
+        if (exit_point >= 0 && exit_point < e->player_path_count) {
+            e->player_path_index = exit_point;
+        }
+        e->follow_player = true;
+        e->stair_hold = true;
+        char planned_message[96];
+        stair_transition_message(planned_message, sizeof planned_message,
+                                 old_floor, to_floor, to_mid);
+        set_status(e, false, "%s", planned_message);
+        return;
+    }
     e->player_moving = false;
     e->player_pivot = false;
     e->player_path_count = 0;
@@ -2377,10 +2754,19 @@ static void update_player(Editor* e, float dt) {
            arrival tolerance can leave the player a few units short of a
            landing handoff box, so the flight never sees the final step. */
         Vec2 last = e->player_path[e->player_path_count - 1];
-        if (v2_dist(pos, last) <= 0.75f) {
+        bool arrived = v2_dist(pos, last) <= 0.75f;
+        if (arrived) {
             pos = last;
             level->player_pos = pos;
             try_stair_transition(e, level, start_pos, pos);
+            if (e->cross_route.active &&
+                e->player_path_index < e->player_path_count) {
+                return;
+            }
+        }
+        if (arrived && e->cross_route.active) {
+            clear_cross_route(e);
+            set_status(e, false, "Target reached");
         }
         e->player_moving = false;
         e->player_pivot = false;
@@ -2795,6 +3181,7 @@ static void reset_player_runtime(Editor* e) {
     e->preview_goal = -1;
     e->player_mid = false;
     e->stair_hold = false;
+    clear_cross_target(e);
 }
 
 static void new_level(Editor* e) {
@@ -3499,38 +3886,47 @@ static void draw_waypoints(const Editor* e) {
     }
 }
 
-static int append_draw_point(ImVec2* pts, int count, ImVec2 p, float min_px) {
-    if (count > 0) {
+/* Screen points plus the floor each one belongs to. A floor change splits the
+   polyline instead of bridging two documents. */
+static int append_draw_point(ImVec2* pts, int* floors, int count, ImVec2 p,
+                             int floor, float min_px) {
+    if (count > 0 && floors[count - 1] == floor) {
         float dx = p.x - pts[count - 1].x;
         float dy = p.y - pts[count - 1].y;
         if (dx * dx + dy * dy < min_px * min_px) return count;
     }
-    pts[count++] = p;
-    return count;
+    pts[count] = p;
+    floors[count] = floor;
+    return count + 1;
 }
 
 static void draw_player_path(const Editor* e) {
-    if (!e->play_mode || !e->level.player_present) return;
+    if (!e->play_mode) return;
     ImVec2 pts[NAV_MAX_PATH + 2];
+    int floors[NAV_MAX_PATH + 2];
     int count = 0;
     const float min_px = 3.0f;
+    bool player_here = e->level.player_present &&
+                       e->player_floor == e->floor_index;
     if (e->player_moving && e->player_path_count > 0) {
-        count = append_draw_point(pts, count,
-                                  world_to_screen(e, e->level.player_pos),
-                                  min_px);
-        for (int i = e->player_path_index; i < e->player_path_count; i++) {
-            count = append_draw_point(pts, count,
-                                      world_to_screen(e, e->player_path[i]),
-                                      min_px);
+        if (player_here) {
+            count = append_draw_point(pts, floors, count,
+                                      world_to_screen(e, e->level.player_pos),
+                                      e->floor_index, min_px);
         }
-    } else if (!e->player_moving && e->preview_count > 0) {
-        count = append_draw_point(pts, count,
+        for (int i = e->player_path_index; i < e->player_path_count; i++) {
+            count = append_draw_point(pts, floors, count,
+                                      world_to_screen(e, e->player_path[i]),
+                                      e->player_path_floor[i], min_px);
+        }
+    } else if (!e->player_moving && e->preview_count > 0 && player_here) {
+        count = append_draw_point(pts, floors, count,
                                   world_to_screen(e, e->level.player_pos),
-                                  min_px);
+                                  e->floor_index, min_px);
         for (int i = 0; i < e->preview_count; i++) {
-            count = append_draw_point(pts, count,
+            count = append_draw_point(pts, floors, count,
                                       world_to_screen(e, e->preview_path[i]),
-                                      min_px);
+                                      e->floor_index, min_px);
         }
     }
     if (count < 2) return;
@@ -3552,6 +3948,7 @@ static void draw_player_path(const Editor* e) {
     ImDrawFlags flags = dl->Flags;
     dl->Flags &= ~ImDrawListFlags_AntiAliasedLines;
     for (int i = 1; i < count; i++) {
+        if (floors[i - 1] != floors[i] || floors[i] != e->floor_index) continue;
         unsigned rgb = target[i] >= 0
                            ? e->player_waypoint_colors[target[i]]
                            : 0x7df0aa;
@@ -3561,6 +3958,37 @@ static void draw_player_path(const Editor* e) {
         ImDrawList_AddCircleFilled(dl, pts[i], 1.0f, col32a(rgb, 220), 0);
     }
     dl->Flags = flags;
+}
+
+/* A hollow amber diamond with a centre dot and a short label. Waypoints are
+   filled numbered squares and Link guides are cyan boxes and orange crosses,
+   so the destination reads as its own mark. */
+static void draw_cross_target(const Editor* e) {
+    if (!e->play_mode || !e->cross_target.present) return;
+    if (e->cross_target.floor != e->floor_index) return;
+    ImVec2 p = world_to_screen(e, e->cross_target.pos);
+    float r = 9.0f;
+    ImVec2 top = { p.x, p.y - r };
+    ImVec2 right = { p.x + r, p.y };
+    ImVec2 bottom = { p.x, p.y + r };
+    ImVec2 left = { p.x - r, p.y };
+    ImU32 dark = col32(0x1a1c20);
+    ImU32 col = col32(0xffd166);
+    ImDrawList* dl = igGetWindowDrawList();
+    ImDrawList_AddLineEx(dl, top, right, dark, 4.0f, 0);
+    ImDrawList_AddLineEx(dl, right, bottom, dark, 4.0f, 0);
+    ImDrawList_AddLineEx(dl, bottom, left, dark, 4.0f, 0);
+    ImDrawList_AddLineEx(dl, left, top, dark, 4.0f, 0);
+    ImDrawList_AddLineEx(dl, top, right, col, 2.0f, 0);
+    ImDrawList_AddLineEx(dl, right, bottom, col, 2.0f, 0);
+    ImDrawList_AddLineEx(dl, bottom, left, col, 2.0f, 0);
+    ImDrawList_AddLineEx(dl, left, top, col, 2.0f, 0);
+    ImDrawList_AddCircleFilled(dl, p, 2.5f, col, 0);
+    const char* label = "Target";
+    ImVec2 sz = ImFont_CalcTextSizeA(igGetFont(), 11.0f, FLT_MAX, 0.0f, label);
+    ImVec2 tp = { p.x - sz.x * 0.5f, p.y - r - sz.y - 3.0f };
+    ImDrawList_AddTextImFontPtrEx(dl, igGetFont(), 11.0f, tp, col, label, NULL,
+                                  0.0f, NULL);
 }
 
 static void draw_player(const Editor* e) {
@@ -5986,6 +6414,7 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     draw_labels(e);
     draw_player_path(e);
     draw_waypoints(e);
+    draw_cross_target(e);
     draw_player(e);
     draw_snap_indicator(e);
 
@@ -7347,6 +7776,7 @@ static void handle_shortcuts(Editor* e) {
         if (io->KeyCtrl) return;
         if (igIsKeyPressedEx(ImGuiKey_C, false)) recenter_player_camera(e);
         else if (igIsKeyPressedEx(ImGuiKey_Escape, false)) {
+            clear_cross_target(e);
             e->player_moving = false;
             e->player_path_count = 0;
             clear_waypoints(e);
@@ -7575,7 +8005,9 @@ static bool enter_floor(Editor* e, int index) {
        action changes player_floor. The pan position also persists across the
        switch; the camera recentres only when the player starts moving or C is
        pressed. */
-    if (was_play && e->player_floor == index && e->level.player_present) {
+    if (was_play) {
+        /* In play mode the viewed floor builds its own grid, so a target
+           click on another floor sees the same open cells as a hover. */
         e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
                                  PLAYER_RADIUS);
     }
