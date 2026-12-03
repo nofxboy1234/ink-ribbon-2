@@ -312,6 +312,23 @@ save_all
 check_player 3F 300 -100
 echo "PASS the 1F player reached the 3F target through two Links"
 
+echo "== switching the viewed floor does not stop a cross-floor walk =="
+key f                # restore the fit camera after the return arrival
+click 936 457        # 1F tab, player still on 3F
+click 762 297
+shot "$out-mid-target.png"
+expect_status "$out-mid-target.png" "Target set on 1F; double-click to walk"
+dclick 762 297
+click 936 409        # 2F tab while the walk runs
+collect_walk mid
+expect_walk_sequence "view switch during the walk" \
+    "Stairs down to 2F" \
+    "Stairs down to 1F" \
+    "Target reached"
+save_all
+check_player 1F 300 -100
+echo "PASS a floor switch during the walk keeps the route running"
+
 echo "== a floor set without Links reports the missing chain and keeps the marker =="
 nolink="$root/nolink"
 rm -rf "$nolink"
@@ -339,7 +356,16 @@ sleep 0.6
 shot "$out-1f-nolink-miss.png"
 expect_status "$out-1f-nolink-miss.png" "No cross-floor route to that target"
 expect_amber "$out-1f-nolink-miss.png" "48x48+738+273" 50 present
-echo "PASS a target with no Link chain keeps its marker"
+key Escape
+shot "$out-1f-nolink-esc.png"
+expect_amber "$out-1f-nolink-esc.png" "48x48+738+273" 0 absent
+click 762 297
+shot "$out-1f-nolink-again.png"
+expect_amber "$out-1f-nolink-again.png" "48x48+738+273" 50 present
+key p                # leave play mode
+shot "$out-1f-nolink-edit.png"
+expect_amber "$out-1f-nolink-edit.png" "48x48+738+273" 0 absent
+echo "PASS a target with no Link chain keeps its marker, and Esc and edit mode clear it"
 
 echo "== the route left no record and no leftover process =="
 python3 - "$root/levels" <<'PYEOF'
