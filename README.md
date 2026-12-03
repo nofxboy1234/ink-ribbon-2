@@ -3,9 +3,9 @@
 A native 2D level editor for floor-plan style maps, written in C with sokol and
 Dear ImGui. It has one look: white lines on a near-black canvas. Walls and stair
 treads draw faint, doors draw white, and nothing is filled. The only colour is
-the edit-only travel guides: a Dracula-green teleport half with its purple
-match, plus cyan stair-flight handoff boxes and orange landing crosses. The only
-tools are Select, Line, Rectangle, Door, Stairs, Label, Teleport, and Flight.
+the edit-only travel guides: loaded teleport halves, plus cyan stair-flight
+handoff boxes and orange landing crosses. The only tools are Select, Line,
+Rectangle, Door, Stairs, Label, and Link.
 
 The editor loads `levels/re2-library.lvl` (3F) on startup. That file is rebuilt
 from the reference floor plan and matches it one reference pixel per world
@@ -66,14 +66,13 @@ The built executables live in `.fibs/dist/<config>/`; `./fibs config --get` prin
 
 ## What you can do
 
-- Press 1 to 8 for Select, Line, Rectangle, Door, Stairs, Label, Teleport, and Flight. After a drawing action the editor returns to Select. Hold Q while the action completes to keep the tool.
-- Stair flights are drawn as cyan handoff boxes with a travel arrow and a floor-state label, plus an orange cross at the landing reference. The Flight tool (8) writes them, and Select moves, resizes, retargets, and deletes them. In play mode, press D to reveal them alongside the teleport guides.
-- Draw a teleport with the Teleport tool. The first drag places a Dracula-green rectangle and leaves the tool ready; the next click places a Dracula-purple match of exactly the same size on any floor. Touching either half in play mode transfers the player’s offset and heading from the source centre to the target centre, so the walk carries straight through; overlaid halves such as a stairwell produce no visible jump. The remaining route and queued waypoints translate with the player. When the halves are offset, the camera pans smoothly to the destination like C recentring; when they overlap, it stays still. Floors switch when the halves are on different levels. Each half shows its pair number in its border colour at the rectangle centre. Teleport rectangles draw in edit mode only. Esc cancels a half-finished pair.
+- Press 1 to 7 for Select, Line, Rectangle, Door, Stairs, Label, and Link. After a drawing action the editor returns to Select. Hold Q while the action completes to keep the tool.
+- Stair flights are drawn as cyan handoff boxes with a travel arrow and a floor-state label, plus an orange cross at the landing reference. The Link tool writes a pair of them, one into each floor, and Select moves, resizes, retargets, and deletes any record. In play mode, press D to reveal them alongside the teleport guides.
+- Link two existing stair runs with the Link tool (7). Click near one end of a run, switch floors with Up or Down, then click near the matching end of a run on the next floor up or down. The pair is one record on each floor, and the player walks through in the direction each record expects. The panel's Direction combo sets the first side's travel direction and defaults to the direction out of the run; the second side always points out of its run. The X/Y/Z example: 2F's Xt moving up lands on 1F's Zt, and 1F's Zt moving down lands on 2F's Xt. Esc, a tool switch, play mode, New, or Open drops a half-finished link; a floor switch keeps it. Select edits either record's box, exit, transition, and direction.
 - In edit mode the Up and Down arrow keys move between 1F, 2F, and 3F without changing the camera zoom. The order wraps: Up from 3F goes to 1F, and Down from 1F goes to 3F. In play mode, walk into a stair-flight entry in the direction of its arrow to cross the top-right switchback.
 - Drag a rectangle with the Rectangle tool. A rectangle that overlaps or shares an edge with a shape joins it. The outline is rebuilt as one closed loop, so a plus or L shaped room built from several rectangles has no interior lines and no doubled walls. A rectangle that only touches a corner starts a new shape, and a rectangle drawn fully inside another stays as a separate nested outline.
 - Hover a wall with the Door tool. A white ghost shows the door at the panel width, centred on the point projected onto the wall and snapped along it. Click to place the door. Drag either end with Select to change its length.
 - Drag a rectangle with the Stairs tool. New runs start Vertical, Smooth, and 0.00 min opacity; the run takes the panel's direction, step count, falloff, and faint/bright opacities. Flip reverses which end the tread fade starts from, and all of it is saved with the level. Drag any stair edge with Select to resize the footprint.
-- Draw a stair flight with the Flight tool (8). Pick one of the transitions the active floor allows and a travel direction in the panel, drag the handoff box, then click the landing cross. The box drag changes nothing; the exit click adds one `stair_flight` record on the active floor. On 1F the floor-to-lower-landing transition is not offered, and on 3F only that one is. Esc, another tool, another floor, play mode, or opening a level drops the draft. Select moves the box and cross together, drags an entry corner handle to resize both axes, and drags the cross alone to move the landing. The inspector changes the transition and direction. With Snap on the box is at least one grid cell; turn Snap and Snap objects off to match a handoff box that does not sit on the grid.
 - Draw walls click by click with the Line tool. Every segment is horizontal or vertical and continues from the last click. Click the first point or press Enter to close the loop; a chain whose last segment returns to the first point also closes automatically. Esc keeps the chain open; with the Q lock on, it also keeps the Line tool active instead of returning to Select.
 - Add text labels with the Label tool. The new label is selected with its inspector text field focused, so typing renames it. The panel sets the size for the next label and the inspector resizes and moves any label.
 - Press M (or tick "Marquee next drag" in the Select panel), then drag anywhere to start a marquee, including from inside a closed shape. A drag on empty canvas still starts one without arming. The Select panel's **Mode** combo defaults to **Full**, which selects every wall and object the box touches as a whole; **Partial** instead marks the crossed wall sections for cutting. A wall on the box edge counts as touched, so a box over the whole map takes every line.
@@ -82,7 +81,7 @@ The built executables live in `.fibs/dist/<config>/`; `./fibs config --get` prin
 - Lock the selected objects with L or the inspector checkbox. Locking a wall also locks the doors it hosts. Locked objects stay put while you select and edit other objects. Selecting a locked object and pressing L (or unticking the checkbox) unlocks it. A selection that contains any locked object cannot be moved, reshaped, deleted, duplicated, or edited.
 - Click to select, shift-click to add, Ctrl-click to remove. Full marquee mode, the default, selects whole labels, stairs, doors, teleports, and stair flights plus the walls the box touches. Partial mode instead marks the crossed part of every wall for cutting. Delete cuts all the marked sections in one step and still removes the selected objects. Dragging a wall edge reshapes its shape, dragging a wall corner resizes the lines that meet there, and dragging labels, stairs, teleports, or stair flights moves them together.
 - Snap to the grid and to nearby object points while placing, drawing, dragging, and reshaping. Press S for grid snapping and Shift+S for object snapping. The drawn grid follows the selected Grid size, so every line is a position objects can land on. The grid sizes are 4, 8, 16, and 32 world units, and the Snap checkbox turns grid snapping off. The Grid display section sets the grid opacity and colour; every grid line uses the same dim colour.
-- Snap to nearby wall lines and endpoints with the Snap objects checkbox. Object and grid snapping are independent, and an object target wins on the axis it lands on. Drawing tools use the same chain on their first point and preview, so Line, Rectangle, Door, Stairs, Label, Teleport, and Flight place where the preview shows.
+- Snap to nearby wall lines and endpoints with the Snap objects checkbox. Object and grid snapping are independent, and an object target wins on the axis it lands on. Drawing tools use the same chain on their first point and preview, so Line, Rectangle, Door, Stairs, and Label place where the preview shows.
 - While a drawing tool or Select is active and either Snap or Snap objects is on, a small Dracula-purple (`#bd93f9`) dot marks the snapped point the tool will use. With both toggles off there is no dot and the cursor stays free.
 - In edit mode, press **Place player** in the Player section, then click a walkable nav cell. You can also press P for play mode and click the map. At most one player exists. Once placed, each play-mode click queues a waypoint at that cell. Every waypoint draws as a numbered square in its own random Dracula palette colour, and the route leg ending at that waypoint takes the same colour. The route comes from A* over the 8-unit grid, then line-of-sight filtering and validated corner smoothing; every segment keeps the player radius clear of walls, and doorway crossings are routed through each door's centre. **double-click** executes it through the waypoints in order, removing each marker as it is reached and ending on the last waypoint. Esc clears the queue.
 - While walking, the camera follows the player at the current zoom. C recentres on the player without changing zoom. Middle-drag pans immediately, with no catch-up animation, and mouse-wheel zoom stays immediate.
@@ -144,8 +143,10 @@ else, and the camera fits the viewed floor when the player is elsewhere.
 Stair treads are ordinary walkable geometry, and the top-right switchback can
 be walked one tread at a time. Each authored flight has a handoff box at the
 landing end of its run and a required travel direction. Reaching that box while
-moving along the flight hands the player to the next floor state at the same
-world position, so there is no jump or push across the run. Walking up the
+moving along the flight hands the player to the next floor state at the
+flight's exit: a standalone flight lands on its orange cross and a linked pair
+lands on the other run's linked end. The heading is kept, and a landing away
+from the crossing point pans the camera like C. Walking up the
 northbound flight on 1F therefore reaches the half landing at its top; walking
 south down the adjoining flight reaches 2F, and the same pair repeats from 2F
 to 3F. The return trip uses the opposite flights, so the player can travel 1F,
@@ -160,13 +161,16 @@ floor. The west stairwell, main-hall flights, library
 stair, and other east flights stay ordinary movement. **Place player** in edit
 mode moves ownership to the current floor.
 
-The Flight tool (8) writes these records. The active floor owns the start
-state, so the panel offers only the transitions that floor allows: floor to
-upper half landing, upper half landing to next floor, floor to lower half
-landing, and upper half landing to this floor. 1F drops the third and 3F keeps
-only the third. Drag the handoff box, then click the landing cross; the box
-alone does not touch the level. The saved record is the same `StairFlight` the
-play handoff reads.
+The Link tool (7) writes these records. It links two existing stair runs at
+chosen ends, one on each of two neighbouring floors. The first click stores the
+run end on the Editor only; a floor switch keeps that draft, while Esc, a tool
+switch, play mode, New, and Open drop it. The second click writes two one-way
+`StairFlight` records, one into each floor's `Level`. Both entry boxes are the
+run width across and 8 units along, centred on the run end, and each record's
+exit is the other run's linked end. The first side uses the panel's Direction;
+the second side points out of its run. The active side is selected when the
+pair commits. Select then edits either record's box, exit, transition, and
+direction, and deleting one side leaves the other on its floor.
 
 Reference linework that should draw without blocking movement is stored as a
 detail wall: an optional seventh field `1` on a `wall` record. The 1F balcony
@@ -177,19 +181,24 @@ and are editable; they are simply skipped by collision and A*.
 Teleport halves are stored as `teleport <link> <green> <x0> <y0> <x1> <y1>`.
 Positive link ids are shared by the green and purple halves, which may live in
 different floor files. `green` is 1 for the green half and 0 for the purple
-half.
+half. The editor no longer creates these records; loaded pairs still draw and
+play.
 
 Stair flights are stored as
 `stair_flight <from_floor> <from_mid> <to_floor> <to_mid> <dir> <x0> <y0> <x1> <y1> <exit_x> <exit_y>`.
 Floor indices run 0 for 1F to 2 for 3F, and a `mid` flag of 1 means the half
 landing between that floor and the next one up. `dir` is 0 north, 1 east,
 2 south, 3 west. The entry box is the handoff gate at the landing end of the
-run; reaching it while moving in `dir` changes the floor state without moving
-the player. The exit point is the landing reference drawn as the orange cross.
-Each flight lives in the document that owns its `from` state: mid-to-upper
-flights therefore live on the lower floor, while upper-to-mid flights live on
-the upper floor. The Flight tool writes this record, and Select edits its box,
-landing cross, transition, and direction.
+run; reaching it while moving in `dir` changes the floor state and moves the
+player to the exit. The exit point is the landing reference drawn as the orange
+cross, and for a Link record it is the other run's linked end. Each flight
+lives in the document that owns its `from` state: mid-to-upper flights
+therefore live on the lower floor, while upper-to-mid flights live on the upper
+floor. The Link tool writes one record on each side of a link, and Select edits
+the box, exit, transition, and direction. The format and its version are
+unchanged: teleport and stair-flight records still load and play, but the
+editor no longer authors teleports, and a link adds no link id, group record,
+or save-version bump.
 
 Level files may carry navigation-only openings as a sixth door field:
 `door 0 <wall> <t> <width> 1`. The reference has archways and open room passages
@@ -201,10 +210,11 @@ or write `0`. Older files with five fields still load.
 
 | Input | Action |
 | --- | --- |
-| 1, 2, 3, 4, 5, 6, 7, 8 | Select, Line, Rectangle, Door, Stairs, Label, Teleport, Flight. Select is the default |
+| 1, 2, 3, 4, 5, 6, 7 | Select, Line, Rectangle, Door, Stairs, Label, Link. Select is the default |
 | Up / Down | Next higher / next lower floor in edit mode, wrapping 3F to 1F and 1F to 3F |
 | Q | Toggle keeping the active drawing tool after an action |
 | Left click | Use the active tool |
+| Click a run end with Link | Store the first end; switch floors, then click the matching end to write the pair |
 | Click a 3F / 2F / 1F tab | Switch floors in edit or play mode |
 | N | Show or hide the navigable nav cells in edit mode |
 | Shift plus left click | Add an object to the selection |
@@ -305,19 +315,21 @@ The player graphic is authored in `assets/player.svg`, rasterised with Krita to
 ./fibs verify
 ```
 
-`./fibs verify` rebuilds, runs the core tests, loads a legacy level with a fill, a room polygon, and a coloured door, then drives the real X11 window with xdotool. It checks that the fill is ignored, the wall is faint, the door is white, and the eight tool buttons activate in order. It draws two overlapping rectangles and checks from the saved file that one shape holds exactly the eight boundary walls with no interior lines, then reloads that file and compares every wall record. It hovers a wall and checks the ghost and the placed white door, then proves that the tool returned to Select and that the Q lock keeps it. It places a stair, checks the saved flip flag, and toggles the flag from the inspector. It draws a stair flight with the Flight tool, checks the saved floor pair, direction, box, and landing cross, then reloads the file and checks the record again.
+`./fibs verify` rebuilds, runs the core tests, loads a legacy level with a fill, a room polygon, and a coloured door, then drives the real X11 window with xdotool. It checks that the fill is ignored, the wall is faint, the door is white, and the seven tool buttons activate in order, with key 8 as no tool. It draws two overlapping rectangles and checks from the saved file that one shape holds exactly the eight boundary walls with no interior lines, then reloads that file and compares every wall record. It hovers a wall and checks the ghost and the placed white door, then proves that the tool returned to Select and that the Q lock keeps it. It places a stair, checks the saved flip flag, and toggles the flag from the inspector.
 
-`./fibs verify` starts with the core-test gate. At this head `./fibs test` reports 540 passes and two pre-existing `test_floors` failures, `every stairwell is reachable on foot` and `every 2F stair registers with a neighbouring floor`, so the full script stops there. The window checks below were recorded from a temporary copy with only that gate skipped. A recorded run:
+`tools/verify_link.sh` is the floor-set check. It copies the shipped `levels/*.lvl` to a temporary directory, adds a player at the foot of a 1F run, links a 1F run end to a different 2F run end, and checks the two one-way records. It then walks the player through the pair with the real play loop and checks the floor change and the landing on the linked end. It also checks that Esc, a tool switch, play mode, New, and Open drop a draft, that a floor switch keeps it, and that an old standalone top-right flight still lands on its orange cross.
+
+`./fibs verify` starts with the core-test gate. At this head `./fibs test` reports 540 passes and two pre-existing `test_floors` failures, `every stairwell is reachable on foot` and `every 2F stair registers with a neighbouring floor`, so the full script stops there. The window checks below were recorded from a temporary copy with only that gate skipped, and `tools/verify_link.sh` was run from the working tree. A recorded run:
 
 ```text
 PASS build without warnings
 SKIP core tests for this temporary copy (two pre-existing test_floors failures)
 PASS empty room (040404), faint wall (max 0.212083), white door (max 0.94902)
 PASS save writes fill 0, door colour 0, and no room record
-== eight tools on keys 1 to 8 ==
-eight tool buttons, one active per key
-PASS eight tools activate in order on keys 1 to 8
-PASS key 9 is not a tool
+== seven tools on keys 1 to 7 ==
+seven tool buttons, one active per key
+PASS seven tools activate in order on keys 1 to 7
+PASS key 8 is not a tool
 PASS the tool returned to Select after the rectangle action
 one shape, eight boundary walls, exact union area
 PASS two overlapping rectangles are one eight-wall shape with no interior lines
@@ -329,14 +341,7 @@ PASS Q lock lights, holds the Door tool, and the next unheld action switches
 PASS a stair drag uses the panel direction, steps, flip, and the Smooth/0.00/0.68 defaults
 PASS the tool returned to Select after the stair action
 PASS the stair flip flag persists in the level
-one 1F to upper landing flight, north, at the dragged box and clicked cross
-PASS the Flight tool writes the expected handoff record
-the reloaded flight keeps its floor pair, direction, and box
-PASS the flight survives save, open, and save
-== a small flight box moves from its centre and resizes from a corner ==
-PASS a small flight box moves from its centre
-PASS a flight corner resizes the box and leaves the exit alone
-PASS focus loss survived (rss=128988 KB)
+PASS focus loss survived (rss=128784 KB)
 PASS Ctrl+D duplicates the selected shape at one grid offset
 PASS a marquee marks the crossed section, Delete splits the wall, the inside door goes and the outside door keeps its centre
 PASS a shift marquee adds a second section and Delete cuts both on one wall
@@ -345,10 +350,11 @@ PASS a corner drag moves the shared endpoint on both walls and keeps the shape c
 PASS Esc restores the corner snapshot
 PASS a marquee Delete removes a label and a stair and cuts the crossed sections
 PASS no leftover processes
-ALL EIGHT-TOOL CHECKS PASSED
+ALL SEVEN-TOOL CHECKS PASSED
+```
 ```
 
-The script assumes a 1280x800 window and the default panel widths, and it uses its own Xvfb display. Screenshots land in `/tmp/ink-ribbon-six-*.png`.
+Both scripts assume a 1280x800 window and the default panel widths, and each uses its own Xvfb display. `tools/verify.sh` screenshots land in `/tmp/ink-ribbon-six-*.png`; `tools/verify_link.sh` writes `/tmp/ink-ribbon-link-*.png`.
 
 ## Project layout
 
@@ -364,6 +370,7 @@ The script assumes a 1280x800 window and the default panel widths, and it uses i
 | `src/geom.c` | vectors, snapping, segment and polygon math |
 | `tests/test_level.c` | headless checks for the core |
 | `tools/verify.sh` | end-to-end X11 check with pixel and coordinate evidence |
+| `tools/verify_link.sh` | floor-set Link check: pair authoring, walk-through arrival, draft lifetime |
 | `tools/shot.sh` | build, launch, drive, screenshot |
 | `tools/xvfb.sh` | private X display, per-run process tags, cleanup |
 | `tools/focus_drop.py` | drop X focus the way switching windows does |
@@ -386,6 +393,8 @@ Only `main.c` and `editor.c` include sokol or ImGui headers. The `test_level` ta
 - Group drag moves walls, labels, stairs, teleports, and stair flights. Doors follow their host walls, so a selected door whose wall is not selected stays put. A single selected door slides along its wall instead.
 - Locks are session-only. They are not written to the level file and are cleared by opening or creating a level.
 - Stair flights are not duplicated, copied, or pasted. A flight-only Ctrl+D or Ctrl+C reports that. A flight stores no locked field, so the lock checkbox is hidden while a flight is selected and L reports that flights have no lock state.
+- Teleport records and stair-flight records still load and play, but the editor no longer authors either one. A Link is two one-way `StairFlight` records, one per floor, with no link id, no new record type, and no save-version change.
+- A Link stores the run end as coordinates. Moving or resizing the run later does not move the record; edit its entry box and exit with Select.
 - The editor was tested on Linux and X11 only.
 
 ## Third party
