@@ -87,6 +87,13 @@ print("the 2F boxes 312..328 and 328..344 touch but do not overlap")
 PYEOF
 echo "PASS the shipped levels hold the four fresh Links"
 
+echo "== the teleport editor surface is gone =="
+if grep -qE "SEL_TELEPORT|HIT_TELEPORT|inspector_teleport|draw_teleports_level|teleport_hold" src/editor.c; then
+    echo "FAIL the teleport editor surface is still in src/editor.c"
+    exit 1
+fi
+echo "PASS the teleport selection, hit test, draw, and inspector are absent"
+
 xvfb_start
 pid=""
 cleanup() {
