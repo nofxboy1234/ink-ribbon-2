@@ -49,8 +49,9 @@ explicit min-corner box, so its edges can be dragged, and `dir`, `steps`, the
 fade-end flag, the falloff curve, and the faint/bright end opacities are stored
 fields rather than derived UI state.
 
-A teleport half is a rectangle, a positive shared `link`, and a `green` role. The first half is dragged; its width and height become the template for the purple match, which is placed with one click.
-Both floors of a pair carry the same link but opposite roles. Each floor stores
+A teleport half is a rectangle, a positive shared `link`, and a `green` role.
+Both floors of a pair carry the same link but opposite roles. The editor no
+longer authors halves; loaded pairs keep their shape and still play. Each floor stores
 its own halves, so a link may span floor files. The editor draws them only in
 edit mode: green `#50fa7b` for the first half and purple `#bd93f9` for its
 match. In play mode the rectangles are invisible and act as trigger volumes;
@@ -142,7 +143,7 @@ A stair run is ordinary walkable geometry. Walking over its treads alone never
 changes floors. The top-right switchback adds an explicit `StairFlight` layer on
 top of the two tread rectangles: a directed segment with a `from` floor state,
 a `to` floor state, a handoff box at the landing end, a required travel
-direction, and an `exit` landing reference. The two flights of one dog-leg meet
+direction, and an `exit` arrival point. The two flights of one dog-leg meet
 at a half landing, represented by a `mid` flag instead of a separate level
 document. `Editor.player_mid` records that the marker is on the half landing
 above `player_floor`, and the marker stays in that lower floor's `Level`, so no
@@ -153,13 +154,14 @@ floor, while the upper-to-mid flight lives on the upper floor.
 The handoff box sits at the far end of the run, not at its foot. The player can
 walk onto any tread, stop, turn around, or walk back out; only reaching the
 landing-end box while moving in the flight direction changes the floor state.
-The handoff keeps the player's current world position, so switching documents
-at the top or bottom landing produces no visible jump and no camera pan. The
-destination is chosen by the `from` state and the specific box, so the
-northbound handoff of the left flight climbs, the northbound handoff of the
-right flight descends, and the two southbound boxes choose between the lower
-and upper destination. A movement direction check rejects a sideways step or a
-walk out of the flight. A handoff only fires when the path's current goal lies
+The handoff moves the player to the record's `exit`, which is the orange cross
+for a standalone flight and the other run's linked end for a Link pair. The
+heading is kept. A landing away from the crossing point starts the same smooth
+camera pan as C. The destination is chosen by the `from` state and the specific
+box, so the northbound handoff of the left flight climbs, the northbound
+handoff of the right flight descends, and the two southbound boxes choose
+between the lower and upper destination. A movement direction check rejects a
+sideways step or a walk out of the flight. A handoff only fires when the path's current goal lies
 in that flight's landing window: the handoff box plus the clear landing just
 beyond it in the travel direction. A path crossing another flight's window on
 its way to a same-floor target is ignored. When the player clicks inside a
@@ -171,18 +173,33 @@ player leaves every handoff box, so a landing trigger cannot fire the opposite
 flight immediately. This is what connects 1F, 2F, and 3F at the top-right
 stairwell; all other stair runs remain ordinary walkable geometry.
 
-The Flight tool writes those records. The active floor owns the start state, so
-the tool offers four transitions relative to F: floor to upper half landing,
-upper half landing to next floor, floor to lower half landing, and upper half
-landing to this floor. The panel filters them with `level_stair_flight_valid`,
-the same rule that `level_add_stair_flight`, `level_set_stair_flight`, and load
-use, so 1F drops the lower-landing transition and 3F keeps only that one.
-Placement is two steps. A `GESTURE_FLIGHT_DRAW` drag sets an Editor-owned draft
-box, and the landing cross click calls `level_add_stair_flight` once. Nothing
-enters the level before that click. The setter validates the whole record and
-assigns it in place, the move shifts entry and exit by one delta, and
-`StairFlight` itself does not change, so the save format and the play-mode
-handoff are untouched.
+The Link tool writes those records, and loaded files may still carry flights
+written by the removed Flight tool. One Link action joins two existing stair
+runs at chosen ends, one on each of two neighbouring floors, and writes two
+one-way `StairFlight` records, one into each floor's `Level`. `StairFlight` is
+reused unchanged: there is no link id, no group record, no new record type, and
+no save-version bump. The two records are the link.
+
+A run end is the centre of the run rectangle's end edge. For a vertical run the
+min end is `min.y` and the max end is `max.y`; for a horizontal run they are
+`min.x` and `max.x`. `link_run_end_at` requires the click inside the run
+rectangle inflated by `LINK_END_TOL` (16 world units) and within the same
+tolerance of the nearer end point, then derives the outward direction.
+
+Placement is two steps. The first click stores an Editor-owned `LinkDraft` with
+the floor, run rectangle, linked end point, end side, and outward direction.
+Nothing enters a level. Because the draft is Editor state rather than level
+state, a floor switch keeps it, while Esc, a tool switch, play mode, New, and
+Open drop it. The second click builds both entry boxes from the run width and
+`LINK_ENTRY_DEPTH` (8 world units), calls `level_add_stair_flight` once per
+floor, and commits both floor histories. The first side uses the panel's
+direction; the second side always points outward from its run. Each record's
+`exit` is the other run's linked end, so the walk lands on the other side.
+
+The flight inspector keeps the four half-landing presets and adds `Floor to
+next floor` and `Floor to previous floor`, so a Link record matches a preset
+instead of `Custom`. The inspector still edits the box, exit, transition, and
+direction. Deleting one side leaves the other on its floor.
 
 The player marker is owned by one floor (`Editor.player_floor`) and stored only
 in that floor's `Level`. Switching the viewed floor only swaps documents; it
@@ -224,12 +241,15 @@ files still load.
 
 ## Fixed interaction choices
 
-The shipped UI has eight tools: Select, Line, Rectangle, Door, Stairs, Label,
-Teleport, and Flight, on keys 1 to 8, with Select as the default. A completed drawing action returns
-the tool to Select unless the Q lock is on. The Q lock row in the left panel
-shows the locked state. `Esc` keeps a locked drawing tool active. One action is a closed chain, a completed rectangle, stair, or flight
-drag plus its landing cross click, a placed door, or a placed label. An open
-chain is not an action.
+The shipped UI has seven tools: Select, Line, Rectangle, Door, Stairs, Label,
+and Link, on keys 1 to 7, with Select as the default. A completed drawing
+action returns the tool to Select unless the Q lock is on. The Q lock row in
+the left panel shows the locked state. `Esc` keeps a locked drawing tool
+active. One action is a closed chain, a completed rectangle or stair, a placed
+door, a placed label, or a complete Link pair. An open chain is not an action.
+The Teleport and Flight authoring tools were removed: their records, play
+handoffs, inspector, and Select editing stay, but their keys, panels, gestures,
+previews, and drafts are gone.
 
 The Rectangle tool follows the Snap setting on press, preview, and release.
 The Door tool replaced the
@@ -288,6 +308,9 @@ active and either snap toggle is on.
   traversal, and one cascade.
 - Command-delta undo. More code, more inverses, no benefit at this document
   size.
+- A link id or grouped link record. It would need a new record type, a save
+  format change, and a mate finder. Two one-way `StairFlight` records already
+  express the link, and each side stays editable on its own floor.
 
 ## Tradeoffs
 
