@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# End-to-end check for the Link tool on a real floor set, plus the existing
-# top-right flight handoff. The shipped levels are copied to a temporary
-# directory so the check never edits the working tree.
+# End-to-end check for the Link tool on the shipped three-floor set and on
+# temporary copies of it. The shipped levels are never edited: every session
+# that writes runs in its own copy under /tmp.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export XVFB_WIDTH=1280
@@ -9,16 +9,12 @@ export XVFB_HEIGHT=800
 . tools/xvfb.sh
 
 out=/tmp/ink-ribbon-link
-tmp=/tmp/ink-ribbon-link-levels
+root=/tmp/ink-ribbon-link-$$
+rm -rf "$root"
 rm -f "$out"-*.png
-rm -rf "$tmp"
-mkdir -p "$tmp/standalone/levels" "$tmp/link/levels"
-cp levels/*.lvl "$tmp/standalone/levels/"
-cp levels/*.lvl "$tmp/link/levels/"
-# The player starts at the foot of the same vertical run on 1F. The Link tool
-# and the old standalone flight both answer a northbound walk from here.
-printf 'player 320.000 -96.000 0.0000\n' >>"$tmp/standalone/levels/re2-library-1f.lvl"
-printf 'player 320.000 -96.000 0.0000\n' >>"$tmp/link/levels/re2-library-1f.lvl"
+mkdir -p "$root"/create/levels "$root"/draft/levels "$root"/inspect/levels \
+         "$root"/walk-1f/levels "$root"/walk-2f-a/levels \
+         "$root"/walk-2f-b/levels "$root"/walk-3f/levels
 
 echo "== build =="
 if ! ./fibs build editor >/tmp/ink-ribbon-link-build.log 2>&1; then
@@ -34,6 +30,62 @@ fibs_config=$(./fibs config --get)
 editor_bin="$(pwd)/.fibs/dist/$fibs_config/editor"
 echo "PASS build without warnings"
 
+echo "== the shipped levels hold the four fresh Links =="
+python3 - <<'PYEOF'
+import sys
+
+def records(path):
+    return [line.split() for line in open(path) if line.startswith("stair_flight ")]
+
+def player(path):
+    rows = [line.split() for line in open(path) if line.startswith("player ")]
+    return rows
+
+one = records("levels/re2-library-1f.lvl")
+two = records("levels/re2-library-2f.lvl")
+three = records("levels/re2-library.lvl")
+want_one = [["stair_flight", "0", "0", "1", "0", "0",
+             "312.000", "-132.000", "328.000", "-124.000",
+             "336.000", "-129.500"]]
+want_two = [["stair_flight", "1", "0", "0", "0", "0",
+             "328.000", "-133.500", "344.000", "-125.500",
+             "320.000", "-128.000"],
+            ["stair_flight", "1", "0", "2", "0", "0",
+             "312.000", "-132.000", "328.000", "-124.000",
+             "336.000", "-129.500"]]
+want_three = [["stair_flight", "2", "0", "1", "0", "0",
+               "328.000", "-133.500", "344.000", "-125.500",
+               "320.000", "-128.000"]]
+for name, got, want in (("1F", one, want_one), ("2F", two, want_two),
+                        ("3F", three, want_three)):
+    if got != want:
+        print(f"{name} Link records are {got}, want {want}")
+        raise SystemExit(1)
+if not player("levels/re2-library.lvl"):
+    print("the shipped player is missing from 3F")
+    raise SystemExit(1)
+if player("levels/re2-library-1f.lvl") or player("levels/re2-library-2f.lvl"):
+    print("a player record sits on 1F or 2F")
+    raise SystemExit(1)
+# The two sides of a pair never share a floor, and the two 2F entry boxes
+# (A reverse at 328..344 and B forward at 312..328) only touch, never overlap.
+for rows, floor in ((one, 0), (two, 1), (three, 2)):
+    for row in rows:
+        if int(row[1]) != floor or int(row[3]) == floor:
+            print("a Link side is stored on the wrong floor:", row)
+            raise SystemExit(1)
+left = [row for row in two if row[6:8] == ["312.000", "-132.000"]]
+right = [row for row in two if row[6:8] == ["328.000", "-133.500"]]
+if len(left) != 1 or len(right) != 1:
+    print("the 2F entries are not the two expected boxes")
+    raise SystemExit(1)
+if float(left[0][8]) > float(right[0][6]):
+    print("the two 2F entry boxes overlap")
+    raise SystemExit(1)
+print("two pairs, four northbound one-way records, 3F player kept")
+PYEOF
+echo "PASS the shipped levels hold the four fresh Links"
+
 xvfb_start
 pid=""
 cleanup() {
@@ -43,6 +95,7 @@ cleanup() {
     _release_display
     test_reap
     _run_unregister
+    rm -rf "$root"
 }
 trap cleanup EXIT INT TERM HUP
 
@@ -76,7 +129,8 @@ stop_editor() {
 }
 
 key() { xdotool key --clearmodifiers "$1"; sleep 0.35; }
-click() { xdotool mousemove --sync $((WX + $1)) $((WY + $2)) click 1; sleep 0.35; }
+click() { xdotool mousemove --sync $((WX + $1)) $((WY + $2)); sleep 0.15; xdotool click 1; sleep 0.6; }
+hover() { xdotool mousemove --sync $((WX + $1)) $((WY + $2)); sleep 0.6; }
 dclick() {
     xdotool mousemove --sync $((WX + $1)) $((WY + $2))
     xdotool click --repeat 2 --delay 120 1
@@ -95,6 +149,16 @@ open_level() {
     xdotool keyup ctrl; sleep 0.1
     xdotool type --clearmodifiers --delay 20 "$path"; sleep 0.3
     xdotool key --clearmodifiers Return; sleep 0.8
+}
+# Count pixels of one guide colour in a crop of a screenshot.
+pixel_count() {
+    convert "$1" -crop "$2" +repage txt: 2>/dev/null |
+        awk -F'[(),]' -v mode="$3" '/srgb/ {
+            r=$3+0; g=$4+0; b=$5+0
+            if (mode == "cyan" && b-r>60 && g-r>60 && b>120) c++
+            if (mode == "purple" && r>160 && r<220 && g>120 && g<180 && b>220) c++
+            if (mode == "orange" && r>200 && g>130 && b<180 && r-b>60 && g-b>30) c++
+        } END { print c+0 }'
 }
 # Count the cyan "First end on ..." pixels in the Link panel. The crop only
 # covers that line, so a non-zero count means a draft is shown.
@@ -117,50 +181,54 @@ expect_draft() {
         exit 1
     fi
 }
+# OCR the right inspector panel.
+inspector_text() {
+    convert "$1" -crop 300x560+980+23 +repage -resize 250% \
+        -colorspace gray -auto-level "$1.panel.png"
+    tesseract "$1.panel.png" stdout --psm 6 2>/dev/null | tr -d '\r'
+}
+expect_inspector() {
+    local file=$1
+    local text=$2
+    local got
+    got=$(inspector_text "$file")
+    if ! printf '%s' "$got" | grep -qF "$text"; then
+        echo "FAIL the inspector in $file does not show '$text'"
+        printf '%s\n' "$got"
+        exit 1
+    fi
+}
+expect_no_inspector() {
+    local file=$1
+    local text=$2
+    local got
+    got=$(inspector_text "$file")
+    if printf '%s' "$got" | grep -qiF "$text"; then
+        echo "FAIL the inspector in $file still shows '$text'"
+        printf '%s\n' "$got"
+        exit 1
+    fi
+}
 
-echo "== the old standalone 1F flight still hands off on its exit =="
-start_editor "$tmp/standalone"
-key Down; key Down   # 3F -> 2F -> 1F
-key p
-shot "$out-standalone-before.png"
-dclick 778 276
-shot "$out-standalone-after.png"
-save_all
-stop_editor
-python3 - "$tmp/standalone/levels/re2-library-1f.lvl" \
-         "$tmp/standalone/levels/re2-library-2f.lvl" "$out-standalone-after.png" <<'PYEOF'
-import sys
-f1, f2, shot = sys.argv[1], sys.argv[2], sys.argv[3]
-players = [l.split() for l in open(f1) if l.startswith("player ")]
-if len(players) != 1:
-    print("the 1F floor no longer owns one player after the old flight"); raise SystemExit(1)
-x, y = float(players[0][1]), float(players[0][2])
-if abs(x - 332.0) > 0.01 or abs(y + 140.0) > 0.01:
-    print(f"the old flight landed at {(x, y)}, not its exit (332, -140)"); raise SystemExit(1)
-if any(l.startswith("player ") for l in open(f2)):
-    print("the old flight moved the player marker to 2F"); raise SystemExit(1)
-print("the old 1F flight handed off and landed on its orange cross")
-PYEOF
-echo "PASS the old standalone flight still hands off on its exit"
-
-echo "== Link writes one one-way record into each floor =="
-base1=$(grep -c '^stair_flight ' "$tmp/link/levels/re2-library-1f.lvl")
-base2=$(grep -c '^stair_flight ' "$tmp/link/levels/re2-library-2f.lvl")
-start_editor "$tmp/link"
+echo "== the Link tool writes one one-way record into each floor =="
+cp levels/*.lvl "$root/create/levels/"
+base1=$(grep -c '^stair_flight ' "$root/create/levels/re2-library-1f.lvl")
+base2=$(grep -c '^stair_flight ' "$root/create/levels/re2-library-2f.lvl")
+start_editor "$root/create"
 key Down; key Down   # 3F -> 2F -> 1F
 key 7
-click 778 276
-shot "$out-draft.png"
-expect_draft "$out-draft.png" set
+click 778 276        # 1F left run top end
+shot "$out-create-draft.png"
+expect_draft "$out-create-draft.png" set
 key Up
-shot "$out-draft-2f.png"
-expect_draft "$out-draft-2f.png" set
-click 778 306
-shot "$out-linked.png"
+shot "$out-create-second.png"
+expect_draft "$out-create-second.png" set
+click 778 306        # 2F left run bottom end
+shot "$out-create-linked.png"
 save_all
 stop_editor
-python3 - "$tmp/link/levels/re2-library-1f.lvl" \
-         "$tmp/link/levels/re2-library-2f.lvl" "$base1" "$base2" <<'PYEOF'
+python3 - "$root/create/levels/re2-library-1f.lvl" \
+         "$root/create/levels/re2-library-2f.lvl" "$base1" "$base2" <<'PYEOF'
 import sys
 f1, f2, base1, base2 = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 one = [l.split() for l in open(f1) if l.startswith("stair_flight ")]
@@ -168,54 +236,230 @@ two = [l.split() for l in open(f2) if l.startswith("stair_flight ")]
 if len(one) != base1 + 1 or len(two) != base2 + 1:
     print(f"flight counts are {len(one)} and {len(two)}, want {base1 + 1} and {base2 + 1}")
     raise SystemExit(1)
-# 1F top end to 2F bottom end. The first side travels north, the second south.
-want1 = ["0", "0", "1", "0", "0",
+want1 = ["stair_flight", "0", "0", "1", "0", "0",
          "312.000", "-132.000", "328.000", "-124.000", "320.000", "-92.000"]
-want2 = ["1", "0", "0", "0", "2",
+want2 = ["stair_flight", "1", "0", "0", "0", "2",
          "312.000", "-96.000", "328.000", "-88.000", "320.000", "-128.000"]
-if one[-1] != ["stair_flight"] + want1:
-    print("the 1F side is wrong:", " ".join(one[-1])); raise SystemExit(1)
-if two[-1] != ["stair_flight"] + want2:
-    print("the 2F side is wrong:", " ".join(two[-1])); raise SystemExit(1)
+if one[-1] != want1:
+    print("the new 1F side is wrong:", " ".join(one[-1])); raise SystemExit(1)
+if two[-1] != want2:
+    print("the new 2F side is wrong:", " ".join(two[-1])); raise SystemExit(1)
 print("one one-way record on each floor, opposite floor pairs and directions")
 PYEOF
-echo "PASS Link writes the two one-way records"
+echo "PASS the Link tool writes the two one-way records"
 
-echo "== the player walks the link and lands on the other exit =="
-start_editor "$tmp/link"
-key Down; key Down   # 3F -> 2F -> 1F
+echo "== the Link hover shows the exact run end, and the inspector reads Link =="
+cp levels/*.lvl "$root/inspect/levels/"
+start_editor "$root/inspect"
+key Down; key Down   # 1F
+key 7
+hover 778 276
+shot "$out-hover.png"
+hover 600 400
+shot "$out-hover-away.png"
+python3 - "$out-hover.png" "$out-hover-away.png" <<'PYEOF'
+import subprocess, sys
+def count(path, crop, mode):
+    out = subprocess.check_output(["convert", path, "-crop", crop, "+repage", "txt:"],
+                                  stderr=subprocess.DEVNULL).decode()
+    n = 0
+    for line in out.splitlines():
+        if line.startswith("#") or "srgb" not in line:
+            continue
+        rgb = line.split("(")[-1].split(")")[0].split(",")
+        r, g, b = (int(v) for v in rgb[:3])
+        if mode == "cyan" and b - r > 60 and g - r > 60 and b > 120:
+            n += 1
+        if mode == "purple" and 160 < r < 220 and 120 < g < 180 and b > 220:
+            n += 1
+    return n
+p1 = count(sys.argv[1], "44x40+756+256", "purple")
+p2 = count(sys.argv[2], "44x40+756+256", "purple")
+if p1 < 4:
+    print(f"the snap dot is missing from the run end ({p1} purple pixels)")
+    raise SystemExit(1)
+if p2 != 0:
+    print(f"the snap dot followed the raw cursor ({p2} purple pixels)")
+    raise SystemExit(1)
+print(f"the purple snap dot sits on the run end ({p1} pixels)")
+PYEOF
+key s
+key shift+s
+hover 818 448
+shot "$out-hover-nosnap.png"
+hover 600 400
+shot "$out-hover-nosnap-away.png"
+python3 - "$out-hover-nosnap.png" "$out-hover-nosnap-away.png" <<'PYEOF'
+import subprocess, sys
+def count(path, crop):
+    out = subprocess.check_output(["convert", path, "-crop", crop, "+repage", "txt:"],
+                                  stderr=subprocess.DEVNULL).decode()
+    n = 0
+    for line in out.splitlines():
+        if line.startswith("#") or "srgb" not in line:
+            continue
+        rgb = line.split("(")[-1].split(")")[0].split(",")
+        r, g, b = (int(v) for v in rgb[:3])
+        if b - r > 60 and g - r > 60 and b > 120:
+            n += 1
+    return n
+near = count(sys.argv[1], "44x40+796+428")
+away = count(sys.argv[2], "44x40+796+428")
+if near < 10:
+    print(f"the hover box is missing with both snap toggles off ({near} cyan pixels)")
+    raise SystemExit(1)
+if away != 0:
+    print(f"the hover box followed the raw cursor ({away} cyan pixels)")
+    raise SystemExit(1)
+print(f"the hover box shows with both snap toggles off ({near} cyan pixels)")
+PYEOF
+key 1
+click 778 275        # select the 1F A forward record
+shot "$out-inspector-a.png"
+expect_inspector "$out-inspector-a.png" "Link"
+expect_inspector "$out-inspector-a.png" "Link 1 of 1"
+expect_inspector "$out-inspector-a.png" "Entry 312.0, -132.0"
+expect_inspector "$out-inspector-a.png" "Exit 336.0, -129.5"
+expect_inspector "$out-inspector-a.png" "Switch to the other side"
+expect_no_inspector "$out-inspector-a.png" "Teleport"
+click 1060 277      # Switch to the other side
+shot "$out-inspector-b.png"
+expect_inspector "$out-inspector-b.png" "Link 1 of 2"
+expect_inspector "$out-inspector-b.png" "Entry 328.0, -133.5"
+expect_inspector "$out-inspector-b.png" "Exit 320.0, -128.0"
+expect_inspector "$out-inspector-b.png" "Floors 2F to 1F"
+echo "PASS the Link hover indicator and the Link inspector"
+
+echo "== a record's exit cross draws on its landing floor only =="
+key Escape
+key Down   # 2F -> 1F
+hover 600 400
+shot "$out-1f-arrivals.png"
+python3 - "$out-1f-arrivals.png" <<'PYEOF'
+import subprocess, sys
+def orange(path, crop):
+    out = subprocess.check_output(["convert", path, "-crop", crop, "+repage", "txt:"],
+                                  stderr=subprocess.DEVNULL).decode()
+    n = 0
+    for line in out.splitlines():
+        if line.startswith("#") or "srgb" not in line:
+            continue
+        rgb = line.split("(")[-1].split(")")[0].split(",")
+        r, g, b = (int(v) for v in rgb[:3])
+        if r > 200 and g > 130 and b < 180 and r - b > 60 and g - b > 30:
+            n += 1
+    return n
+entry = orange(sys.argv[1], "14x14+771+269")   # 1F left top, arrival from A reverse
+exit = orange(sys.argv[1], "16x16+784+268")    # 2F right top, A forward's exit
+if entry < 4:
+    print(f"the A reverse arrival cross is missing on 1F ({entry} orange pixels)")
+    raise SystemExit(1)
+if exit != 0:
+    print(f"the A forward exit cross still draws on 1F ({exit} orange pixels)")
+    raise SystemExit(1)
+print("the A arrival cross draws on 1F and the A exit cross does not")
+PYEOF
+key Escape
+shot "$out-level-counts.png"
+expect_inspector "$out-level-counts.png" "Links 1"
+expect_no_inspector "$out-level-counts.png" "Teleports"
+stop_editor
+echo "PASS the exit cross draws only on its landing floor"
+
+write_player() { printf 'player %s %s 0.0000\n' "$2" "$3" >>"$1"; }
+check_walk() {
+    local old=$1 new=$2 nx=$3 ny=$4 label=$5
+    python3 - "$old" "$new" "$nx" "$ny" "$label" <<'PYEOF'
+import sys
+old, new, nx, ny, label = sys.argv[1:]
+def players(path):
+    return [l.split() for l in open(path) if l.startswith("player ")]
+if players(old):
+    print(f"{label}: the player stayed on the source floor"); raise SystemExit(1)
+rows = players(new)
+if len(rows) != 1:
+    print(f"{label}: the destination floor does not own exactly one player"); raise SystemExit(1)
+x, y = float(rows[0][1]), float(rows[0][2])
+if abs(x - float(nx)) > 0.01 or abs(y - float(ny)) > 0.01:
+    print(f"{label}: the player landed at {(x, y)}, not {(float(nx), float(ny))}")
+    raise SystemExit(1)
+print(f"{label}: landed on the linked exit")
+PYEOF
+}
+
+echo "== a temp 1F player walks the A side to 2F =="
+cp levels/*.lvl "$root/walk-1f/levels/"
+write_player "$root/walk-1f/levels/re2-library-1f.lvl" 320.000 -96.000
+start_editor "$root/walk-1f"
+key Down; key Down
 key p
-shot "$out-walk-before.png"
+shot "$out-walk-a-before.png"
 dclick 778 276
-shot "$out-walk-after.png"
+shot "$out-walk-a-after.png"
 save_all
 stop_editor
-python3 - "$tmp/link/levels/re2-library-1f.lvl" \
-         "$tmp/link/levels/re2-library-2f.lvl" <<'PYEOF'
-import sys
-f1, f2 = sys.argv[1], sys.argv[2]
-if any(l.startswith("player ") for l in open(f1)):
-    print("the player marker stayed on 1F after the link"); raise SystemExit(1)
-players = [l.split() for l in open(f2) if l.startswith("player ")]
-if len(players) != 1:
-    print("2F does not own exactly one player after the link"); raise SystemExit(1)
-x, y = float(players[0][1]), float(players[0][2])
-# The 1F side's exit is the 2F bottom end, far from the crossing point.
-if abs(x - 320.0) > 0.01 or abs(y + 92.0) > 0.01:
-    print(f"the player landed at {(x, y)}, not the linked end (320, -92)")
-    raise SystemExit(1)
-print("the floor changed to 2F and the player landed on the linked run end")
-PYEOF
-echo "PASS the player crosses the link and lands on the other exit"
+check_walk "$root/walk-1f/levels/re2-library-1f.lvl" \
+           "$root/walk-1f/levels/re2-library-2f.lvl" \
+           336 -129.5 "A 1F to 2F"
+echo "PASS the A side hands the player from 1F to 2F"
+
+echo "== a temp 2F player walks the A reverse side to 1F =="
+cp levels/*.lvl "$root/walk-2f-a/levels/"
+write_player "$root/walk-2f-a/levels/re2-library-2f.lvl" 336.000 -91.000
+start_editor "$root/walk-2f-a"
+key Down   # 3F -> 2F
+key p
+shot "$out-walk-ar-before.png"
+dclick 791 275
+shot "$out-walk-ar-after.png"
+save_all
+stop_editor
+check_walk "$root/walk-2f-a/levels/re2-library-2f.lvl" \
+           "$root/walk-2f-a/levels/re2-library-1f.lvl" \
+           320 -128 "A reverse 2F to 1F"
+echo "PASS the A reverse side hands the player from 2F to 1F"
+
+echo "== a temp 2F player walks the B side to 3F =="
+cp levels/*.lvl "$root/walk-2f-b/levels/"
+write_player "$root/walk-2f-b/levels/re2-library-2f.lvl" 320.000 -96.000
+start_editor "$root/walk-2f-b"
+key Down   # 3F -> 2F
+key p
+shot "$out-walk-b-before.png"
+dclick 778 276
+shot "$out-walk-b-after.png"
+save_all
+stop_editor
+check_walk "$root/walk-2f-b/levels/re2-library-2f.lvl" \
+           "$root/walk-2f-b/levels/re2-library.lvl" \
+           336 -129.5 "B 2F to 3F"
+echo "PASS the B side hands the player from 2F to 3F"
+
+echo "== a temp 3F player walks the B reverse side to 2F =="
+cp levels/*.lvl "$root/walk-3f/levels/"
+write_player "$root/walk-3f/levels/re2-library.lvl" 336.000 -91.000
+start_editor "$root/walk-3f"
+key p
+shot "$out-walk-br-before.png"
+dclick 791 275
+shot "$out-walk-br-after.png"
+save_all
+stop_editor
+check_walk "$root/walk-3f/levels/re2-library.lvl" \
+           "$root/walk-3f/levels/re2-library-2f.lvl" \
+           320 -128 "B reverse 3F to 2F"
+echo "PASS the B reverse side hands the player from 3F to 2F"
 
 echo "== the Link draft drops on Esc, a tool switch, and play mode =="
-start_editor "$tmp/link"
+cp levels/*.lvl "$root/draft/levels/"
+draft1=$(grep -c '^stair_flight ' "$root/draft/levels/re2-library-1f.lvl")
+draft2=$(grep -c '^stair_flight ' "$root/draft/levels/re2-library-2f.lvl")
+start_editor "$root/draft"
 key Down; key Down   # 1F
-# Esc: a draft on 1F, Esc, then a 2F click must start a first end, not finish
-# a pair. The saved count below proves no record was written.
 key 7
 click 778 276
-expect_draft "$out-draft.png" set
+shot "$out-draft-first.png"
+expect_draft "$out-draft-first.png" set
 key Escape
 shot "$out-esc.png"
 expect_draft "$out-esc.png" clear
@@ -224,8 +468,6 @@ click 778 276
 shot "$out-esc-second.png"
 expect_draft "$out-esc-second.png" set
 key Escape
-# Tool switch: the 1F draft is dropped by switching to Select before the 2F
-# click, so that click is again a first end.
 key Down
 key 7
 click 778 276
@@ -236,7 +478,6 @@ click 778 276
 shot "$out-switch-second.png"
 expect_draft "$out-switch-second.png" set
 key Escape
-# Play mode: entering play drops the draft, so the 2F click is a first end.
 key Down
 key 7
 click 778 276
@@ -252,38 +493,36 @@ expect_draft "$out-play-second.png" set
 key Escape
 save_all
 stop_editor
-python3 - "$tmp/link/levels/re2-library-1f.lvl" \
-         "$tmp/link/levels/re2-library-2f.lvl" "$base1" "$base2" <<'PYEOF'
+python3 - "$root/draft/levels/re2-library-1f.lvl" \
+         "$root/draft/levels/re2-library-2f.lvl" "$draft1" "$draft2" <<'PYEOF'
 import sys
 f1, f2, base1, base2 = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 one = sum(1 for l in open(f1) if l.startswith("stair_flight "))
 two = sum(1 for l in open(f2) if l.startswith("stair_flight "))
-if one != base1 + 1 or two != base2 + 1:
+if one != base1 or two != base2:
     print(f"a dropped draft still wrote a pair ({one}, {two})"); raise SystemExit(1)
 print("no cancelled draft added a stair flight")
 PYEOF
 echo "PASS Esc, a tool switch, and play mode drop the Link draft"
 
 echo "== the Link draft drops on New and Open =="
-start_editor "$tmp/link"
-key Down; key Down   # 1F
+start_editor "$root/draft"
+key Down; key Down
 key 7
 click 778 276
 shot "$out-new-before.png"
 expect_draft "$out-new-before.png" set
-# File > New.
 click 35 11
 click 30 35
 sleep 0.5
 shot "$out-new-after.png"
 expect_draft "$out-new-after.png" clear
-# Open a single-floor level, make a draft, then open another level over it.
-open_level "$tmp/link/levels/re2-library-1f.lvl"
+open_level "$root/draft/levels/re2-library-1f.lvl"
 key 7
 click 825 265
 shot "$out-open-draft.png"
 expect_draft "$out-open-draft.png" set
-open_level "$tmp/link/levels/re2-library.lvl"
+open_level "$root/draft/levels/re2-library.lvl"
 shot "$out-open-after.png"
 expect_draft "$out-open-after.png" clear
 kill -0 "$pid" 2>/dev/null || { echo "FAIL editor died"; exit 1; }
