@@ -206,7 +206,7 @@ typedef struct {
     StairFlightDir outward;
 } LinkDraft;
 
-/* The four floor-state transitions the stair flight inspector offers. The
+/* The six floor-state transitions the stair flight inspector offers. The
    active floor owns the start state, so a transition is a fixed from/to shape
    relative to it. Whether a floor allows one is decided by
    level_stair_flight_valid. */
@@ -215,6 +215,8 @@ typedef enum {
     FLIGHT_UPPER_LANDING_TO_NEXT_FLOOR,
     FLIGHT_FLOOR_TO_LOWER_LANDING,
     FLIGHT_UPPER_LANDING_TO_THIS_FLOOR,
+    FLIGHT_FLOOR_TO_NEXT,
+    FLIGHT_FLOOR_TO_PREVIOUS,
     FLIGHT_TRANSITION_COUNT,
 } FlightTransition;
 
@@ -1550,8 +1552,10 @@ static void q_lock_toggle(Editor* e) {
     set_status(e, false, e->tool_locked ? "Tool locked" : "Tool lock off");
 }
 
-/* The stair flight inspector's four transitions. to_offset is relative to the
-   active floor, which owns the start state. */
+/* The stair flight inspector's transitions. to_offset is relative to the
+   active floor, which owns the start state. A Link pair writes one full-floor
+   record on each side, so each side shows the matching next or previous
+   preset. */
 typedef struct {
     const char* label;
     bool from_mid;
@@ -1564,6 +1568,8 @@ static const FlightPreset FLIGHT_PRESETS[FLIGHT_TRANSITION_COUNT] = {
     { "Upper half landing to next floor", true, 1, false },
     { "Floor to lower half landing", false, -1, true },
     { "Upper half landing to this floor", true, 0, false },
+    { "Floor to next floor", false, 1, false },
+    { "Floor to previous floor", false, -1, false },
 };
 
 /* The same record rule the level uses decides which transitions a floor
@@ -6714,8 +6720,8 @@ static void inspector_teleport(Editor* e, int idx) {
     object_delete_button(e);
 }
 
-/* Which of the four transitions a record expresses on the active floor, or -1
-   when its floor states match none of them. */
+/* Which preset a record expresses on the active floor, or -1 when its floor
+   states match none of them. */
 static int flight_transition_of(int floor, const StairFlight* f) {
     for (int i = 0; i < FLIGHT_TRANSITION_COUNT; i++) {
         const FlightPreset* p = &FLIGHT_PRESETS[i];
@@ -6798,6 +6804,7 @@ static void inspector_flight(Editor* e, int idx) {
     igText("Floors  %s to %s", f->from_mid ? "M" : FLOOR_LABELS[f->from_floor],
            f->to_mid ? "M" : FLOOR_LABELS[f->to_floor]);
     small_note("In play mode the player must reach the cyan handoff box while moving in the arrow direction. The flight is saved on the floor that owns its start state.");
+    small_note("A Link pair is two one-way records; the other side is the matching record on the adjacent floor.");
     object_delete_button(e);
 }
 
