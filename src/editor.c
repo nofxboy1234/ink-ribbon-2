@@ -85,6 +85,10 @@ static const char* FLOOR_LABELS[FLOOR_MAX] = { "1F", "2F", "3F" };
 #define TELEPORT_PURPLE_COL 0xbd93f9
 #define STAIR_FLIGHT_ENTRY_COL 0x8be9fd
 #define STAIR_FLIGHT_EXIT_COL 0xffb86c
+/* The Link tool answers a click within this many world units of a run end,
+   and its handoff box is this deep along the run. */
+#define LINK_END_TOL 16.0f
+#define LINK_ENTRY_DEPTH 8.0f
 #define TEXT_COL 0xd9dadd
 #define MUTED_COL 0x7f868e
 #define ERROR_COL 0xd07373
@@ -94,11 +98,12 @@ static const char* FLOOR_LABELS[FLOOR_MAX] = { "1F", "2F", "3F" };
 #define BORDER_COL 0x2a2e34
 #define ACCENT_UI 0x4e7f9e
 
-/* Six tools own the mouse, in this order and on keys 1 to 6. Select edits
+/* Seven tools own the mouse, in this order and on keys 1 to 7. Select edits
    what is there, Line draws walls, Rectangle unions rectangles into outlines,
-   Door places a door on a hovered wall, Stairs drags a stair footprint, and
-   Label places text. The tool is the only owner of which gesture a press
-   starts, so there is no second mode flag to keep in sync. */
+   Door places a door on a hovered wall, Stairs drags a stair footprint, Label
+   places text, and Link joins two stair run ends on neighbouring floors. The
+   tool is the only owner of which gesture a press starts, so there is no
+   second mode flag to keep in sync. */
 typedef enum {
     TOOL_SELECT = 0,
     TOOL_LINE,
@@ -106,6 +111,7 @@ typedef enum {
     TOOL_DOOR,
     TOOL_STAIRS,
     TOOL_LABEL,
+    TOOL_LINK,
     TOOL_COUNT,
 } Tool;
 
@@ -179,6 +185,26 @@ typedef enum {
     FLIGHT_CORNER_BOTTOM_RIGHT,
     FLIGHT_CORNER_BOTTOM_LEFT,
 } FlightCorner;
+
+/* Which end of a stair run a Link click grabbed. The min end is the top of a
+   vertical run or the left of a horizontal one; the max end is the bottom or
+   the right. */
+typedef enum {
+    STAIR_RUN_END_MIN = 0,
+    STAIR_RUN_END_MAX = 1,
+} StairRunEnd;
+
+/* The Link tool's first chosen run end. It lives on the Editor so switching
+   floors to pick the other end keeps it, and it never enters a Level. */
+typedef struct {
+    bool active;
+    int floor;
+    Rect run;
+    StairsDir run_dir;
+    Vec2 end;
+    StairRunEnd which;
+    StairFlightDir outward;
+} LinkDraft;
 
 /* The four floor-state transitions the stair flight inspector offers. The
    active floor owns the start state, so a transition is a fixed from/to shape
@@ -378,6 +404,11 @@ struct Editor {
     StairFade stair_fade;
     float stair_min_alpha;
     float stair_max_alpha;
+    /* The Link tool's first run end and the direction the first side travels.
+       The draft lives on the Editor only, so a half-built link never enters a
+       level. */
+    LinkDraft link_draft;
+    StairFlightDir link_dir;
 
     char current_path[512];
     char path_buf[512];
@@ -430,7 +461,7 @@ struct Editor {
 };
 
 static const char* TOOL_NAMES[TOOL_COUNT] = {
-    "Select", "Line", "Rectangle", "Door", "Stairs", "Label",
+    "Select", "Line", "Rectangle", "Door", "Stairs", "Label", "Link",
 };
 
 static const char* TOOL_HINTS[TOOL_COUNT] = {
@@ -440,6 +471,7 @@ static const char* TOOL_HINTS[TOOL_COUNT] = {
     "hover a wall and click to place a door; drag its ends with Select to resize",
     "drag a rectangle for a stair run; Flip reverses the fade",
     "click to place a label, then type its text",
+    "click a stair run end, switch floors, then click the other run end; the chosen direction is the first side",
 };
 static bool save_all_floors(Editor* e);
 static bool enter_floor(Editor* e, int index);
@@ -994,6 +1026,12 @@ static void cancel_gesture(Editor* e) {
     memset(&e->gesture, 0, sizeof e->gesture);
 }
 
+/* A Link draft is one run end with no record behind it. Every path that
+   leaves the tool or replaces the floor set drops it. */
+static void cancel_link_draft(Editor* e) {
+    e->link_draft.active = false;
+}
+
 /* Sections live in one canonical list: per wall the intervals are ordered and
    disjoint, so Delete cuts the far piece first and never cuts a piece twice. */
 static void span_clear(Editor* e) {
@@ -1486,6 +1524,7 @@ static bool selection_walls_whole_shape(const Editor* e) {
 
 static void switch_tool(Editor* e, Tool tool) {
     if (e->tool == tool) return;
+    cancel_link_draft(e);
     if (gesture_is_drag(e) && e->gesture.kind != GESTURE_MARQUEE) {
         history_restore_current(&e->floor_history[e->floor_index], &e->level);
         sel_prune(e);
@@ -1546,6 +1585,138 @@ static bool flight_transition_valid(int floor, FlightTransition transition) {
 static void auto_select_after_action(Editor* e) {
     if (q_lock_held(e)) return;
     e->tool = TOOL_SELECT;
+}
+
+/* The run end under a click. The click must sit inside the run rectangle
+   inflated by LINK_END_TOL and within LINK_END_TOL of the nearer end point.
+   Newest run wins, like the Select hit test. */
+static bool link_run_end_at(const Level* level, Vec2 world, int* out_run,
+                            StairRunEnd* out_which, Vec2* out_end,
+                            StairFlightDir* out_outward) {
+    for (int i = level->stairs_count - 1; i >= 0; i--) {
+        const Stairs* run = &level->stairs[i];
+        Rect r = level_stairs_rect(run);
+        Rect padded = r;
+        padded.min.x -= LINK_END_TOL;
+        padded.min.y -= LINK_END_TOL;
+        padded.max.x += LINK_END_TOL;
+        padded.max.y += LINK_END_TOL;
+        if (!rect_contains(padded, world)) continue;
+
+        Vec2 ends[2];
+        StairFlightDir outward[2];
+        if (run->dir == STAIRS_V) {
+            float x = (r.min.x + r.max.x) * 0.5f;
+            ends[0] = v2(x, r.min.y);
+            ends[1] = v2(x, r.max.y);
+            outward[0] = STAIR_FLIGHT_NORTH;
+            outward[1] = STAIR_FLIGHT_SOUTH;
+        } else {
+            float y = (r.min.y + r.max.y) * 0.5f;
+            ends[0] = v2(r.min.x, y);
+            ends[1] = v2(r.max.x, y);
+            outward[0] = STAIR_FLIGHT_WEST;
+            outward[1] = STAIR_FLIGHT_EAST;
+        }
+        int pick = v2_dist(world, ends[0]) <= v2_dist(world, ends[1]) ? 0 : 1;
+        if (v2_dist(world, ends[pick]) > LINK_END_TOL) continue;
+        if (out_run) *out_run = i;
+        if (out_which) *out_which = (StairRunEnd)pick;
+        if (out_end) *out_end = ends[pick];
+        if (out_outward) *out_outward = outward[pick];
+        return true;
+    }
+    return false;
+}
+
+/* The handoff box for a linked run end: the run width across and
+   LINK_ENTRY_DEPTH along, centred on the end so its centre sits on the run
+   boundary. The direction is the one the player must travel to cross it. */
+static Rect link_entry_box(Rect run, Vec2 end, StairFlightDir outward) {
+    float half = LINK_ENTRY_DEPTH * 0.5f;
+    if (outward == STAIR_FLIGHT_NORTH || outward == STAIR_FLIGHT_SOUTH) {
+        float half_width = (run.max.x - run.min.x) * 0.5f;
+        return (Rect){ v2(end.x - half_width, end.y - half),
+                       v2(end.x + half_width, end.y + half) };
+    }
+    float half_height = (run.max.y - run.min.y) * 0.5f;
+    return (Rect){ v2(end.x - half, end.y - half_height),
+                   v2(end.x + half, end.y + half_height) };
+}
+
+/* First click picks a run end on this floor. Second click picks the other end
+   on a neighbouring floor and writes one one-way StairFlight into each floor's
+   Level. The two records are the link. */
+static void link_click(Editor* e, Vec2 world) {
+    if (!e->link_draft.active) {
+        int run = -1;
+        StairRunEnd which = STAIR_RUN_END_MIN;
+        Vec2 end = v2(0.0f, 0.0f);
+        StairFlightDir outward = STAIR_FLIGHT_NORTH;
+        if (!link_run_end_at(&e->level, world, &run, &which, &end, &outward)) {
+            set_status(e, true, "Click near the end of a stair run");
+            return;
+        }
+        e->link_draft = (LinkDraft){
+            true,
+            e->floor_index,
+            level_stairs_rect(&e->level.stairs[run]),
+            e->level.stairs[run].dir,
+            end,
+            which,
+            outward,
+        };
+        e->link_dir = outward;
+        set_status(e, false, "First end set; switch floors and click the other end");
+        return;
+    }
+
+    int from_floor = e->link_draft.floor;
+    if (from_floor == e->floor_index) {
+        set_status(e, true, "The second end must be on another floor");
+        return;
+    }
+    if (abs(from_floor - e->floor_index) != 1) {
+        set_status(e, true, "Link joins neighbouring floors only");
+        return;
+    }
+
+    int run = -1;
+    StairRunEnd which = STAIR_RUN_END_MIN;
+    Vec2 end = v2(0.0f, 0.0f);
+    StairFlightDir outward = STAIR_FLIGHT_NORTH;
+    if (!link_run_end_at(&e->level, world, &run, &which, &end, &outward)) {
+        set_status(e, true, "Click near a stair run end on this floor");
+        return;
+    }
+
+    Rect entry_a = link_entry_box(e->link_draft.run, e->link_draft.end,
+                                  e->link_draft.outward);
+    Rect entry_b = link_entry_box(level_stairs_rect(&e->level.stairs[run]), end,
+                                  outward);
+    Level* level_a = &e->floor_levels[from_floor];
+    int idx_a = level_add_stair_flight(level_a, from_floor, false,
+                                       e->floor_index, false, e->link_dir,
+                                       entry_a, end);
+    if (idx_a < 0) {
+        set_status(e, true, "Could not link the stair flights");
+        return;
+    }
+    int idx_b = level_add_stair_flight(&e->level, e->floor_index, false,
+                                       from_floor, false, outward, entry_b,
+                                       e->link_draft.end);
+    if (idx_b < 0) {
+        level_delete_stair_flight(level_a, idx_a);
+        set_status(e, true, "Could not link the stair flights");
+        return;
+    }
+
+    history_commit(&e->floor_history[from_floor], level_a);
+    cancel_link_draft(e);
+    sel_only(e, SEL_FLIGHT, idx_b);
+    cancel_gesture(e);
+    commit(e, "Stair flights linked");
+    auto_select_after_action(e);
 }
 
 static void fit_camera(Editor* e) {
@@ -1639,6 +1810,7 @@ static void recenter_player_camera(Editor* e) {
 
 static void set_play_mode(Editor* e, bool on) {
     if (e->play_mode == on) return;
+    if (on) cancel_link_draft(e);
     e->play_mode = on;
     e->play_debug = false;
     e->player_place_pending = false;
@@ -2781,6 +2953,7 @@ static void reset_player_runtime(Editor* e) {
 
 static void new_level(Editor* e) {
     reset_player_runtime(e);
+    cancel_link_draft(e);
     e->floor_count = 1;
     e->floor_index = 0;
     e->floor_loaded[0] = true;
@@ -2832,6 +3005,7 @@ static bool open_level(Editor* e, const char* path) {
     e->level = loaded;
     e->floor_count = 1;
     e->floor_index = 0;
+    cancel_link_draft(e);
     e->floor_loaded[0] = true;
     e->player_floor = e->level.player_present ? 0 : -1;
     e->teleport_hold = false;
@@ -5286,6 +5460,27 @@ static void draw_shape_preview(const Editor* e) {
     ImDrawList_AddRectEx(dl, a, b, col32(ACCENT_COL), 0.0f, 1.0f, 0);
 }
 
+/* The Link tool marks its chosen first end in the flight guide colour until
+   the second click commits the pair. It draws only on the floor that owns the
+   end, so a floor switch never shows a marker on the wrong plan. */
+static void draw_link_draft(const Editor* e) {
+    if (e->play_mode || e->tool != TOOL_LINK || !e->link_draft.active) return;
+    if (e->floor_index != e->link_draft.floor) return;
+    Rect box = link_entry_box(e->link_draft.run, e->link_draft.end,
+                              e->link_draft.outward);
+    ImDrawList* dl = igGetWindowDrawList();
+    ImDrawList_AddRectEx(dl, world_to_screen(e, box.min),
+                         world_to_screen(e, box.max),
+                         col32(STAIR_FLIGHT_ENTRY_COL), 0.0f, 2.0f, 0);
+    ImVec2 p = world_to_screen(e, e->link_draft.end);
+    const float r = 5.0f;
+    ImDrawList_AddQuadFilled(dl, (ImVec2){ p.x, p.y - r },
+                             (ImVec2){ p.x + r, p.y },
+                             (ImVec2){ p.x, p.y + r },
+                             (ImVec2){ p.x - r, p.y },
+                             col32(STAIR_FLIGHT_ENTRY_COL));
+}
+
 /* Nearest wall endpoint to the pointer within the grab radius. Coincident
    corners are one handle, so the wall that answers only names a click target;
    the move itself covers every wall at that point. */
@@ -5789,6 +5984,7 @@ static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
             case TOOL_DOOR: begin_door_click(e, world); break;
             case TOOL_STAIRS: begin_stairs_drag(e, world, io->MousePos); break;
             case TOOL_LABEL: begin_label_click(e, world); break;
+            case TOOL_LINK: link_click(e, world); break;
             default: break;
         }
     }
@@ -5953,6 +6149,7 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     draw_nav_cells(e);
     draw_nav_hover(e);
     draw_shape_preview(e);
+    draw_link_draft(e);
     draw_stairs(e);
     draw_walls(e);
     draw_doors(e);
@@ -6170,6 +6367,24 @@ static void draw_left_panel(Editor* e) {
             igSliderFloatEx("Label size", &e->label_size, 8.0f, 48.0f, "%.1f", 0);
             small_note("Click the canvas to place a label, then type its text.");
             break;
+        case TOOL_LINK: {
+            igDummy((ImVec2){ 0.0f, 3.0f });
+            igTextDisabled("Direction");
+            int dir = (int)e->link_dir;
+            igSetNextItemWidth(-FLT_MIN);
+            if (igCombo("##link_direction", &dir, "North\0East\0South\0West\0")) {
+                e->link_dir = (StairFlightDir)dir;
+            }
+            if (e->link_draft.active) {
+                igTextColored(v4c(STAIR_FLIGHT_ENTRY_COL, 1.0f),
+                              "First end on %s", FLOOR_LABELS[e->link_draft.floor]);
+            }
+            small_note("Click a run end, switch floors, then click the other run end. The first side uses the chosen direction.");
+            if (e->floor_count <= 1) {
+                small_note("Only one floor is open. The link needs the floor set.");
+            }
+            break;
+        }
         case TOOL_SELECT: {
             igDummy((ImVec2){ 0.0f, 3.0f });
             igCheckbox("Marquee next drag", &e->marquee_armed);
@@ -6670,7 +6885,7 @@ static void draw_inspector(Editor* e) {
         igDummy((ImVec2){ 0.0f, 4.0f });
         heading("Controls");
         igPushFontFloat(igGetFont(), 12.0f);
-        igTextDisabled("1 Select, 2 Line, 3 Rectangle, 4 Door, 5 Stairs, 6 Label");
+        igTextDisabled("1 Select, 2 Line, 3 Rectangle, 4 Door, 5 Stairs, 6 Label, 7 Link");
         igTextDisabled("Up/Down arrow changes floors in edit mode (wraps)");
         igTextDisabled("F fit level, G toggle grid");
         igTextDisabled("Shift-click adds; Ctrl-click toggles");
@@ -6755,7 +6970,7 @@ static void draw_help_modal(Editor* e) {
     igBullet();
     igText("1 Select   2 Line   3 Rectangle   4 Door");
     igBullet();
-    igText("5 Stairs   6 Label");
+    igText("5 Stairs   6 Label   7 Link");
     igBullet();
     igText("A drawing action returns to Select unless Q is held.");
     igText("Canvas");
@@ -6783,6 +6998,8 @@ static void draw_help_modal(Editor* e) {
     igText("Door hovers a wall; click places a white door.");
     igBullet();
     igText("Stairs drags a footprint; Flip reverses the tread fade.");
+    igBullet();
+    igText("Link clicks a run end, then the matching run end on the next floor.");
     igBullet();
     igText("Delete removes every selected object.");
     igBullet();
@@ -7511,6 +7728,11 @@ static void handle_shortcuts(Editor* e) {
         if (e->gesture.kind == GESTURE_CHAIN) close_wall_chain(e, true);
     }
     if (igIsKeyPressedEx(ImGuiKey_Escape, false)) {
+        if (e->link_draft.active) {
+            cancel_link_draft(e);
+            set_status(e, false, "Link draft cancelled");
+            return;
+        }
         if (e->span_count > 0) {
             span_clear(e);
             set_status(e, false, "Sections cleared");
@@ -7668,6 +7890,7 @@ Editor* editor_create(const char* startup_path) {
     e->stair_fade = STAIR_FADE_SMOOTH;
     e->stair_min_alpha = 0.0f;
     e->stair_max_alpha = STAIR_ALPHA_MAX;
+    e->link_dir = STAIR_FLIGHT_NORTH;
     e->fit_pending = true;
     e->modal = MODAL_NONE;
     e->request_modal = MODAL_NONE;
