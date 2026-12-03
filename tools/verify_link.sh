@@ -137,10 +137,11 @@ stop_editor() {
 }
 
 key() { xdotool key --clearmodifiers "$1"; sleep 0.35; }
-click() { xdotool mousemove --sync $((WX + $1)) $((WY + $2)); sleep 0.15; xdotool click 1; sleep 0.6; }
-hover() { xdotool mousemove --sync $((WX + $1)) $((WY + $2)); sleep 0.6; }
+# Plain mousemove: --sync can hang when the pointer already sits on the target.
+click() { xdotool mousemove $((WX + $1)) $((WY + $2)); sleep 0.15; xdotool click 1; sleep 0.6; }
+hover() { xdotool mousemove $((WX + $1)) $((WY + $2)); sleep 0.6; }
 dclick() {
-    xdotool mousemove --sync $((WX + $1)) $((WY + $2))
+    xdotool mousemove $((WX + $1)) $((WY + $2))
     xdotool click --repeat 2 --delay 120 1
     sleep 2.6
 }
