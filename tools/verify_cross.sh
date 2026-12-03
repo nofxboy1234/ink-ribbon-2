@@ -167,10 +167,11 @@ capture_walk() {
     rm -rf "$dir"
     mkdir -p "$dir"
     local n=0
-    local deadline=$((SECONDS + 8))
+    local deadline=$((SECONDS + 15))
     while [ "$SECONDS" -lt "$deadline" ]; do
         n=$((n + 1))
         import -window "$win" "$dir/$n.png"
+        sleep 0.15
     done
     printf '%s\n' "$n" >"$dir/count"
 }
