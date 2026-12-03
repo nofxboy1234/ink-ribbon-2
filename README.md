@@ -352,7 +352,6 @@ PASS a marquee Delete removes a label and a stair and cuts the crossed sections
 PASS no leftover processes
 ALL SEVEN-TOOL CHECKS PASSED
 ```
-```
 
 Both scripts assume a 1280x800 window and the default panel widths, and each uses its own Xvfb display. `tools/verify.sh` screenshots land in `/tmp/ink-ribbon-six-*.png`; `tools/verify_link.sh` writes `/tmp/ink-ribbon-link-*.png`.
 

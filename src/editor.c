@@ -186,14 +186,6 @@ typedef enum {
     FLIGHT_CORNER_BOTTOM_LEFT,
 } FlightCorner;
 
-/* Which end of a stair run a Link click grabbed. The min end is the top of a
-   vertical run or the left of a horizontal one; the max end is the bottom or
-   the right. */
-typedef enum {
-    STAIR_RUN_END_MIN = 0,
-    STAIR_RUN_END_MAX = 1,
-} StairRunEnd;
-
 /* The Link tool's first chosen run end. It lives on the Editor so switching
    floors to pick the other end keeps it, and it never enters a Level. */
 typedef struct {
@@ -201,7 +193,6 @@ typedef struct {
     int floor;
     Rect run;
     Vec2 end;
-    StairRunEnd which;
     StairFlightDir outward;
 } LinkDraft;
 
@@ -1596,8 +1587,7 @@ static void auto_select_after_action(Editor* e) {
    inflated by LINK_END_TOL and within LINK_END_TOL of the nearer end point.
    Newest run wins, like the Select hit test. */
 static bool link_run_end_at(const Level* level, Vec2 world, int* out_run,
-                            StairRunEnd* out_which, Vec2* out_end,
-                            StairFlightDir* out_outward) {
+                            Vec2* out_end, StairFlightDir* out_outward) {
     for (int i = level->stairs_count - 1; i >= 0; i--) {
         const Stairs* run = &level->stairs[i];
         Rect r = level_stairs_rect(run);
@@ -1626,7 +1616,6 @@ static bool link_run_end_at(const Level* level, Vec2 world, int* out_run,
         int pick = v2_dist(world, ends[0]) <= v2_dist(world, ends[1]) ? 0 : 1;
         if (v2_dist(world, ends[pick]) > LINK_END_TOL) continue;
         if (out_run) *out_run = i;
-        if (out_which) *out_which = (StairRunEnd)pick;
         if (out_end) *out_end = ends[pick];
         if (out_outward) *out_outward = outward[pick];
         return true;
@@ -1655,10 +1644,9 @@ static Rect link_entry_box(Rect run, Vec2 end, StairFlightDir outward) {
 static void link_click(Editor* e, Vec2 world) {
     if (!e->link_draft.active) {
         int run = -1;
-        StairRunEnd which = STAIR_RUN_END_MIN;
         Vec2 end = v2(0.0f, 0.0f);
         StairFlightDir outward = STAIR_FLIGHT_NORTH;
-        if (!link_run_end_at(&e->level, world, &run, &which, &end, &outward)) {
+        if (!link_run_end_at(&e->level, world, &run, &end, &outward)) {
             set_status(e, true, "Click near the end of a stair run");
             return;
         }
@@ -1667,7 +1655,6 @@ static void link_click(Editor* e, Vec2 world) {
             e->floor_index,
             level_stairs_rect(&e->level.stairs[run]),
             end,
-            which,
             outward,
         };
         e->link_dir = outward;
@@ -1686,10 +1673,9 @@ static void link_click(Editor* e, Vec2 world) {
     }
 
     int run = -1;
-    StairRunEnd which = STAIR_RUN_END_MIN;
     Vec2 end = v2(0.0f, 0.0f);
     StairFlightDir outward = STAIR_FLIGHT_NORTH;
-    if (!link_run_end_at(&e->level, world, &run, &which, &end, &outward)) {
+    if (!link_run_end_at(&e->level, world, &run, &end, &outward)) {
         set_status(e, true, "Click near a stair run end on this floor");
         return;
     }

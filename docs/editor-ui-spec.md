@@ -183,7 +183,7 @@ A run end is the centre of the run rectangle's end edge. For a `STAIRS_V` run th
 
 ### Two-step flow
 
-The first click stores an Editor-owned draft with the floor, run rectangle, linked end point, chosen end, and outward direction. Nothing enters a level. The panel's Direction combo sets the first side's travel direction and defaults to the outward direction at the clicked end. The status reads `First end set; switch floors and click the other end`.
+The first click stores an Editor-owned draft with the floor, run rectangle, linked end point, and outward direction. Nothing enters a level. The panel's Direction combo sets the first side's travel direction and defaults to the outward direction at the clicked end. The status reads `First end set; switch floors and click the other end`.
 
 The draft survives a floor switch. `Esc`, a tool switch, entering play mode, New, and Open drop it. A second click on the same floor reports `The second end must be on another floor`; a non-adjacent floor reports `Link joins neighbouring floors only`. Both keep the draft. A second miss outside every run end keeps it as well.
 
@@ -259,4 +259,4 @@ The UI owner must verify these on the real X11 window and report the commands an
 13. On the 2F floor, choose Full mode and drag a box across every object. The inspector reports every wall, door, label, stair, and stair flight selected. Press Ctrl+A and confirm the same total. A Partial box drawn from the level bounds marks every wall and selects every non-wall object. Press Shift+S and confirm the Snap objects checkbox toggles with the status line.
 14. With a Link draft pending, confirm Esc, a tool switch, play mode, New, and Open each drop it, and that a second click on the same floor or a non-adjacent floor keeps it. Walk the player through a saved pair and confirm the floor changes and the player lands on the other record's exit. Change the inspector Transition and Direction and confirm the saved record changes.
 
-`tools/verify_link.sh` covers checks 11 and 14 on the real window and writes its evidence to `/tmp/ink-ribbon-link-*.png`. `tools/verify.sh` screenshots go to `/tmp/ink-ribbon-six-*.png`. Do not commit them.
+`tools/verify_link.sh` covers check 11 and the draft and walk parts of check 14 on the real window and writes its evidence to `/tmp/ink-ribbon-link-*.png`. The inspector edit in check 14 is not scripted. `tools/verify.sh` screenshots go to `/tmp/ink-ribbon-six-*.png`. Do not commit them.

@@ -187,7 +187,7 @@ rectangle inflated by `LINK_END_TOL` (16 world units) and within the same
 tolerance of the nearer end point, then derives the outward direction.
 
 Placement is two steps. The first click stores an Editor-owned `LinkDraft` with
-the floor, run rectangle, linked end point, end side, and outward direction.
+the floor, run rectangle, linked end point, and outward direction.
 Nothing enters a level. Because the draft is Editor state rather than level
 state, a floor switch keeps it, while Esc, a tool switch, play mode, New, and
 Open drop it. The second click builds both entry boxes from the run width and
