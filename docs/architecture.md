@@ -147,10 +147,13 @@ that still carry them.
 The handoff box sits at the far end of the run, not at its foot. The player can
 walk onto any tread, stop, turn around, or walk back out; only reaching the
 landing-end box while moving in the record's direction changes the floor state.
-The handoff moves the player to the record's `exit`, which is the other run's
-linked end for a Link pair or the orange cross for a legacy record. The heading
-is kept. A landing away from the crossing point starts the same smooth camera
-pan as C. The destination is chosen by the `from` state and the specific box, so
+An unplanned handoff moves the player to the record's `exit`, which is the
+other run's linked end for a Link pair or the orange cross for a legacy record.
+A planned cross-floor route instead leaves the player at the crossing point and
+walks the appended exit on the new floor, so the floor change never moves the
+sprite. The heading is kept. A handoff that moves the player starts the same
+smooth camera pan as C; a planned handoff does not pan. The destination is
+chosen by the `from` state and the specific box, so
 a movement direction check rejects a sideways step or a walk out of the record. A
 handoff only fires when the path's current goal lies in that record's landing
 window: the handoff box plus the clear landing just beyond it in the travel
@@ -262,9 +265,10 @@ the next leg. The target point closes the list.
 active. It matches the record against the player floor, the entry box, and the
 travel direction, and it ignores every other flight. It bypasses
 `stair_goal_allows` because the path goal is now on another floor. The handoff
-keeps the path, the path index, the waypoints, and `player_moving`; it advances
-the cursor and points the path index at the appended exit, so the next update
-continues from the exit on the new floor. The view switches through
+keeps the player at the crossing point and keeps the path, the path index, the
+waypoints, and `player_moving`; it advances the cursor and points the path
+index at the appended exit, so the next update walks from the crossing point to
+the exit on the new floor. The view switches through
 `enter_floor` and sets the player as the follow target, so the camera follows
 every handoff. When the last point is reached, `update_player` clears the
 active route, keeps the target marker, and reports `Target reached`.

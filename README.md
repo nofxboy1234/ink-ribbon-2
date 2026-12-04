@@ -143,9 +143,12 @@ Clicking a floor tab only changes the view: the marker is drawn on the floor tha
 else, and the camera fits the viewed floor when the player is elsewhere.
 Stair treads are ordinary walkable geometry. A Link record has a handoff box at
 the landing end of its run and a required travel direction. Reaching that box
-while moving along the Link hands the player to the other floor at the record's
-exit, the linked run end. The heading is kept, and a landing away from the
-crossing point pans the camera like C. The shipped top-right runs carry two
+while moving along the Link hands the player to the other floor. An unplanned
+crossing lands on the record's exit, the linked run end. In a planned
+cross-floor route the player stays at the crossing point and walks the appended
+exit on the new floor, so the floor change never moves the sprite. The heading
+is kept, and a crossing that does move the player to its exit pans the camera
+like C. The shipped top-right runs carry two
 fresh Link pairs. Pair A joins the 1F left run top end to the 2F right run top
 end. Pair B joins the 2F left run top end to the 3F right run top end. All four
 records are northbound. Walking north into the 1F left entry lands on the 2F
@@ -324,7 +327,8 @@ then through the handoff box, and appends the record's exit on the next floor.
 The walk carries a floor tag per path point, so drawing shows only the active
 floor and a segment never jumps between documents. `try_stair_transition`
 accepts only the current planned Link while a route is active and keeps the
-path, so the walk continues from the exit on the new floor.
+path and the player at the crossing point, so the walk continues to the
+appended exit on the new floor.
 
 The player graphic is authored in `assets/player.svg`, rasterised with Krita to
 `assets/player.png`, and packed by `tools/gen_player_sprite.py` into
@@ -396,6 +400,7 @@ Both scripts assume a 1280x800 window and the default panel widths, and each use
 | `tests/test_level.c` | headless checks for the core |
 | `tools/verify.sh` | end-to-end X11 check with pixel and coordinate evidence |
 | `tools/verify_link.sh` | floor-set Link check: pair authoring, walk-through arrival, draft lifetime |
+| `tools/verify_stair_smooth.sh` | per-frame trace check for a cross-floor walk: no position jump, no heading snap |
 | `tools/shot.sh` | build, launch, drive, screenshot |
 | `tools/xvfb.sh` | private X display, per-run process tags, cleanup |
 | `tools/focus_drop.py` | drop X focus the way switching windows does |
