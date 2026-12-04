@@ -527,12 +527,26 @@ static ImVec4 v4c(unsigned rgb, float alpha) {
     };
 }
 
+/* The runtime trace is test-only. tools/verify_stair_smooth.sh sets
+   INK_TRACE_PLAYER to read the player state from stderr, and INK_REPRO_CROSS
+   to start one fixed cross-floor walk without a mouse click. Both are off in
+   a normal run, so neither changes what the editor does. */
+static bool trace_player_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char* v = getenv("INK_TRACE_PLAYER");
+        on = v && v[0] ? 1 : 0;
+    }
+    return on == 1;
+}
+
 static void set_status(Editor* e, bool error, const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(e->status, sizeof e->status, fmt, ap);
     va_end(ap);
     e->status_error = error;
+    if (trace_player_on()) fprintf(stderr, "STATUS %s\n", e->status);
 }
 
 static void commit(Editor* e, const char* message) {
@@ -2579,6 +2593,22 @@ static bool start_cross_route(Editor* e) {
     set_status(e, false, "Walking to %s through %d Link%s",
                FLOOR_LABELS[e->cross_target.floor], link_count,
                link_count == 1 ? "" : "s");
+    if (trace_player_on()) {
+        fprintf(stderr,
+                "ROUTE start_floor=%d target_floor=%d target=(%.3f,%.3f) "
+                "points=%d links=%d\n",
+                e->player_floor, e->cross_target.floor,
+                e->cross_target.pos.x, e->cross_target.pos.y, count,
+                link_count);
+        for (int i = 0; i < link_count; i++) {
+            Vec2 exit = points[links[i].exit_point];
+            fprintf(stderr,
+                    "ROUTE_LINK i=%d floor=%d index=%d exit_point=%d "
+                    "exit=(%.3f,%.3f) exit_floor=%d\n",
+                    i, links[i].floor, links[i].index, links[i].exit_point,
+                    exit.x, exit.y, floors[links[i].exit_point]);
+        }
+    }
     return true;
 }
 
@@ -2638,6 +2668,20 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
     bool to_mid = flight->to_mid;
     Vec2 arrival = flight->exit;
     float heading = source->player_heading;
+
+    if (trace_player_on()) {
+        int exit_point = planned_handoff
+                             ? e->cross_route.links[e->cross_route.link_index]
+                                   .exit_point
+                             : -1;
+        fprintf(stderr,
+                "TRANSITION planned=%d from_floor=%d to_floor=%d "
+                "from=(%.3f,%.3f) to=(%.3f,%.3f) exit=(%.3f,%.3f) "
+                "arrival=(%.3f,%.3f) exit_point=%d heading=%.4f\n",
+                planned_handoff ? 1 : 0, old_floor, to_floor, from.x, from.y,
+                to.x, to.y, flight->exit.x, flight->exit.y, arrival.x,
+                arrival.y, exit_point, heading);
+    }
 
     if (dest == source) {
         source->player_pos = arrival;
@@ -2733,7 +2777,22 @@ static void update_waypoint_progress(Editor* e, Level* level) {
     }
 }
 
-static void update_player(Editor* e, float dt) {
+static void trace_player_line(Editor* e, float dt) {
+    if (!trace_player_on()) return;
+    Level* level = player_move_level(e);
+    float step_dt = dt > 0.05f ? 0.05f : dt;
+    fprintf(stderr,
+            "PLAYER dt=%.4f step_dt=%.4f floor=%d mid=%d x=%.3f y=%.3f "
+            "heading=%.4f moving=%d index=%d count=%d route=%d link=%d "
+            "hold=%d\n",
+            dt, step_dt, e->player_floor, e->player_mid ? 1 : 0,
+            level->player_pos.x, level->player_pos.y, level->player_heading,
+            e->player_moving ? 1 : 0, e->player_path_index,
+            e->player_path_count, e->cross_route.active ? 1 : 0,
+            e->cross_route.link_index, e->stair_hold ? 1 : 0);
+}
+
+static void update_player_step(Editor* e, float dt) {
     if (!e->play_mode || !e->player_moving) return;
     if (dt <= 0.0f) return;
     if (dt > 0.05f) dt = 0.05f;
@@ -2816,6 +2875,53 @@ static void update_player(Editor* e, float dt) {
     level->player_heading = heading;
     update_waypoint_progress(e, level);
     try_stair_transition(e, level, start_pos, pos);
+}
+
+static void update_player(Editor* e, float dt) {
+    bool was_moving = e->player_moving;
+    update_player_step(e, dt);
+    if (was_moving || e->player_moving || e->cross_route.active) {
+        trace_player_line(e, dt);
+    }
+}
+
+/* Start one fixed cross-floor walk for tools/verify_stair_smooth.sh. The
+   double-click handler runs unchanged. Only the mouse event is skipped, and
+   the level files place the single player. */
+static void cross_repro_frame(Editor* e) {
+    static int stage = 0;
+    const char* mode = getenv("INK_REPRO_CROSS");
+    if (!mode || !mode[0]) return;
+    if (stage == 0) {
+        bool reverse = strcmp(mode, "reverse") == 0;
+        int target_floor = reverse ? 0 : 2;
+        Vec2 target = reverse ? v2(332.0f, -68.8f) : v2(331.0f, -69.4f);
+        set_play_mode(e, true);
+        e->play_debug = true;
+        if (e->floor_index != target_floor) enter_floor(e, target_floor);
+        cross_target_click(e, target, true);
+        if (trace_player_on()) {
+            fprintf(stderr,
+                    "REPRO mode=%s target_floor=%d target=(%.3f,%.3f) "
+                    "cell=(%.3f,%.3f) started=%d\n",
+                    mode, target_floor, target.x, target.y,
+                    e->cross_target.pos.x, e->cross_target.pos.y,
+                    e->cross_route.active ? 1 : 0);
+            trace_player_line(e, 0.0f);
+        }
+        stage = e->cross_route.active ? 1 : 2;
+        if (stage == 2) {
+            fprintf(stderr, "REPRO did not start\n");
+            sapp_quit();
+        }
+        return;
+    }
+    if (stage == 1 && !e->player_moving && !e->cross_route.active) {
+        trace_player_line(e, 0.0f);
+        fprintf(stderr, "REPRO done\n");
+        stage = 2;
+        sapp_quit();
+    }
 }
 
 static void update_camera(Editor* e, float dt) {
@@ -8233,6 +8339,7 @@ void editor_frame(Editor* e) {
     if (canvas_x1 < canvas_x0 + 80.0f) canvas_x1 = canvas_x0 + 80.0f;
     e->canvas = rect_from_points(v2(canvas_x0, e->menu_height), v2(canvas_x1, bottom));
 
+    cross_repro_frame(e);
     update_player(e, io->DeltaTime);
     update_stair_lock(e);
     update_camera(e, io->DeltaTime);
