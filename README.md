@@ -68,7 +68,7 @@ The built executables live in `.fibs/dist/<config>/`; `./fibs config --get` prin
 
 - Press 1 to 7 for Select, Line, Rectangle, Door, Stairs, Label, and Link. After a drawing action the editor returns to Select. Hold Q while the action completes to keep the tool.
 - Links are drawn as cyan handoff boxes with a travel arrow and a floor-state label, plus an orange cross at the landing reference on the destination floor. The Link tool writes a pair of them, one into each floor, and Select moves, resizes, retargets, and deletes any record. The inspector calls the records Links and offers **Switch to the other side** to select the matching reverse record. In play mode, press D to reveal them.
-- Link two existing stair runs with the Link tool (7). Click near one end of a run, switch floors with Up or Down, then click near the matching end of a run on the next floor up or down. The pair is one record on each floor, and the player walks through in the direction each record expects. The panel's Direction combo sets the first side's travel direction and defaults to the direction out of the run; the second side always points out of its run. While the pointer is over a run end, the box and diamond show where the next click will land. Esc, a tool switch, play mode, New, or Open drops a half-finished link; a floor switch keeps it. Select edits either record's box, exit, transition, and direction. The shipped top-right links are A, 1F left run top to 2F right run top, and B, 2F left run top to 3F right run top; walking north through both reaches 3F and the reverse records return to 1F.
+- Link two existing stair runs with the Link tool (7). Click near one end of a run, switch floors with Up or Down, then click near the matching end of a run on the next floor up or down. The pair is one record on each floor, and the player walks through in the direction each record expects. The panel's Direction combo sets the first side's travel direction and defaults to the direction out of the run; the second side always points out of its run. While the pointer is over a run end, the box and diamond show where the next click will land. Esc, a tool switch, play mode, New, or Open drops a half-finished link; a floor switch keeps it. Select edits either record's box, exit, transition, and direction. The shipped top-right links are A, at the 1F right run foot and the 2F left run foot, and B, at the 2F and 3F right run feet. Walking A climbs the 1F left run, crosses the top landing, and comes down the right run to the A box. On 2F the player walks west across the bottom landing, climbs the left run, crosses the top, and comes down the right run to B, then leaves the 3F right run foot for the target. The reverse records run the same loops back.
 - In edit mode the Up and Down arrow keys move between 1F, 2F, and 3F without changing the camera zoom. The order wraps: Up from 3F goes to 1F, and Down from 1F goes to 3F. In play mode, walk into a Link entry in the direction of its arrow to cross to the other floor.
 - Drag a rectangle with the Rectangle tool. A rectangle that overlaps or shares an edge with a shape joins it. The outline is rebuilt as one closed loop, so a plus or L shaped room built from several rectangles has no interior lines and no doubled walls. A rectangle that only touches a corner starts a new shape, and a rectangle drawn fully inside another stays as a separate nested outline.
 - Hover a wall with the Door tool. A white ghost shows the door at the panel width, centred on the point projected onto the wall and snapped along it. Click to place the door. Drag either end with Select to change its length.
@@ -149,18 +149,24 @@ cross-floor route the player stays at the crossing point and walks the appended
 exit on the new floor, so the floor change never moves the sprite. The heading
 is kept, and a crossing that does move the player to its exit pans the camera
 like C. The shipped top-right runs carry two
-fresh Link pairs. Pair A joins the 1F left run top end to the 2F right run top
-end. Pair B joins the 2F left run top end to the 3F right run top end. All four
-records are northbound. Walking north into the 1F left entry lands on the 2F
-right top end; walking from there to the 2F left entry and north lands on the
-3F right top end, so the player reaches 3F in two crossings. The reverse records
-return the player from 3F to 2F and from 2F to 1F. To change floors, click the
-cyan handoff box or the clear landing just past it; the orange cross draws on
-the floor that owns the exit and marks that landing. Clicking the middle of a
-run only walks there. Click-to-walk routes to the far end of the chosen run
-first, so the player walks the intended Link instead of looping around the
-shared south end, and overlapping landing clicks pick the nearest run. The walk
-stops at the handoff; click again to continue on the new floor. The west
+fresh Link pairs. Pair A joins the 1F right run foot to the 2F left run foot.
+Pair B joins the 2F right run foot to the 3F right run foot. The forward A and
+B sides point south. The A reverse points south and the B reverse points north.
+The 1F walk climbs the left run, crosses the top landing, and comes down the
+right run into the A box. On 2F the player walks west across the bottom
+landing, climbs the left run, crosses the top, and comes down the right run into
+the B box. On 3F the player leaves the right run foot for the target. The
+reverse records run the same loops back. To change floors, click the cyan
+handoff box or the clear landing just past it; the orange cross draws on the
+floor that owns the exit and marks that landing. Clicking the middle of a run
+only walks there. Click-to-walk routes to the far end of the chosen run first,
+so the player walks the intended Link instead of taking the shorter step around
+the bottom, and overlapping landing clicks pick the nearest run. The walk stops
+at the handoff; click again to continue on the new floor. A cross-floor route
+instead plans the whole switchback U for a south-facing Link at a run foot: the
+sibling run foot, both top landings, then the handoff. It snaps the appended
+exit to the nearest open cell, so the walk does not overshoot the run end and
+step back inside. The west
 stairwell, main-hall flights, library stair, and other east flights stay
 ordinary movement. **Place player** in edit mode moves ownership to the current
 floor.
@@ -341,6 +347,7 @@ The player graphic is authored in `assets/player.svg`, rasterised with Krita to
 ./fibs verify
 tools/verify_link.sh
 tools/verify_cross.sh
+tools/verify_stair_path.sh
 ```
 
 `./fibs verify` rebuilds, runs the core tests, loads a legacy level with a fill, a room polygon, and a coloured door, then drives the real X11 window with xdotool. It checks that the fill is ignored, the wall is faint, the door is white, and the seven tool buttons activate in order, with key 8 as no tool. It draws two overlapping rectangles and checks from the saved file that one shape holds exactly the eight boundary walls with no interior lines, then reloads that file and compares every wall record. It hovers a wall and checks the ghost and the placed white door, then proves that the tool returned to Select and that the Q lock keeps it. It places a stair, checks the saved flip flag, and toggles the flag from the inspector.
@@ -348,6 +355,8 @@ tools/verify_cross.sh
 `tools/verify_cross.sh` is the cross-floor target check. It runs on a temporary copy of the shipped levels. It views 1F from the 3F player, sets a target at world `(300, -100)`, double-clicks it, and checks the status sequence `Walking to 1F through 2 Links`, `Stairs down to 2F`, `Stairs down to 1F`, and `Target reached`. It checks that the target marker draws on 1F and not on the 3F view, that the saved player record is on 1F at `(300, -100)`, and that a click after the landing is the waypoint branch, so the view followed to 1F. It then views 3F, sets the same target there, double-clicks, and checks `Walking to 3F through 2 Links`, `Stairs up to 2F`, `Stairs up to 3F`, and `Target reached`, with the saved player back on 3F. It also checks that no target or route record reached the saved files, and that a copy with every `stair_flight` removed reports `No cross-floor route to that target` and keeps the marker. Evidence goes to `/tmp/ink-ribbon-cross-*.png`.
 
 `tools/verify_link.sh` is the floor-set check. It checks the four fresh records in the shipped files and that 1F and 2F carry no player. It copies `levels/*.lvl` to a temporary directory and creates another pair with the real Link tool, then checks the two one-way records. It checks the hover box, the purple snap dot on the run end, the Link inspector text, the **Switch to the other side** button, and that an exit cross draws on its destination floor only. It walks all four shipped sides with a temporary player on the source floor and checks the floor change and the landing on the linked exit. It also checks that Esc, a tool switch, play mode, New, and Open drop a draft, and that a floor switch keeps it.
+
+`tools/verify_stair_path.sh` walks the annotated nodes. It starts a 1F player at the orange dot and targets the 3F East Storage cell, then reverses. `tools/trace_stair_path.py` reads the per-frame player trace and checks the floor order, the two Link crossings on the stairwell feet, the orange, purple, and cyan nodes in order, and the signed turn on each 1F and 2F loop. The forward loops turn clockwise and the return loops turn counterclockwise. `tools/record_stair_path.sh` records the same two walks to `docs/videos/stair-clockwise-1f-3f-back.mp4` at 300 percent zoom.
 
 `./fibs verify` starts with the core-test gate. At this head `./fibs test` reports 538 passes and two pre-existing `test_floors` failures, `every stairwell is reachable on foot` and `every 2F stair registers with a neighbouring floor`, so the full script stops there. The window checks below were recorded from a temporary copy with only that gate skipped, and `tools/verify_link.sh` was run from the working tree. A recorded run:
 
@@ -401,6 +410,8 @@ Both scripts assume a 1280x800 window and the default panel widths, and each use
 | `tools/verify.sh` | end-to-end X11 check with pixel and coordinate evidence |
 | `tools/verify_link.sh` | floor-set Link check: pair authoring, walk-through arrival, draft lifetime |
 | `tools/verify_stair_smooth.sh` | per-frame trace check for a cross-floor walk: no position jump, no heading snap |
+| `tools/verify_stair_path.sh`, `tools/trace_stair_path.py` | per-frame check of the clockwise stairwell loops, turn direction, and node order |
+| `tools/record_stair_path.sh` | record the clockwise walk and its reverse |
 | `tools/shot.sh` | build, launch, drive, screenshot |
 | `tools/xvfb.sh` | private X display, per-run process tags, cleanup |
 | `tools/focus_drop.py` | drop X focus the way switching windows does |

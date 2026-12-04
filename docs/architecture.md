@@ -137,16 +137,19 @@ and an `exit` arrival point. Each record lives in the document that owns its
 `from` state. A `mid` flag represents the half landing between a floor and the
 one above it, and `Editor.player_mid` records that the marker is on that landing.
 The shipped levels no longer use a mid flag. They carry two fresh Link pairs on
-the top-right runs. Pair A joins the 1F left run top end to the 2F right run top
-end. Pair B joins the 2F left run top end to the 3F right run top end. All four
-records point north. The forward A record lives on 1F, the reverse A record and
-the forward B record live on 2F, and the reverse B record lives on 3F. The old
-switchback records are gone, and the four half-landing presets stay for files
-that still carry them.
+the top-right runs. Pair A joins the 1F right run foot to the 2F left run foot.
+Pair B joins the 2F right run foot to the 3F right run foot. The forward A and B
+records point south. The A reverse points south and the B reverse points north.
+The forward A record lives on 1F, the reverse A record and the forward B record
+live on 2F, and the reverse B record lives on 3F. The old switchback records are
+gone, and the four half-landing presets stay for files that still carry them.
+The pair sits at the top of the stairwell flight: the forward walk climbs the
+left run, crosses the top landing, and comes down the right run to the foot.
 
-The handoff box sits at the far end of the run, not at its foot. The player can
-walk onto any tread, stop, turn around, or walk back out; only reaching the
-landing-end box while moving in the record's direction changes the floor state.
+A handoff box is centred on a chosen run end, so it can sit at a run foot or at
+its top. The player can walk onto any tread, stop, turn around, or walk back
+out; only reaching the box while moving in the record's direction changes the
+floor state.
 An unplanned handoff moves the player to the record's `exit`, which is the
 other run's linked end for a Link pair or the orange cross for a legacy record.
 A planned cross-floor route instead leaves the player at the crossing point and
@@ -159,13 +162,20 @@ handoff only fires when the path's current goal lies in that record's landing
 window: the handoff box plus the clear landing just beyond it in the travel
 direction. A path crossing another record's window on its way to a same-floor
 target is ignored. When the player clicks inside a landing window,
-`stair_approach_cell` prepends the far end of the same run as a waypoint, so
-click-to-walk traverses the intended record rather than taking the shorter loop
-around the shared south end. If several windows overlap on a shared landing, the
+`stair_approach_cell` prepends the far end of the same run as a waypoint, so a
+standalone click-to-walk traverses the intended record rather than taking the
+shorter step around the shared south end. A cross-floor route plans the whole
+switchback U for a south-facing Link at a run foot instead: the sibling run
+foot, both top landings, then the handoff box. It also snaps the appended exit
+to the nearest open cell, so the walk does not overshoot the run end and step
+back inside. If several windows overlap on a shared landing, the
 record whose run center is nearest the click wins. After a handoff an arrival
 lock survives until the player leaves every handoff box, so a landing trigger
 cannot fire the opposite record immediately. The chain is 1F to 2F on A, then
-2F to 3F on B, and the reverse records return through 3F, 2F, and 1F.
+2F to 3F on B, and the reverse records return through 3F, 2F, and 1F. Each floor
+walks the same clockwise U on the way up: up the left run, across the top
+landing, down the right run. The return runs the U counterclockwise and ends at
+the 1F orange.
 
 A record's entry box, travel arrow, and `2F>3F` style label belong to its
 `from_floor`, so `draw_stair_flights_level` draws them only when the drawn floor
@@ -253,8 +263,12 @@ from the floor that stores it to its `to_floor`. A breadth-first search from
 `player_floor` to the target floor returns the fewest handoffs, and the chosen
 records are reversed into walk order. For each floor in that order the planner
 builds a scratch `NavGrid` (`route_nav`), routes from the player position or
-the previous exit to the far end of the Link's run, then from that approach
-cell through the handoff box. `stair_far_end_approach` computes the run
+the previous exit through the Link's approach points, then through the handoff
+box. For a south-facing entry at the foot of a vertical run, the approach is
+the sibling run foot, the sibling top landing, and the entry run top landing,
+so the walk climbs one run and comes back down the other. Other entries keep
+the single far-end approach, and the appended exit is snapped to the nearest
+open cell. `stair_far_end_approach` computes the run
 and the far-end point for both click routing and the planner. The route
 picks the open cell inside the entry box that lies furthest along the travel
 direction, so the final segment ends well inside the trigger instead of on its
@@ -412,4 +426,5 @@ because the outline is what every other feature already uses: hit testing, edge
 dragging, save and load, and door hosts. The cell decomposition made the rebuild
 small, exact, and easy to test, and the door re-host rule kept doors on walls
 through the rewrite. The evidence is in `README.md`, `docs/editor-ui-spec.md`,
-and `tools/verify.sh`.
+and `tools/verify.sh`; the stair path shape is checked by
+`tools/verify_stair_path.sh`.
