@@ -2968,6 +2968,16 @@ static void cross_repro_frame(Editor* e) {
     static int stage = 0;
     const char* mode = getenv("INK_REPRO_CROSS");
     if (!mode || !mode[0]) return;
+    /* The first frame fits the camera to the window. Reapply the recording
+       zoom after that fit so the clip shows the stairwell at a readable
+       scale. Test-only, like the rest of this hook. */
+    const char* zoom_env = getenv("INK_REPRO_ZOOM");
+    if (zoom_env && zoom_env[0]) {
+        float zoom;
+        if (sscanf(zoom_env, "%f", &zoom) == 1 && zoom > 0.0f) {
+            e->camera.zoom = zoom;
+        }
+    }
     if (stage == 0) {
         bool reverse = strcmp(mode, "reverse") == 0;
         int target_floor = reverse ? 0 : 2;
