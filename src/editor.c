@@ -2615,9 +2615,10 @@ static bool start_cross_route(Editor* e) {
 /* A walk that reaches a flight's handoff zone while moving along the flight
    direction has walked the whole run. The from-floor and mid flag must match,
    so a trigger lying under the same rectangle on another floor never fires.
-   The player lands on the record's exit, which is the linked run end for a
-   Link pair and the orange cross for a standalone flight. The heading is
-   kept, and a landing away from the crossing point starts a camera pan. */
+   A planned Link hands the player over at the crossing point and keeps the
+   walk running to the appended exit on the new floor. A standalone flight
+   lands on its record exit. The heading is kept, and a landing away from the
+   crossing point starts a camera pan. */
 static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
     if (!e->play_mode || e->floor_count <= 1 || e->player_floor < 0) return;
     if (!source->player_present) return;
@@ -2666,7 +2667,11 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
     bool old_mid = e->player_mid;
     int to_floor = flight->to_floor;
     bool to_mid = flight->to_mid;
-    Vec2 arrival = flight->exit;
+    /* A planned Link keeps the player at the crossing point. The route already
+       appends the record exit as the next path point on the new floor, so the
+       player walks out of the handoff box instead of teleporting to the exit.
+       A standalone flight still lands on its record exit. */
+    Vec2 arrival = planned_handoff ? to : flight->exit;
     float heading = source->player_heading;
 
     if (trace_player_on()) {
@@ -2712,13 +2717,14 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
                                  PLAYER_RADIUS);
     }
 
-    /* The destination plan is a different document from the queued route's
-       floor, so stop the walk. A landing away from the crossing point moves
-       the player, so follow it with the same pan as C. */
+    /* A landing away from the crossing point moves the player, so follow it
+       with the same pan as C. A planned handoff does not move the player, so
+       it does not pan. */
     if (v2_dist(arrival, to) > 0.01f) start_camera_pan_to_player(e);
     if (planned_handoff) {
-        /* Keep the path and its cursor. The transition lands on the appended
-           exit point, so the walk resumes there on the new floor. */
+        /* Keep the path and the walk. The player stays at the crossing point
+           and the appended exit is the next path point, so the walk resumes
+           on the new floor without a jump. */
         e->cross_route.link_index++;
         int exit_point =
             e->cross_route.links[e->cross_route.link_index - 1].exit_point;
