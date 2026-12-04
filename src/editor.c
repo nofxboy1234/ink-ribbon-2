@@ -2608,6 +2608,10 @@ static bool start_cross_route(Editor* e) {
                     i, links[i].floor, links[i].index, links[i].exit_point,
                     exit.x, exit.y, floors[links[i].exit_point]);
         }
+        for (int i = 0; i < count; i++) {
+            fprintf(stderr, "ROUTE_POINT i=%d floor=%d x=%.3f y=%.3f\n", i,
+                    floors[i], points[i].x, points[i].y);
+        }
     }
     return true;
 }
@@ -2902,6 +2906,13 @@ static void cross_repro_frame(Editor* e) {
         bool reverse = strcmp(mode, "reverse") == 0;
         int target_floor = reverse ? 0 : 2;
         Vec2 target = reverse ? v2(332.0f, -68.8f) : v2(331.0f, -69.4f);
+        const char* target_env = getenv("INK_REPRO_TARGET");
+        if (target_env && target_env[0]) {
+            float tx, ty;
+            if (sscanf(target_env, "%f,%f", &tx, &ty) == 2) {
+                target = v2(tx, ty);
+            }
+        }
         set_play_mode(e, true);
         e->play_debug = true;
         if (e->floor_index != target_floor) enter_floor(e, target_floor);

@@ -1,0 +1,39 @@
+# Stair path before the Link layout change
+
+Base: 3b5b446, four northbound Links at the left and right run tops.
+Run: tools/verify_stair_path.sh and the reverse case with the same player
+positions. The harness fails the annotated loops in both directions.
+
+## forward: 1F orange to the 3F East Storage target
+
+forward floor 0: signed turn 42.7 degrees, opposite corners -31.2 / 73.9
+forward floor 1: signed turn -87.9 degrees, opposite corners -121.5 / 165.9
+FAIL forward: the path does not match the annotated loops
+  crossing 1 at (317.88, -124.25) is 36.96 from the expected run bottom node
+  crossing 2 at (317.93, -124.33) is 37.00 from the expected run bottom node
+  floor 0 turns 42.7 degrees, want clockwise
+  floor 0 has a counterclockwise corner of -31.2 degrees
+  floor 1 turns -87.9 degrees, want clockwise
+  floor 1 has a counterclockwise corner of -121.5 degrees
+
+TRANSITION planned=1 from_floor=0 to_floor=1 from=(318.014,-123.678) to=(317.875,-124.251) exit=(336.000,-129.500) arrival=(317.875,-124.251) exit_point=3 heading=-0.2374
+TRANSITION planned=1 from_floor=1 to_floor=2 from=(318.077,-123.753) to=(317.932,-124.328) exit=(336.000,-129.500) arrival=(317.932,-124.328) exit_point=19 heading=-0.2467
+
+The 1F walk climbs the left run and crosses at the left top. The 2F walk
+crosses back at the same left top after a there-and-back on the left run.
+
+## reverse: 3F East Storage to the 1F orange
+
+reverse floor 1: signed turn 67.5 degrees, opposite corners -142.2 / 177.2
+reverse floor 0: signed turn -90.2 degrees, opposite corners -141.9 / 51.6
+FAIL reverse: the path does not match the annotated loops
+  crossing 1 at (333.43, -126.00) is 34.53 from the expected run bottom node
+  crossing 2 at (333.56, -125.78) is 36.40 from the expected run bottom node
+  floor 1 turns 67.5 degrees, want counterclockwise
+  floor 1 has a clockwise corner of 177.2 degrees
+  floor 0 has a clockwise corner of 51.6 degrees
+
+TRANSITION planned=1 from_floor=2 to_floor=1 from=(333.566,-125.434) to=(333.432,-125.996) exit=(320.000,-128.000) arrival=(333.432,-125.996) exit_point=31 heading=-0.2341
+TRANSITION planned=1 from_floor=1 to_floor=0 from=(333.701,-125.213) to=(333.558,-125.785) exit=(320.000,-128.000) arrival=(333.558,-125.785) exit_point=53 heading=6.0376
+
+The reverse crosses both floors at the right run top and ends in a hairpin.
