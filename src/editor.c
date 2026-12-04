@@ -529,8 +529,9 @@ static ImVec4 v4c(unsigned rgb, float alpha) {
 
 /* The runtime trace is test-only. tools/verify_stair_smooth.sh sets
    INK_TRACE_PLAYER to read the player state from stderr, and INK_REPRO_CROSS
-   to start one fixed cross-floor walk without a mouse click. Both are off in
-   a normal run, so neither changes what the editor does. */
+   to start one fixed cross-floor walk without a mouse click.
+   INK_REPRO_TARGET and INK_REPRO_ZOOM override that walk for the path harness
+   and the video. All of them are off in a normal run. */
 static bool trace_player_on(void) {
     static int on = -1;
     if (on < 0) {
