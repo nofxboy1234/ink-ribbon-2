@@ -2425,8 +2425,9 @@ static void test_floors(void) {
 }
 
 /* The shipped level set holds two fresh Link pairs. Each side is a one-way
-   northbound record that starts on one floor and lands on the adjacent floor's
-   top-right run end. */
+   record that starts on one floor and lands on the adjacent floor's run foot.
+   The forward sides point south; the A reverse points south and the B reverse
+   points north. */
 static void test_stair_flight_network(void) {
     Level floors[3];
     check(load_floor("levels/re2-library-1f.lvl", &floors[0]),
@@ -2463,25 +2464,26 @@ static void test_stair_flight_network(void) {
     check(all_entries_open, "every Link entry sits on a walkable cell");
     check(all_exits_open, "every Link landing reference is on a walkable cell");
 
-    /* Every shipped side is northbound, so walking north into its box hands
-       the player off. Check each of the four sides on the floor that owns
-       it. The chained 1F to 3F walk belongs to the cross-floor target phase. */
+    /* Walk into each shipped box along its direction. Check each of the four
+       sides on the floor that owns it. The chained 1F to 3F walk belongs to
+       the cross-floor target phase. */
     struct {
         int floor;
         int index;
         Vec2 from;
         Vec2 to;
+        StairFlightDir dir;
         Vec2 exit;
         const char* label;
     } sides[] = {
-        { 0, 0, { 320, -120 }, { 320, -128 }, { 336, -129.5f },
-          "1F hands off at the A entry" },
-        { 1, 0, { 336, -124 }, { 336, -129.5f }, { 320, -128 },
-          "2F hands off at the A reverse entry" },
-        { 1, 1, { 320, -120 }, { 320, -128 }, { 336, -129.5f },
-          "2F hands off at the B entry" },
-        { 2, 0, { 336, -124 }, { 336, -129.5f }, { 320, -128 },
-          "3F hands off at the B reverse entry" },
+        { 0, 0, { 336, -100 }, { 336, -90 }, STAIR_FLIGHT_SOUTH,
+          { 320, -92 }, "1F hands off at the A entry" },
+        { 1, 0, { 320, -100 }, { 320, -90 }, STAIR_FLIGHT_SOUTH,
+          { 336, -91.069f }, "2F hands off at the A reverse entry" },
+        { 1, 1, { 336, -100 }, { 336, -90 }, STAIR_FLIGHT_SOUTH,
+          { 336, -91.069f }, "2F hands off at the B entry" },
+        { 2, 0, { 336, -84 }, { 336, -92 }, STAIR_FLIGHT_NORTH,
+          { 336, -91.069f }, "3F hands off at the B reverse entry" },
     };
     for (int i = 0; i < 4; i++) {
         int hit = level_stair_flight_hit(&floors[sides[i].floor],
@@ -2490,7 +2492,8 @@ static void test_stair_flight_network(void) {
         check(hit == sides[i].index, sides[i].label);
         if (hit != sides[i].index) continue;
         const StairFlight* f = &floors[sides[i].floor].stair_flights[hit];
-        check(f->dir == STAIR_FLIGHT_NORTH, "the shipped Link sides are north");
+        check(f->dir == sides[i].dir,
+              "a shipped Link side points the expected way");
         check(abs(f->from_floor - f->to_floor) == 1,
               "a Link side joins neighbouring floors");
         check(nearv(f->exit, sides[i].exit),
