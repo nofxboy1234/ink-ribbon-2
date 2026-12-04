@@ -2028,9 +2028,6 @@ static bool add_waypoint_raw(Editor* e, int cell) {
 
 
 
-/* The run whose footprint contains a handoff goal, plus the cell at its far
-   end. Clicking a handoff box then routes up or down the correct flight
-   instead of taking the shorter loop around the south end. */
 /* The run that hosts a flight's entry box, plus the point at the far end of
    that run, behind the travel direction. A walk from there crosses the handoff
    while moving the way the flight expects. The near end would drop the player
@@ -2075,6 +2072,66 @@ static bool stair_far_end_approach(const Level* level, const StairFlight* flight
     if (out_run) *out_run = run;
     if (out_point) *out_point = approach;
     return true;
+}
+
+/* The switchback flight behind a Link entry at the foot of a southbound run.
+   The climb starts on the sibling run, crosses the top landing, and comes
+   back down the entry's run. The planned route walks those points in order,
+   so the player traces the whole U instead of reversing inside one run.
+   Other entries keep the single far-end approach. */
+static int stair_route_approach_points(const Level* level,
+                                       const StairFlight* flight, Vec2* out,
+                                       int max) {
+    if (max <= 0) return 0;
+    Vec2 center = v2((flight->entry.min.x + flight->entry.max.x) * 0.5f,
+                     (flight->entry.min.y + flight->entry.max.y) * 0.5f);
+    const Stairs* host = NULL;
+    Rect host_rect = { { 0, 0 }, { 0, 0 } };
+    float best_area = FLT_MAX;
+    for (int k = 0; k < level->stairs_count; k++) {
+        Rect r = level_stairs_rect(&level->stairs[k]);
+        if (!rect_contains(r, center)) continue;
+        float area = (r.max.x - r.min.x) * (r.max.y - r.min.y);
+        if (area < best_area) {
+            best_area = area;
+            host = &level->stairs[k];
+            host_rect = r;
+        }
+    }
+    if (host && max >= 3 && host->dir == STAIRS_V &&
+        flight->dir == STAIR_FLIGHT_SOUTH &&
+        fabsf(center.y - host_rect.max.y) < 8.0f) {
+        const Stairs* sibling = NULL;
+        Rect sibling_rect = { { 0, 0 }, { 0, 0 } };
+        float best_overlap = 0.0f;
+        for (int k = 0; k < level->stairs_count; k++) {
+            const Stairs* other = &level->stairs[k];
+            if (other == host || other->dir != STAIRS_V) continue;
+            Rect r = level_stairs_rect(other);
+            float overlap = fminf(host_rect.max.y, r.max.y) -
+                            fmaxf(host_rect.min.y, r.min.y);
+            float gap = fmaxf(host_rect.min.x, r.min.x) -
+                        fminf(host_rect.max.x, r.max.x);
+            if (gap < -0.5f || gap > 1.0f || overlap <= 0.0f) continue;
+            if (overlap > best_overlap) {
+                best_overlap = overlap;
+                sibling = other;
+                sibling_rect = r;
+            }
+        }
+        if (sibling) {
+            float sibling_mid = (sibling_rect.min.x + sibling_rect.max.x) * 0.5f;
+            float host_mid = (host_rect.min.x + host_rect.max.x) * 0.5f;
+            out[0] = v2(sibling_mid, sibling_rect.max.y - 6.0f);
+            out[1] = v2(sibling_mid, sibling_rect.min.y - 6.0f);
+            out[2] = v2(host_mid, host_rect.min.y - 6.0f);
+            return 3;
+        }
+    }
+    Vec2 approach = v2(0.0f, 0.0f);
+    if (!stair_far_end_approach(level, flight, NULL, &approach)) return 0;
+    out[0] = approach;
+    return 1;
 }
 
 static int stair_approach_cell(const Editor* e, Vec2 goal, int* out_cell) {
@@ -2502,18 +2559,27 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
         if (!nav_cell_is_open(&e->route_nav, start_cell)) {
             start_cell = nav_nearest_open_cell(&e->route_nav, start_cell, 3);
         }
+        /* The appended exit sits on the linked run end, which can be a cell
+           edge. Walk to the open cell centre instead of overshooting the exit
+           and stepping back inside. */
+        if (k > 0 && count > 0 && start_cell >= 0) {
+            points[count - 1] = nav_cell_center(&e->route_nav, start_cell);
+        }
         int goal_cell = stair_entry_goal_cell(&e->route_nav, flight);
         if (start_cell < 0 || goal_cell < 0) return false;
-        Vec2 approach;
-        int approach_cell = -1;
-        if (stair_far_end_approach(level, flight, NULL, &approach)) {
-            approach_cell = nav_cell_at_world(&e->route_nav, approach);
+        Vec2 approaches[3];
+        int approach_count =
+            stair_route_approach_points(level, flight, approaches, 3);
+        for (int a = 0; a < approach_count; a++) {
+            int approach_cell = nav_cell_at_world(&e->route_nav, approaches[a]);
             if (!nav_cell_is_open(&e->route_nav, approach_cell)) {
                 approach_cell =
                     nav_nearest_open_cell(&e->route_nav, approach_cell, 3);
             }
-        }
-        if (approach_cell >= 0 && approach_cell != goal_cell) {
+            if (approach_cell < 0 || approach_cell == start_cell ||
+                approach_cell == goal_cell) {
+                continue;
+            }
             if (!append_route_leg(&e->route_nav, start_cell, approach_cell,
                                   from_floor, points, out_floors, &count)) {
                 return false;
