@@ -2424,10 +2424,11 @@ static void test_floors(void) {
           "every 2F stair registers with a neighbouring floor");
 }
 
-/* The shipped level set holds two fresh Link pairs. Each side is a one-way
-   record that starts on one floor and lands on the adjacent floor's run foot.
-   The forward sides point south; the A reverse points south and the B reverse
-   points north. */
+/* The shipped level set holds two Link pairs on the top-right floor switcher.
+   Each side is a one-way record whose gate sits on the top edge of the right
+   run. Upward travel crosses it southbound and downward travel northbound, and
+   the walk leaves the gate on the destination floor at the landing past the
+   run the player comes down. */
 static void test_stair_flight_network(void) {
     Level floors[3];
     check(load_floor("levels/re2-library-1f.lvl", &floors[0]),
@@ -2476,14 +2477,14 @@ static void test_stair_flight_network(void) {
         Vec2 exit;
         const char* label;
     } sides[] = {
-        { 0, 0, { 336, -100 }, { 336, -90 }, STAIR_FLIGHT_SOUTH,
-          { 320, -92 }, "1F hands off at the A entry" },
-        { 1, 0, { 320, -100 }, { 320, -90 }, STAIR_FLIGHT_SOUTH,
-          { 336, -91.069f }, "2F hands off at the A reverse entry" },
-        { 1, 1, { 336, -100 }, { 336, -90 }, STAIR_FLIGHT_SOUTH,
-          { 336, -91.069f }, "2F hands off at the B entry" },
-        { 2, 0, { 336, -84 }, { 336, -92 }, STAIR_FLIGHT_NORTH,
-          { 336, -91.069f }, "3F hands off at the B reverse entry" },
+        { 0, 0, { 336, -136 }, { 336, -128 }, STAIR_FLIGHT_SOUTH,
+          { 336, -82 }, "1F hands off upward at the switcher" },
+        { 1, 0, { 336, -124 }, { 336, -132 }, STAIR_FLIGHT_NORTH,
+          { 320, -82 }, "2F hands off downward at the switcher" },
+        { 1, 1, { 336, -136 }, { 336, -128 }, STAIR_FLIGHT_SOUTH,
+          { 336, -82 }, "2F hands off upward at the switcher" },
+        { 2, 0, { 336, -124 }, { 336, -132 }, STAIR_FLIGHT_NORTH,
+          { 320, -82 }, "3F hands off downward at the switcher" },
     };
     for (int i = 0; i < 4; i++) {
         int hit = level_stair_flight_hit(&floors[sides[i].floor],

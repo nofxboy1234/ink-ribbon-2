@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Check the player path over the top-right stairwell Links.
+"""Check the player path over the top-right stairwell floor switcher.
 
 The editor writes one PLAYER line per frame when INK_TRACE_PLAYER is set. This
-reads that trace, splits it by floor, and checks the shape the user drew in
-the three annotation images: the 1F and 2F loops turn clockwise on the way up,
-the return turns counterclockwise, the crossings sit on the right run bottom,
-and the walk visits the orange, purple, and cyan nodes in order.
+reads that trace, splits it by floor, and checks the shape the user drew in the
+annotation image: the 1F and 2F loops turn clockwise on the way up, the return
+turns counterclockwise, both crossings sit on the green floor switcher at the
+top of the right run, and the walk visits the orange start and the 3F target.
 
 Usage: trace_stair_path.py <trace-log> forward|reverse
 """
@@ -14,25 +14,29 @@ import math
 import re
 import sys
 
-# The annotated nodes, in world units. The Link crossings are taken from the
-# trace itself; these are the drawn dots beside them.
+# The annotated nodes, in world units. The crossings are taken from the trace
+# itself; these are the gate lines they must sit on.
 ORANGE = (319.3, -73.8)
-RIGHT_BOTTOM = (335.0, -91.5)  # purple on the way up, cyan on the way down
-LEFT_BOTTOM = (320.0, -92.0)   # the reverse A Link crosses here
 TARGET_3F = (296.0, -95.5)
+# The green switcher at the top of the right run. Upward travel crosses it
+# moving south, at the north edge of the entry box; downward travel crosses it
+# moving north, at the south edge.
+SWITCHER_UP = (336.0, -133.5)
+SWITCHER_DOWN = (336.0, -125.5)
 TOLERANCE = 10.0
 TURN_EPSILON = 0.20  # ignore smoothing noise below this many radians
-# A loop must turn at least this far the expected way. The 1F leg is half a
-# turn plus a little, the 2F leg is three quarters, and the reverse is the
-# mirror. Keep the bar under a full turn so a rounded corner cannot fail it.
-MIN_TURN = 1.40
+# A switchback loop turns through most of a circle the expected way. The bar
+# stays under a full turn so a rounded corner cannot fail it.
+MIN_TURN = 1.80
+# The landing-to-target approach is not part of the loop, so a right-angle
+# turn toward the target is allowed; a wrong-way stair flight turns much more.
+OPPOSITE_CORNER = 0.75
 
 PLAYER = re.compile(
     r"PLAYER dt=(\S+) step_dt=(\S+) floor=(-?\d+) mid=(\d+) x=(\S+) "
     r"y=(\S+) heading=(\S+) moving=(\d+) index=(\d+) count=(\d+) "
     r"route=(\d+) link=(\d+) hold=(\d+)"
 )
-TRANSITION = re.compile(r"TRANSITION planned=(\d+)")
 
 
 def parse(path):
@@ -129,65 +133,57 @@ def main():
         failures.append(
             f"floor order is {got_floors}, want {want_floors}")
 
-    # The Link crossings, in the order they happen.
+    # The floor-switcher crossings, in the order they happen.
     crossing_points = []
+    crossing_floors = []
     for fields in transitions:
         if fields.get("planned") != "1":
             continue
         tx, ty = (float(v) for v in fields["to"].strip("()").split(","))
         crossing_points.append((tx, ty))
+        crossing_floors.append((int(fields["from_floor"]),
+                                int(fields["to_floor"])))
     want_crossings = 2
     if len(crossing_points) != want_crossings:
         failures.append(
-            f"made {len(crossing_points)} Link crossings, want {want_crossings}")
-    # The forward pair crosses at the right run bottom both times. The
-    # reverse B crosses there too, then the reverse A crosses at the left run
-    # bottom, which is the foot of the 1F descent.
-    wants = [RIGHT_BOTTOM, RIGHT_BOTTOM] if forward else [RIGHT_BOTTOM,
-                                                          LEFT_BOTTOM]
+            f"made {len(crossing_points)} floor-switcher crossings, want "
+            f"{want_crossings}")
+    want_floor_pairs = ([(0, 1), (1, 2)] if forward else [(2, 1), (1, 0)])
+    if crossing_floors != want_floor_pairs:
+        failures.append(
+            f"crossings change floors {crossing_floors}, want "
+            f"{want_floor_pairs}")
+    gate = SWITCHER_UP if forward else SWITCHER_DOWN
     for i, point in enumerate(crossing_points):
-        node = wants[i] if i < len(wants) else RIGHT_BOTTOM
-        d = math.hypot(point[0] - node[0], point[1] - node[1])
+        d = math.hypot(point[0] - gate[0], point[1] - gate[1])
         if d > TOLERANCE:
             failures.append(
                 f"crossing {i + 1} at ({point[0]:.2f}, {point[1]:.2f}) is "
-                f"{d:.2f} from the expected run bottom node")
+                f"{d:.2f} from the expected floor switcher")
 
-    # The annotated nodes, in the order the user drew them.
+    # The annotated start and end nodes.
     path = [(frame["x"], frame["y"]) for frame in frames]
-    if forward:
-        nodes = [("orange", ORANGE), ("purple/cyan", RIGHT_BOTTOM),
-                 ("target", TARGET_3F)]
-    else:
-        nodes = [("cyan", RIGHT_BOTTOM), ("purple", RIGHT_BOTTOM),
-                 ("orange", ORANGE)]
-    found = []
-    for name, node in nodes:
-        distance, index = nearest(path, node)
-        found.append((name, distance, index))
-        if distance > TOLERANCE:
-            failures.append(
-                f"the path misses the {name} node by {distance:.2f} units")
-    if forward:
-        if not (found[0][2] <= found[1][2] <= found[2][2]):
-            failures.append(
-                "the forward path does not visit orange, purple, then target")
-    else:
-        if not (found[0][2] <= found[1][2] <= found[2][2]):
-            failures.append(
-                "the reverse path does not visit cyan, purple, then orange")
+    start_node = ORANGE if forward else TARGET_3F
+    end_node = TARGET_3F if forward else ORANGE
+    d_start, _ = nearest([path[0]], start_node)
+    d_end, _ = nearest([path[-1]], end_node)
+    if d_start > TOLERANCE:
+        failures.append(
+            f"the path starts {d_start:.2f} units from the "
+            f"{'orange' if forward else '3F'} node")
+    if d_end > TOLERANCE:
+        failures.append(
+            f"the path ends {d_end:.2f} units from the "
+            f"{'3F target' if forward else 'orange'} node")
 
-    # Each stairwell loop must turn the expected way at every corner. The 3F
-    # target leg is a plain approach, so only the 1F and 2F pieces are loops.
-    loop_pieces = [piece for piece in pieces if piece[0]["floor"] in (0, 1)]
-    if forward:
-        loop_pieces = [piece for piece in pieces if piece[0]["floor"] == 0]
-        loop_pieces += [piece for piece in pieces if piece[0]["floor"] == 1]
-    else:
-        loop_pieces = [piece for piece in pieces if piece[0]["floor"] == 1]
-        loop_pieces += [piece for piece in pieces if piece[0]["floor"] == 0]
-    for piece in loop_pieces:
+    # Each stairwell switchback must turn the expected way. The first piece on
+    # the way up is the 1F loop and the second is the 2F loop; the final piece
+    # is the plain approach to the target. The reverse mirrors both loops.
+    loop_floors = [0, 1] if forward else [1, 0]
+    for piece in pieces:
         floor = piece[0]["floor"]
+        if floor not in loop_floors:
+            continue
         total, smallest, largest = signed_turn(
             [(f["x"], f["y"]) for f in piece])
         if turns > 0 and total < MIN_TURN:
@@ -198,11 +194,11 @@ def main():
             failures.append(
                 f"floor {floor} turns {math.degrees(total):.1f} degrees, "
                 f"want counterclockwise")
-        if turns > 0 and smallest < -0.35:
+        if turns > 0 and smallest < -OPPOSITE_CORNER:
             failures.append(
                 f"floor {floor} has a counterclockwise corner of "
                 f"{math.degrees(smallest):.1f} degrees")
-        if turns < 0 and largest > 0.35:
+        if turns < 0 and largest > OPPOSITE_CORNER:
             failures.append(
                 f"floor {floor} has a clockwise corner of "
                 f"{math.degrees(largest):.1f} degrees")
@@ -216,8 +212,8 @@ def main():
         for failure in failures:
             print(f"  {failure}")
         return 1
-    print(f"PASS {mode}: floors {got_floors}, two Link crossings on the "
-          f"stairwell bottoms, clockwise loop forward / counterclockwise back")
+    print(f"PASS {mode}: floors {got_floors}, two switches at the green gate, "
+          f"clockwise loops forward / counterclockwise back")
     return 0
 
 

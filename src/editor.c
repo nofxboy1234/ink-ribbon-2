@@ -2029,17 +2029,19 @@ static bool add_waypoint_raw(Editor* e, int cell) {
 
 
 
-/* The run that hosts a flight's entry box, plus the point at the far end of
-   that run, behind the travel direction. A walk from there crosses the handoff
-   while moving the way the flight expects. The near end would drop the player
-   inside the box from the wrong side, and the direction check would refuse the
-   handoff. */
-static bool stair_far_end_approach(const Level* level, const StairFlight* flight,
-                                   Rect* out_run, Vec2* out_point) {
-    Vec2 center = v2((flight->entry.min.x + flight->entry.max.x) * 0.5f,
-                     (flight->entry.min.y + flight->entry.max.y) * 0.5f);
+static Vec2 stair_entry_center(const StairFlight* flight) {
+    return v2((flight->entry.min.x + flight->entry.max.x) * 0.5f,
+              (flight->entry.min.y + flight->entry.max.y) * 0.5f);
+}
+
+/* The stair run that hosts a flight entry: the smallest run rectangle that
+   contains the entry box centre. */
+static const Stairs* stair_entry_host_run(const Level* level,
+                                          const StairFlight* flight,
+                                          Rect* out_rect) {
+    Vec2 center = stair_entry_center(flight);
+    const Stairs* host = NULL;
     Rect run = { { 0, 0 }, { 0, 0 } };
-    bool have_run = false;
     float best_area = FLT_MAX;
     for (int k = 0; k < level->stairs_count; k++) {
         Rect r = level_stairs_rect(&level->stairs[k]);
@@ -2047,11 +2049,109 @@ static bool stair_far_end_approach(const Level* level, const StairFlight* flight
         float area = (r.max.x - r.min.x) * (r.max.y - r.min.y);
         if (area < best_area) {
             best_area = area;
+            host = &level->stairs[k];
             run = r;
-            have_run = true;
         }
     }
-    if (!have_run) return false;
+    if (host && out_rect) *out_rect = run;
+    return host;
+}
+
+/* A floor switcher is a full-floor Link whose gate sits on the top edge of a
+   vertical run, like the green line across the top of the top-right
+   stairwell's right run. Crossing it changes the rendered floor and the walk
+   continues down the run on the new floor. Both directions of a switchback
+   pair share that one gate, so the entry boxes of the two records match. */
+static bool stair_flight_is_switcher(const Level* level,
+                                     const StairFlight* flight, Rect* out_run) {
+    if (flight->from_mid || flight->to_mid) return false;
+    if (flight->dir != STAIR_FLIGHT_NORTH &&
+        flight->dir != STAIR_FLIGHT_SOUTH) {
+        return false;
+    }
+    Rect run = { { 0, 0 }, { 0, 0 } };
+    const Stairs* host = stair_entry_host_run(level, flight, &run);
+    if (!host || host->dir != STAIRS_V) return false;
+    Vec2 center = stair_entry_center(flight);
+    if (fabsf(center.y - run.min.y) > 8.0f) return false;
+    if (out_run) *out_run = run;
+    return true;
+}
+
+/* The vertical run paired with host in the same switchback: the nearest one
+   that shares the host's y span and sits side by side along x. */
+static const Stairs* stair_sibling_run(const Level* level, const Stairs* host,
+                                       Rect host_rect, Rect* out_rect) {
+    const Stairs* sibling = NULL;
+    Rect best_rect = { { 0, 0 }, { 0, 0 } };
+    float best_overlap = 0.0f;
+    for (int k = 0; k < level->stairs_count; k++) {
+        const Stairs* other = &level->stairs[k];
+        if (other == host || other->dir != STAIRS_V) continue;
+        Rect r = level_stairs_rect(other);
+        float overlap = fminf(host_rect.max.y, r.max.y) -
+                        fmaxf(host_rect.min.y, r.min.y);
+        float gap = fmaxf(host_rect.min.x, r.min.x) -
+                    fminf(host_rect.max.x, r.max.x);
+        if (gap < -0.5f || gap > 1.0f || overlap <= 0.0f) continue;
+        if (overlap > best_overlap) {
+            best_overlap = overlap;
+            sibling = other;
+            best_rect = r;
+        }
+    }
+    if (sibling && out_rect) *out_rect = best_rect;
+    return sibling;
+}
+
+/* The first point of the walk on the destination floor after a switcher
+   handoff, just past the gate in the travel direction. Keeping it on the run
+   centre line makes the crossing continue straight instead of veering to the
+   nearest nav cell. */
+static bool stair_switcher_walk_point(const Level* level,
+                                      const StairFlight* flight, Vec2* out) {
+    Rect run = { { 0, 0 }, { 0, 0 } };
+    if (!stair_flight_is_switcher(level, flight, &run)) return false;
+    float mid_x = (run.min.x + run.max.x) * 0.5f;
+    /* The northbound point clears the divider's top corner by the player
+       radius so the turn across the top landing is walkable. */
+    float y = flight->dir == STAIR_FLIGHT_SOUTH ? run.min.y + 4.0f
+                                                : run.min.y - 8.0f;
+    if (out) *out = v2(mid_x, y);
+    return true;
+}
+
+/* The point on the sibling run's top landing that keeps a northbound crossing
+   on the physical switchback. From there the walk goes over the top landing
+   and down the sibling run, so the player traces the anti-clockwise loop
+   instead of reversing inside the gate run. Southbound crossings head down
+   the gate run and need none. */
+static bool stair_switchback_via(const Level* level, const StairFlight* flight,
+                                 Vec2* out) {
+    Rect run = { { 0, 0 }, { 0, 0 } };
+    if (!stair_flight_is_switcher(level, flight, &run)) return false;
+    if (flight->dir != STAIR_FLIGHT_NORTH) return false;
+    const Stairs* host = stair_entry_host_run(level, flight, &run);
+    Rect sibling_rect = { { 0, 0 }, { 0, 0 } };
+    if (!host || !stair_sibling_run(level, host, run, &sibling_rect)) {
+        return false;
+    }
+    float mid_x = (sibling_rect.min.x + sibling_rect.max.x) * 0.5f;
+    if (out) *out = v2(mid_x, sibling_rect.min.y - 6.0f);
+    return true;
+}
+
+/* The run that hosts a flight's entry box, plus the point at the far end of
+   that run, behind the travel direction. A walk from there crosses the handoff
+   while moving the way the flight expects. The near end would drop the player
+   inside the box from the wrong side, and the direction check would refuse the
+   handoff. */
+static bool stair_far_end_approach(const Level* level, const StairFlight* flight,
+                                   Rect* out_run, Vec2* out_point) {
+    Rect run = { { 0, 0 }, { 0, 0 } };
+    const Stairs* host = stair_entry_host_run(level, flight, &run);
+    if (!host) return false;
+    Vec2 center = stair_entry_center(flight);
 
     Vec2 approach = center;
     float mid_x = (run.min.x + run.max.x) * 0.5f;
@@ -2075,51 +2175,25 @@ static bool stair_far_end_approach(const Level* level, const StairFlight* flight
     return true;
 }
 
-/* The switchback flight behind a Link entry at the foot of a southbound run.
-   The climb starts on the sibling run, crosses the top landing, and comes
-   back down the entry's run. The planned route walks those points in order,
-   so the player traces the whole U instead of reversing inside one run.
+/* The switchback flight behind a southbound Link entry at either end of a
+   vertical run. The climb starts on the sibling run, crosses the top landing,
+   and comes back down the entry's run. The planned route walks those points in
+   order, so the player traces the whole U instead of reversing inside one run.
    Other entries keep the single far-end approach. */
 static int stair_route_approach_points(const Level* level,
                                        const StairFlight* flight, Vec2* out,
                                        int max) {
     if (max <= 0) return 0;
-    Vec2 center = v2((flight->entry.min.x + flight->entry.max.x) * 0.5f,
-                     (flight->entry.min.y + flight->entry.max.y) * 0.5f);
-    const Stairs* host = NULL;
+    Vec2 center = stair_entry_center(flight);
     Rect host_rect = { { 0, 0 }, { 0, 0 } };
-    float best_area = FLT_MAX;
-    for (int k = 0; k < level->stairs_count; k++) {
-        Rect r = level_stairs_rect(&level->stairs[k]);
-        if (!rect_contains(r, center)) continue;
-        float area = (r.max.x - r.min.x) * (r.max.y - r.min.y);
-        if (area < best_area) {
-            best_area = area;
-            host = &level->stairs[k];
-            host_rect = r;
-        }
-    }
+    const Stairs* host = stair_entry_host_run(level, flight, &host_rect);
     if (host && max >= 3 && host->dir == STAIRS_V &&
         flight->dir == STAIR_FLIGHT_SOUTH &&
-        fabsf(center.y - host_rect.max.y) < 8.0f) {
-        const Stairs* sibling = NULL;
+        (fabsf(center.y - host_rect.max.y) < 8.0f ||
+         fabsf(center.y - host_rect.min.y) < 8.0f)) {
         Rect sibling_rect = { { 0, 0 }, { 0, 0 } };
-        float best_overlap = 0.0f;
-        for (int k = 0; k < level->stairs_count; k++) {
-            const Stairs* other = &level->stairs[k];
-            if (other == host || other->dir != STAIRS_V) continue;
-            Rect r = level_stairs_rect(other);
-            float overlap = fminf(host_rect.max.y, r.max.y) -
-                            fmaxf(host_rect.min.y, r.min.y);
-            float gap = fmaxf(host_rect.min.x, r.min.x) -
-                        fminf(host_rect.max.x, r.max.x);
-            if (gap < -0.5f || gap > 1.0f || overlap <= 0.0f) continue;
-            if (overlap > best_overlap) {
-                best_overlap = overlap;
-                sibling = other;
-                sibling_rect = r;
-            }
-        }
+        const Stairs* sibling =
+            stair_sibling_run(level, host, host_rect, &sibling_rect);
         if (sibling) {
             float sibling_mid = (sibling_rect.min.x + sibling_rect.max.x) * 0.5f;
             float host_mid = (host_rect.min.x + host_rect.max.x) * 0.5f;
@@ -2135,7 +2209,12 @@ static int stair_route_approach_points(const Level* level,
     return 1;
 }
 
-static int stair_approach_cell(const Editor* e, Vec2 goal, int* out_cell) {
+/* The approach cells for the Link that a click in its landing window asks
+   for, in walk order. The switchback U needs three points; other Links need
+   one. Returns the count, or 0 when no Link matches or the player is already
+   standing on the host run. */
+static int stair_approach_cells(const Editor* e, Vec2 goal, int* out, int max) {
+    if (max <= 0) return 0;
     const StairFlight* best = NULL;
     float best_lateral = FLT_MAX;
     for (int i = 0; i < e->level.stair_flight_count; i++) {
@@ -2144,8 +2223,7 @@ static int stair_approach_cell(const Editor* e, Vec2 goal, int* out_cell) {
         if (f->from_floor != e->player_floor || f->from_mid != e->player_mid) {
             continue;
         }
-        Vec2 center = v2((f->entry.min.x + f->entry.max.x) * 0.5f,
-                         (f->entry.min.y + f->entry.max.y) * 0.5f);
+        Vec2 center = stair_entry_center(f);
         Vec2 dir = level_stair_flight_dir_vec(f->dir);
         Vec2 rel = v2_sub(goal, center);
         float lateral = fabsf(rel.x * dir.y - rel.y * dir.x);
@@ -2157,17 +2235,23 @@ static int stair_approach_cell(const Editor* e, Vec2 goal, int* out_cell) {
     if (!best) return 0;
 
     Rect run = { { 0, 0 }, { 0, 0 } };
-    Vec2 approach = v2(0.0f, 0.0f);
-    if (!stair_far_end_approach(&e->level, best, &run, &approach)) return 0;
+    const Stairs* host = stair_entry_host_run(&e->level, best, &run);
+    if (!host) return 0;
     if (rect_contains(run, e->level.player_pos)) return 0;
 
-    int cell = nav_cell_at_world(&e->nav, approach);
-    if (!nav_cell_is_open(&e->nav, cell)) {
-        cell = nav_nearest_open_cell(&e->nav, cell, 3);
+    Vec2 points[3];
+    int n = stair_route_approach_points(&e->level, best, points, 3);
+    int count = 0;
+    for (int i = 0; i < n && count < max; i++) {
+        int cell = nav_cell_at_world(&e->nav, points[i]);
+        if (!nav_cell_is_open(&e->nav, cell)) {
+            cell = nav_nearest_open_cell(&e->nav, cell, 3);
+        }
+        if (cell < 0 || !nav_cell_is_open(&e->nav, cell)) continue;
+        if (count > 0 && cell == out[count - 1]) continue;
+        out[count++] = cell;
     }
-    if (cell < 0 || !nav_cell_is_open(&e->nav, cell)) return 0;
-    *out_cell = cell;
-    return 1;
+    return count;
 }
 
 static bool add_waypoint(Editor* e, int cell) {
@@ -2177,9 +2261,11 @@ static bool add_waypoint(Editor* e, int cell) {
         v2_dist(e->player_waypoints[e->player_waypoint_count - 1], p) < 0.01f) {
         return true;
     }
-    int approach = -1;
-    if (stair_approach_cell(e, p, &approach) && approach != cell) {
-        if (!add_waypoint_raw(e, approach)) return false;
+    int approach[3];
+    int approach_count = stair_approach_cells(e, p, approach, 3);
+    for (int i = 0; i < approach_count; i++) {
+        if (approach[i] == cell) continue;
+        if (!add_waypoint_raw(e, approach[i])) return false;
     }
     return add_waypoint_raw(e, cell);
 }
@@ -2479,6 +2565,40 @@ static bool append_route_leg(const NavGrid* nav, int from_cell, int to_cell,
     return true;
 }
 
+/* One A* leg between two world points on the same already-built grid, with a
+   floor tag per point. Used for the walk out of a handoff, which must respect
+   the stairwell divider and the landing mouths instead of cutting straight to
+   the exit. */
+static bool append_route_leg_points(const NavGrid* nav, Vec2 from, Vec2 to,
+                                    int floor, Vec2* points, int* floors,
+                                    int* count) {
+    int from_cell = nav_cell_at_world(nav, from);
+    if (!nav_cell_is_open(nav, from_cell)) {
+        from_cell = nav_nearest_open_cell(nav, from_cell, 3);
+    }
+    int to_cell = nav_cell_at_world(nav, to);
+    if (!nav_cell_is_open(nav, to_cell)) {
+        to_cell = nav_nearest_open_cell(nav, to_cell, 3);
+    }
+    if (from_cell < 0 || to_cell < 0) return false;
+    if (from_cell == to_cell) return true;
+    return append_route_leg(nav, from_cell, to_cell, floor, points, floors,
+                            count);
+}
+
+/* Append a straight leg when the line stays on open cells, so a handoff walk
+   keeps the run centre line instead of snapping to the nearest nav cell. */
+static bool append_clear_leg(const NavGrid* nav, Vec2 from, Vec2 to, int floor,
+                             Vec2* points, int* floors, int* count) {
+    if (!nav_line_clear(nav, from, to)) return false;
+    if (*count > 0 && v2_dist(points[*count - 1], to) <= 0.01f) return true;
+    if (*count >= NAV_MAX_PATH) return false;
+    points[*count] = to;
+    floors[*count] = floor;
+    (*count)++;
+    return true;
+}
+
 /* Breadth-first search over the full-floor Link records. Each edge is one
    record that starts on the floor holding it and ends on a loaded floor. The
    first record for an unvisited floor wins, so the chain is the fewest
@@ -2592,10 +2712,51 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
             return false;
         }
         if (count >= NAV_MAX_PATH) return false;
-        links[k] = (PlannedLink){ from_floor, index, count };
-        points[count] = flight->exit;
-        out_floors[count] = flight->to_floor;
-        count++;
+        /* The handoff keeps the player at the gate, so the walk continues
+           from a point just past it on the new floor instead of jumping to
+           the record exit. A northbound switchback crossing goes over the top
+           landing and down the sibling run; appending the exit directly would
+           cut back through the divider. */
+        links[k] = (PlannedLink){ from_floor, index, count - 1 };
+        Level* to_level = level_for_floor(e, flight->to_floor);
+        if (!to_level) return false;
+        if (!nav_build(&e->route_nav, to_level, NAV_CELL_SIZE, PLAYER_RADIUS)) {
+            return false;
+        }
+        Vec2 walk = points[count - 1];
+        Vec2 gate = v2(0.0f, 0.0f);
+        if (stair_switcher_walk_point(level, flight, &gate)) {
+            if (count >= NAV_MAX_PATH) return false;
+            points[count] = gate;
+            out_floors[count] = flight->to_floor;
+            links[k].exit_point = count;
+            count++;
+            walk = gate;
+        }
+        Vec2 via = v2(0.0f, 0.0f);
+        if (stair_switchback_via(level, flight, &via)) {
+            if (!append_clear_leg(&e->route_nav, walk, via, flight->to_floor,
+                                  points, out_floors, &count) &&
+                !append_route_leg_points(&e->route_nav, walk, via,
+                                         flight->to_floor, points, out_floors,
+                                         &count)) {
+                return false;
+            }
+            walk = via;
+        }
+        if (!append_clear_leg(&e->route_nav, walk, flight->exit,
+                              flight->to_floor, points, out_floors, &count) &&
+            !append_route_leg_points(&e->route_nav, walk, flight->exit,
+                                     flight->to_floor, points, out_floors,
+                                     &count)) {
+            return false;
+        }
+        if (count == 0 || v2_dist(points[count - 1], flight->exit) > 0.01f) {
+            if (count >= NAV_MAX_PATH) return false;
+            points[count] = flight->exit;
+            out_floors[count] = flight->to_floor;
+            count++;
+        }
         start = flight->exit;
     }
 
@@ -2614,15 +2775,22 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
     }
     if (start_cell < 0 || goal_cell < 0) return false;
     if (goal_cell != start_cell) {
-        if (!append_route_leg(&e->route_nav, start_cell, goal_cell,
+        /* A straight walk from the landing keeps the target line exact when
+           nothing blocks it; otherwise route the grid as usual. */
+        if (!append_clear_leg(&e->route_nav, start, e->cross_target.pos,
+                              target_floor, points, out_floors, &count) &&
+            !append_route_leg(&e->route_nav, start_cell, goal_cell,
                               target_floor, points, out_floors, &count)) {
             return false;
         }
     }
-    if (count >= NAV_MAX_PATH) return false;
-    points[count] = e->cross_target.pos;
-    out_floors[count] = target_floor;
-    count++;
+    if (count == 0 ||
+        v2_dist(points[count - 1], e->cross_target.pos) > 0.01f) {
+        if (count >= NAV_MAX_PATH) return false;
+        points[count] = e->cross_target.pos;
+        out_floors[count] = target_floor;
+        count++;
+    }
 
     *out_link_count = chain_len;
     *out_count = count;
@@ -2687,17 +2855,21 @@ static bool start_cross_route(Editor* e) {
    direction has walked the whole run. The from-floor and mid flag must match,
    so a trigger lying under the same rectangle on another floor never fires.
    A planned Link hands the player over at the crossing point and keeps the
-   walk running to the appended exit on the new floor. A standalone flight
-   lands on its record exit. The heading is kept, and a landing away from the
-   crossing point starts a camera pan. */
-static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
-    if (!e->play_mode || e->floor_count <= 1 || e->player_floor < 0) return;
-    if (!source->player_present) return;
+   walk running to the appended exit on the new floor. An unplanned crossing
+   of a floor switcher does the same, walking out of the gate on the new
+   floor. A legacy standalone flight lands on its record exit. The heading is
+   kept, and a landing away from the crossing point starts a camera pan.
+   Returns true when the floor changed. */
+static bool try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
+    if (!e->play_mode || e->floor_count <= 1 || e->player_floor < 0) {
+        return false;
+    }
+    if (!source->player_present) return false;
 
     /* An arrival lock only survives while the player is still standing in some
        entry zone. Once clear, the next deliberate entry can fire. */
     if (e->stair_hold) {
-        if (level_stair_flight_entry_at(source, to)) return;
+        if (level_stair_flight_entry_at(source, to)) return false;
         e->stair_hold = false;
     }
 
@@ -2707,42 +2879,51 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
         /* A planned route may only fire its current Link. The path goal lives
            on another floor, so the same-floor goal window does not apply. */
         int link_index = e->cross_route.link_index;
-        if (link_index < 0 || link_index >= e->cross_route.link_count) return;
+        if (link_index < 0 || link_index >= e->cross_route.link_count) {
+            return false;
+        }
         const PlannedLink* planned = &e->cross_route.links[link_index];
-        if (planned->floor != e->player_floor) return;
+        if (planned->floor != e->player_floor) return false;
         if (planned->index < 0 || planned->index >= source->stair_flight_count) {
-            return;
+            return false;
         }
         const StairFlight* p = &source->stair_flights[planned->index];
         if (p->from_floor != e->player_floor ||
             p->from_mid != e->player_mid) {
-            return;
+            return false;
         }
-        if (!rect_contains(p->entry, to)) return;
+        if (!rect_contains(p->entry, to)) return false;
         Vec2 step = v2_sub(to, from);
         Vec2 dir = level_stair_flight_dir_vec(p->dir);
-        if (step.x * dir.x + step.y * dir.y <= 0.0001f) return;
+        if (step.x * dir.x + step.y * dir.y <= 0.0001f) return false;
         flight = p;
         planned_handoff = true;
     } else {
         int hit = level_stair_flight_hit(source, e->player_floor, e->player_mid,
                                          from, to);
-        if (hit < 0) return;
+        if (hit < 0) return false;
         flight = &source->stair_flights[hit];
-        if (!stair_goal_allows(e, flight)) return;
+        if (!stair_goal_allows(e, flight)) return false;
     }
     Level* dest = level_for_floor(e, flight->to_floor);
-    if (!dest) return;
+    if (!dest) return false;
 
     int old_floor = e->player_floor;
     bool old_mid = e->player_mid;
     int to_floor = flight->to_floor;
     bool to_mid = flight->to_mid;
-    /* A planned Link keeps the player at the crossing point. The route already
-       appends the record exit as the next path point on the new floor, so the
-       player walks out of the handoff box instead of teleporting to the exit.
-       A standalone flight still lands on its record exit. */
-    Vec2 arrival = planned_handoff ? to : flight->exit;
+    /* A floor switcher keeps the player at the crossing point and walks out on
+       the new floor. The planned route already carries that walk; an
+       unplanned crossing builds it below. A legacy standalone flight still
+       lands on its record exit. */
+    bool switcher = stair_flight_is_switcher(source, flight, NULL);
+    bool walk_out = switcher;
+    Vec2 exit = flight->exit;
+    Vec2 gate = v2(0.0f, 0.0f);
+    bool has_gate = walk_out && stair_switcher_walk_point(source, flight, &gate);
+    Vec2 via = v2(0.0f, 0.0f);
+    bool has_via = walk_out && stair_switchback_via(source, flight, &via);
+    Vec2 arrival = planned_handoff || walk_out ? to : exit;
     float heading = source->player_heading;
 
     if (trace_player_on()) {
@@ -2781,7 +2962,7 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
                 e->player_floor = old_floor;
                 e->player_mid = old_mid;
                 enforce_single_player(e, old_floor);
-                return;
+                return false;
             }
         }
         e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
@@ -2789,13 +2970,13 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
     }
 
     /* A landing away from the crossing point moves the player, so follow it
-       with the same pan as C. A planned handoff does not move the player, so
-       it does not pan. */
+       with the same pan as C. A handoff that keeps the player at the crossing
+       point does not pan. */
     if (v2_dist(arrival, to) > 0.01f) start_camera_pan_to_player(e);
     if (planned_handoff) {
         /* Keep the path and the walk. The player stays at the crossing point
-           and the appended exit is the next path point, so the walk resumes
-           on the new floor without a jump. */
+           and the gate cell is the next path point, so the walk resumes on the
+           new floor without a jump. */
         e->cross_route.link_index++;
         int exit_point =
             e->cross_route.links[e->cross_route.link_index - 1].exit_point;
@@ -2808,7 +2989,65 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
         stair_transition_message(planned_message, sizeof planned_message,
                                  old_floor, to_floor, to_mid);
         set_status(e, false, "%s", planned_message);
-        return;
+        return true;
+    }
+    if (walk_out) {
+        /* An unplanned crossing still walks out of the gate instead of
+           teleporting to the record exit. The descent first clears the gate on
+           the top landing, so the loop goes over the top and down the sibling
+           run. */
+        int count = 0;
+        e->player_path[count] = to;
+        e->player_path_floor[count] = to_floor;
+        count++;
+        Vec2 walk = to;
+        bool leg_ok = true;
+        if (has_gate) {
+            e->player_path[count] = gate;
+            e->player_path_floor[count] = to_floor;
+            count++;
+            walk = gate;
+        }
+        if (has_via) {
+            leg_ok = append_clear_leg(&e->nav, walk, via, to_floor,
+                                      e->player_path, e->player_path_floor,
+                                      &count) ||
+                     append_route_leg_points(&e->nav, walk, via, to_floor,
+                                             e->player_path,
+                                             e->player_path_floor, &count);
+            walk = via;
+        }
+        if (leg_ok) {
+            leg_ok = append_clear_leg(&e->nav, walk, exit, to_floor,
+                                      e->player_path, e->player_path_floor,
+                                      &count) ||
+                     append_route_leg_points(&e->nav, walk, exit, to_floor,
+                                             e->player_path,
+                                             e->player_path_floor, &count);
+        }
+        if (leg_ok &&
+            (count == 0 ||
+             v2_dist(e->player_path[count - 1], exit) > 0.01f)) {
+            if (count < NAV_MAX_PATH) {
+                e->player_path[count] = exit;
+                e->player_path_floor[count] = to_floor;
+                count++;
+            }
+        }
+        if (leg_ok && count > 1) {
+            e->player_path_count = count;
+            e->player_path_index = 1;
+            e->player_pivot = false;
+            e->player_moving = true;
+            e->player_waypoint_count = 0;
+            e->preview_count = 0;
+            e->stair_hold = true;
+            char message[96];
+            stair_transition_message(message, sizeof message, old_floor,
+                                     to_floor, to_mid);
+            set_status(e, false, "%s", message);
+            return true;
+        }
     }
     e->player_moving = false;
     e->player_pivot = false;
@@ -2821,6 +3060,7 @@ static void try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
     stair_transition_message(message, sizeof message, old_floor, to_floor,
                              to_mid);
     set_status(e, false, "%s", message);
+    return true;
 }
 
 /* Clear the arrival lock once the player is no longer standing in an entry
@@ -2894,11 +3134,7 @@ static void update_player_step(Editor* e, float dt) {
         if (arrived) {
             pos = last;
             level->player_pos = pos;
-            try_stair_transition(e, level, start_pos, pos);
-            if (e->cross_route.active &&
-                e->player_path_index < e->player_path_count) {
-                return;
-            }
+            if (try_stair_transition(e, level, start_pos, pos)) return;
         }
         if (arrived && e->cross_route.active) {
             clear_cross_route(e);
@@ -2951,7 +3187,7 @@ static void update_player_step(Editor* e, float dt) {
     level->player_pos = pos;
     level->player_heading = heading;
     update_waypoint_progress(e, level);
-    try_stair_transition(e, level, start_pos, pos);
+    (void)try_stair_transition(e, level, start_pos, pos);
 }
 
 static void update_player(Editor* e, float dt) {
@@ -7154,9 +7390,11 @@ static Vec2 flight_entry_center(const StairFlight* f) {
               (f->entry.min.y + f->entry.max.y) * 0.5f);
 }
 
-/* The reverse record of a Link pair. Its floor ends swap, and each record's
-   exit sits on the other record's entry box centre. The search covers every
-   loaded floor so the inspector can switch sides across floors. */
+/* The reverse record of a Link pair. Its floor ends swap, and either each
+   record's exit sits on the other record's entry box centre (two runs joined
+   end to end) or both records share one entry box (the two directions of a
+   floor switcher). The search covers every loaded floor so the inspector can
+   switch sides across floors. */
 static bool find_link_mate(const Editor* e, int index, int* out_floor,
                            int* out_index) {
     if (index < 0 || index >= e->level.stair_flight_count) return false;
@@ -7171,10 +7409,13 @@ static bool find_link_mate(const Editor* e, int index, int* out_floor,
             const StairFlight* mate = &level->stair_flights[i];
             if (mate->from_floor != f->to_floor) continue;
             if (mate->to_floor != f->from_floor) continue;
-            if (v2_dist(mate->exit, entry_center) > LINK_MATE_TOL) continue;
-            if (v2_dist(flight_entry_center(mate), f->exit) > LINK_MATE_TOL) {
-                continue;
-            }
+            bool shared_gate =
+                v2_dist(flight_entry_center(mate), entry_center) <=
+                LINK_MATE_TOL;
+            bool mirrored_ends =
+                v2_dist(mate->exit, entry_center) <= LINK_MATE_TOL &&
+                v2_dist(flight_entry_center(mate), f->exit) <= LINK_MATE_TOL;
+            if (!shared_gate && !mirrored_ends) continue;
             if (out_floor) *out_floor = floor;
             if (out_index) *out_index = i;
             return true;

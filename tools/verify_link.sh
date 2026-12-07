@@ -45,17 +45,17 @@ one = records("levels/re2-library-1f.lvl")
 two = records("levels/re2-library-2f.lvl")
 three = records("levels/re2-library.lvl")
 want_one = [["stair_flight", "0", "0", "1", "0", "2",
-             "328.000", "-95.069", "344.000", "-87.069",
-             "320.000", "-92.000"]]
-want_two = [["stair_flight", "1", "0", "0", "0", "2",
-             "312.000", "-96.000", "328.000", "-88.000",
-             "336.000", "-91.069"],
+             "328.000", "-133.500", "344.000", "-125.500",
+             "336.000", "-82.000"]]
+want_two = [["stair_flight", "1", "0", "0", "0", "0",
+             "328.000", "-133.500", "344.000", "-125.500",
+             "320.000", "-82.000"],
             ["stair_flight", "1", "0", "2", "0", "2",
-             "328.000", "-95.069", "344.000", "-87.069",
-             "336.000", "-91.069"]]
+             "328.000", "-133.500", "344.000", "-125.500",
+             "336.000", "-82.000"]]
 want_three = [["stair_flight", "2", "0", "1", "0", "0",
-               "328.000", "-95.069", "344.000", "-87.069",
-               "336.000", "-91.069"]]
+               "328.000", "-133.500", "344.000", "-125.500",
+               "320.000", "-82.000"]]
 for name, got, want in (("1F", one, want_one), ("2F", two, want_two),
                         ("3F", three, want_three)):
     if got != want:
@@ -67,23 +67,25 @@ if not player("levels/re2-library.lvl"):
 if player("levels/re2-library-1f.lvl") or player("levels/re2-library-2f.lvl"):
     print("a player record sits on 1F or 2F")
     raise SystemExit(1)
-# The two sides of a pair never share a floor, and the two 2F entry boxes
-# (A reverse at 328..344 and B forward at 312..328) only touch, never overlap.
+# The two sides of a pair never share a floor. Both 2F records share the one
+# switcher gate: the northbound one goes down to 1F and the southbound one up
+# to 3F, and their exits are the two different landings.
 for rows, floor in ((one, 0), (two, 1), (three, 2)):
     for row in rows:
         if int(row[1]) != floor or int(row[3]) == floor:
             print("a Link side is stored on the wrong floor:", row)
             raise SystemExit(1)
-left = [row for row in two if row[6:8] == ["312.000", "-96.000"]]
-right = [row for row in two if row[6:8] == ["328.000", "-95.069"]]
-if len(left) != 1 or len(right) != 1:
-    print("the 2F entries are not the two expected boxes")
+gate = ["328.000", "-133.500", "344.000", "-125.500"]
+down = [row for row in two if row[5] == "0" and row[6:10] == gate]
+up = [row for row in two if row[5] == "2" and row[6:10] == gate]
+if len(down) != 1 or len(up) != 1:
+    print("the 2F floor switcher does not hold one gate in each direction")
     raise SystemExit(1)
-if float(left[0][8]) > float(right[0][6]):
-    print("the two 2F entry boxes overlap")
+if down[0][10] != "320.000" or up[0][10] != "336.000":
+    print("the 2F switcher exits are not the left and right landings")
     raise SystemExit(1)
 print("two pairs, four one-way records, 3F player kept")
-print("the 2F boxes 312..328 and 328..344 touch but do not overlap")
+print("the 2F records share one gate and differ in direction and exit")
 PYEOF
 echo "PASS the shipped levels hold the four fresh Links"
 
@@ -143,7 +145,9 @@ hover() { xdotool mousemove $((WX + $1)) $((WY + $2)); sleep 0.6; }
 dclick() {
     xdotool mousemove $((WX + $1)) $((WY + $2))
     xdotool click --repeat 2 --delay 120 1
-    sleep 2.6
+    # A switcher walk crosses the gate and then walks out to the landing on the
+    # new floor, so it is longer than the old run-foot handoff.
+    sleep 6.0
 }
 shot() { import -window "$win" "$1"; }
 save_all() {
@@ -313,19 +317,19 @@ if away != 0:
 print(f"the hover box shows with both snap toggles off ({near} cyan pixels)")
 PYEOF
 key 1
-click 791 304        # select the 1F A forward record
+click 794 275        # select the 1F A forward record at the switcher gate
 shot "$out-inspector-a.png"
 expect_inspector "$out-inspector-a.png" "Link"
 expect_inspector "$out-inspector-a.png" "Link 1 of 1"
-expect_inspector "$out-inspector-a.png" "Entry 328.0, -95.1"
-expect_inspector "$out-inspector-a.png" "Exit 320.0, -92.0"
+expect_inspector "$out-inspector-a.png" "Entry 328.0, -133.5"
+expect_inspector "$out-inspector-a.png" "Exit 336.0, -82.0"
 expect_inspector "$out-inspector-a.png" "Switch to the other side"
 expect_no_inspector "$out-inspector-a.png" "Teleport"
 click 1060 277      # Switch to the other side
 shot "$out-inspector-b.png"
 expect_inspector "$out-inspector-b.png" "Link 1 of 2"
-expect_inspector "$out-inspector-b.png" "Entry 312.0, -96.0"
-expect_inspector "$out-inspector-b.png" "Exit 336.0, -91.1"
+expect_inspector "$out-inspector-b.png" "Entry 328.0, -133.5"
+expect_inspector "$out-inspector-b.png" "Exit 320.0, -82.0"
 expect_inspector "$out-inspector-b.png" "Floors 2F to 1F"
 echo "PASS the Link hover indicator and the Link inspector"
 
@@ -348,8 +352,8 @@ def orange(path, crop):
         if r > 200 and g > 130 and b < 180 and r - b > 60 and g - b > 30:
             n += 1
     return n
-entry = orange(sys.argv[1], "14x14+785+300")   # 1F right foot, arrival from A reverse
-exit = orange(sys.argv[1], "12x12+772+299")    # 2F left foot, A forward's exit
+entry = orange(sys.argv[1], "8x8+775+307")    # 1F left landing, arrival from A reverse
+exit = orange(sys.argv[1], "8x8+787+307")     # 2F right landing, A forward's exit
 if entry < 4:
     print(f"the A reverse arrival cross is missing on 1F ({entry} orange pixels)")
     raise SystemExit(1)
@@ -393,13 +397,13 @@ start_editor "$root/walk-1f"
 key Down; key Down
 key p
 shot "$out-walk-a-before.png"
-dclick 791 306
+dclick 791 290
 shot "$out-walk-a-after.png"
 save_all
 stop_editor
 check_walk "$root/walk-1f/levels/re2-library-1f.lvl" \
            "$root/walk-1f/levels/re2-library-2f.lvl" \
-           320 -92 "A 1F to 2F"
+           336 -82 "A 1F to 2F"
 echo "PASS the A side hands the player from 1F to 2F"
 
 echo "== a temp 2F player walks the A reverse side to 1F =="
@@ -409,13 +413,13 @@ start_editor "$root/walk-2f-a"
 key Down   # 3F -> 2F
 key p
 shot "$out-walk-ar-before.png"
-dclick 778 305
+dclick 791 265
 shot "$out-walk-ar-after.png"
 save_all
 stop_editor
 check_walk "$root/walk-2f-a/levels/re2-library-2f.lvl" \
            "$root/walk-2f-a/levels/re2-library-1f.lvl" \
-           336 -91.069 "A reverse 2F to 1F"
+           320 -82 "A reverse 2F to 1F"
 echo "PASS the A reverse side hands the player from 2F to 1F"
 
 echo "== a temp 2F player walks the B side to 3F =="
@@ -425,13 +429,13 @@ start_editor "$root/walk-2f-b"
 key Down   # 3F -> 2F
 key p
 shot "$out-walk-b-before.png"
-dclick 791 306
+dclick 791 290
 shot "$out-walk-b-after.png"
 save_all
 stop_editor
 check_walk "$root/walk-2f-b/levels/re2-library-2f.lvl" \
            "$root/walk-2f-b/levels/re2-library.lvl" \
-           336 -91.069 "B 2F to 3F"
+           336 -82 "B 2F to 3F"
 echo "PASS the B side hands the player from 2F to 3F"
 
 echo "== a temp 3F player walks the B reverse side to 2F =="
@@ -440,13 +444,13 @@ write_player "$root/walk-3f/levels/re2-library.lvl" 336.000 -91.000
 start_editor "$root/walk-3f"
 key p
 shot "$out-walk-br-before.png"
-dclick 791 306
+dclick 791 265
 shot "$out-walk-br-after.png"
 save_all
 stop_editor
 check_walk "$root/walk-3f/levels/re2-library.lvl" \
            "$root/walk-3f/levels/re2-library-2f.lvl" \
-           336 -91.069 "B reverse 3F to 2F"
+           320 -82 "B reverse 3F to 2F"
 echo "PASS the B reverse side hands the player from 3F to 2F"
 
 echo "== the Link draft drops on Esc, a tool switch, and play mode =="

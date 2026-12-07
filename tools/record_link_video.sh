@@ -52,9 +52,10 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM HUP
 
+editor_log=/tmp/ink-ribbon-video-editor.log
 start_editor() {
-    ( cd "$1" && exec -a "$EDITOR_TAG" "$editor_bin" ) \
-        >/tmp/ink-ribbon-video-editor.log 2>&1 &
+    ( cd "$1" && export INK_TRACE_PLAYER=1
+      exec -a "$EDITOR_TAG" "$editor_bin" ) >"$editor_log" 2>&1 &
     pid=$!
     win=""
     for _ in $(seq 1 80); do
@@ -89,19 +90,22 @@ status_text() {
         -colorspace gray -auto-level "$1.status.png" 2>/dev/null
     tesseract "$1.status.png" stdout --psm 7 2>/dev/null | tr -d '\r'
 }
-# Keep capturing the status strip until the route reports its target. The
-# status sequence is the machine-checkable evidence behind the video.
+# Wait for the route's Target reached line in the editor trace. Polling the
+# trace keeps the editor at full speed while the clip records, and the status
+# strip is captured once at the end as the machine-checkable evidence.
 wait_target() {
-    local i s
-    for i in $(seq 1 120); do
-        import -window "$win" /tmp/ink-ribbon-video-status.png
-        s=$(status_text /tmp/ink-ribbon-video-status.png)
-        printf '%s\n' "$s" >>"$status"
-        case "$s" in *"Target reached"*) return 0;; esac
+    local i want
+    want=$(( $(grep -c "STATUS Target reached" "$editor_log" 2>/dev/null || true) + 1 ))
+    for i in $(seq 1 240); do
+        if [ "$(grep -c "STATUS Target reached" "$editor_log" 2>/dev/null || true)" -ge "$want" ]; then
+            import -window "$win" /tmp/ink-ribbon-video-status.png
+            status_text /tmp/ink-ribbon-video-status.png >>"$status"
+            return 0
+        fi
         sleep 0.25
     done
     echo "FAIL the walk never reached its target"
-    tail -8 "$status"
+    tail -8 "$editor_log"
     exit 1
 }
 

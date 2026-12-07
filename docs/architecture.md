@@ -132,50 +132,60 @@ overlaps.
 A stair run is ordinary walkable geometry. Walking over its treads alone never
 changes floors. The top-right stairwell adds an explicit `StairFlight` layer on
 top of the tread rectangles: a directed segment with a `from` floor state, a
-`to` floor state, a handoff box at the landing end, a required travel direction,
-and an `exit` arrival point. Each record lives in the document that owns its
-`from` state. A `mid` flag represents the half landing between a floor and the
-one above it, and `Editor.player_mid` records that the marker is on that landing.
-The shipped levels no longer use a mid flag. They carry two fresh Link pairs on
-the top-right runs. Pair A joins the 1F right run foot to the 2F left run foot.
-Pair B joins the 2F right run foot to the 3F right run foot. The forward A and B
-records point south. The A reverse points south and the B reverse points north.
-The forward A record lives on 1F, the reverse A record and the forward B record
-live on 2F, and the reverse B record lives on 3F. The old switchback records are
-gone, and the four half-landing presets stay for files that still carry them.
-The pair sits at the top of the stairwell flight: the forward walk climbs the
-left run, crosses the top landing, and comes down the right run to the foot.
+`to` floor state, a handoff gate, a required travel direction, and an `exit`
+arrival point. Each record lives in the document that owns its `from` state. A
+`mid` flag represents the half landing between a floor and the one above it, and
+`Editor.player_mid` records that the marker is on that landing. The shipped
+levels no longer use a mid flag. They carry two Link pairs on the top-right
+stairwell, all on one shared gate: the 16 by 8 box across the top of the right
+run where the floor switcher sits. Pair A joins 1F and 2F, pair B joins 2F and
+3F. The upward records point south and the downward records point north. The
+1F record, the two 2F records, and the 3F record all share that gate box, so the
+2F document carries a southbound record up to 3F and a northbound record down
+to 1F. The old switchback records are gone, and the four half-landing presets
+stay for files that still carry them. The gate is a switcher, not a run-end
+box: `stair_flight_is_switcher` recognises a full-floor record whose entry
+centre sits on the top edge of a vertical run.
 
-A handoff box is centred on a chosen run end, so it can sit at a run foot or at
-its top. The player can walk onto any tread, stop, turn around, or walk back
-out; only reaching the box while moving in the record's direction changes the
-floor state.
-An unplanned handoff moves the player to the record's `exit`, which is the
-other run's linked end for a Link pair or the orange cross for a legacy record.
-A planned cross-floor route instead leaves the player at the crossing point and
+The player can walk onto any tread, stop, turn around, or walk back out; only
+reaching the gate while moving in the record's direction changes the floor
+state. The direction check is what separates the two records on the shared 2F
+gate: a southbound step picks the record up to 3F and a northbound step picks
+the record down to 1F.
+An unplanned crossing keeps the player at the gate and builds the walk out on
+the new floor; a legacy standalone record still moves the player to its `exit`.
+A planned cross-floor route also keeps the player at the crossing point and
 walks the appended exit on the new floor, so the floor change never moves the
 sprite. The heading is kept. A handoff that moves the player starts the same
-smooth camera pan as C; a planned handoff does not pan. The destination is
-chosen by the `from` state and the specific box, so
-a movement direction check rejects a sideways step or a walk out of the record. A
+smooth camera pan as C; a handoff that keeps the crossing point does not pan.
+The destination is chosen by the `from` state and the specific box, so a
+movement direction check rejects a sideways step or a walk out of the record. A
 handoff only fires when the path's current goal lies in that record's landing
-window: the handoff box plus the clear landing just beyond it in the travel
+window: the handoff gate plus the clear landing just beyond it in the travel
 direction. A path crossing another record's window on its way to a same-floor
 target is ignored. When the player clicks inside a landing window,
-`stair_approach_cell` prepends the far end of the same run as a waypoint, so a
-standalone click-to-walk traverses the intended record rather than taking the
-shorter step around the shared south end. A cross-floor route plans the whole
-switchback U for a south-facing Link at a run foot instead: the sibling run
-foot, both top landings, then the handoff box. It also snaps the appended exit
-to the nearest open cell, so the walk does not overshoot the run end and step
-back inside. If several windows overlap on a shared landing, the
-record whose run center is nearest the click wins. After a handoff an arrival
-lock survives until the player leaves every handoff box, so a landing trigger
-cannot fire the opposite record immediately. The chain is 1F to 2F on A, then
-2F to 3F on B, and the reverse records return through 3F, 2F, and 1F. Each floor
-walks the same clockwise U on the way up: up the left run, across the top
-landing, down the right run. The return runs the U counterclockwise and ends at
-the 1F orange.
+`stair_approach_cells` prepends the switchback approach, so a standalone
+click-to-walk traverses the intended record rather than reversing inside one
+run. For an upward gate the approach is the sibling run foot, the sibling top
+landing, and the gate run top; other records keep the single far-end approach.
+A cross-floor route plans the same approach, then appends the gate walk point on
+the new floor and routes the exit from there. A northbound crossing first clears
+the gate on the top landing and walks the sibling run down, so the descent turns
+over the switchback instead of cutting back through the divider. A southbound
+crossing walks straight down the gate run. The appended exit is snapped to the
+new floor's open cell and a clear straight leg is preferred when the line is
+open, so the walk does not zigzag between cell centres. If several windows
+overlap on a shared landing, the record whose run center is nearest the click
+wins. After a handoff an arrival lock survives until the player leaves every
+handoff box, so a landing trigger cannot fire the opposite record immediately.
+The chain is 1F to 2F on A, then 2F to 3F on B, and the reverse records return
+through 3F, 2F, and 1F. Each floor walks the same clockwise U on the way up: up
+the left run, across the top landing, down the right run, through the gate, then
+down the gate run to the next landing. The return walks the U counterclockwise,
+crosses the gate northbound, and ends at the 1F orange. The 1F plan walls the
+right run foot and the 3F plan walls the left run foot as ordinary walls, so the
+annotation's red blocker appears and disappears with the rendered floor while
+2F has neither wall.
 
 A record's entry box, travel arrow, and `2F>3F` style label belong to its
 `from_floor`, so `draw_stair_flights_level` draws them only when the drawn floor
@@ -192,7 +202,9 @@ half-landing records written by the removed Flight tool. One Link action joins
 two existing stair runs at chosen ends, one on each of two neighbouring floors,
 and writes two one-way `StairFlight` records, one into each floor's `Level`.
 `StairFlight` is reused unchanged: there is no link id, no group record, no new
-record type, and no save-version bump. The two records are the link.
+record type, and no save-version bump. The two records are the link. A pair
+authored on the top ends of the two right runs is a floor switcher; the runtime
+recognises it from the gate geometry, not from a new field.
 
 A run end is the centre of the run rectangle's end edge. For a vertical run the
 min end is `min.y` and the max end is `max.y`; for a horizontal run they are
@@ -214,14 +226,18 @@ click builds both entry boxes from the run width and `LINK_ENTRY_DEPTH` (8 world
 units), calls `level_add_stair_flight` once per floor, and commits both floor
 histories. The first side uses the panel's direction; the second side always
 points outward from its run. Each record's `exit` is the other run's linked end,
-so the walk lands on the other side.
+so the walk lands on the other side. Two runs joined at their top ends share
+world coordinates, so the resulting records form one shared gate; their exits
+still point at each other's gate and can be edited to the landings below.
 
 The inspector calls the records Links. It shows `Link <n> of <count>`, the
 Transition and Direction combos, entry position and size, exit position, floor
 pair, and **Switch to the other side** when a mate exists. `find_link_mate`
 scans every loaded floor for a record whose `from_floor` and `to_floor` are
-swapped, whose exit is within `LINK_MATE_TOL` (1 world unit) of this entry box
-centre, and whose entry box centre is within the same tolerance of this exit.
+swapped and that either has its exit within `LINK_MATE_TOL` (1 world unit) of
+this entry box centre and its entry centre within the same tolerance of this
+exit (two runs joined end to end), or shares this entry box centre (the two
+directions of one floor switcher).
 The button calls `enter_floor` first when the mate lives elsewhere, then
 `sel_only(SEL_FLIGHT, mate)`. The four half-landing presets stay for old files,
 and `Floor to next floor` and `Floor to previous floor` let a fresh Link record
@@ -264,16 +280,27 @@ from the floor that stores it to its `to_floor`. A breadth-first search from
 records are reversed into walk order. For each floor in that order the planner
 builds a scratch `NavGrid` (`route_nav`), routes from the player position or
 the previous exit through the Link's approach points, then through the handoff
-box. For a south-facing entry at the foot of a vertical run, the approach is
+box. For a south-facing entry at either end of a vertical run, the approach is
 the sibling run foot, the sibling top landing, and the entry run top landing,
 so the walk climbs one run and comes back down the other. Other entries keep
-the single far-end approach, and the appended exit is snapped to the nearest
-open cell. `stair_far_end_approach` computes the run
+the single far-end approach. `stair_far_end_approach` computes the run
 and the far-end point for both click routing and the planner. The route
 picks the open cell inside the entry box that lies furthest along the travel
 direction, so the final segment ends well inside the trigger instead of on its
-edge. The record exit is appended with the destination floor tag, followed by
-the next leg. The target point closes the list.
+edge.
+
+After the handoff the planner builds the destination floor's grid again. A
+floor switcher appends `stair_switcher_walk_point` just past the gate on the
+run centre line and points the walk at it, so the crossing continues straight
+instead of veering to the nearest nav cell. A northbound crossing then goes
+through `stair_switchback_via` on the sibling run's top landing before the
+exit, which keeps the descent on the physical switchback; a southbound
+crossing walks straight down the gate run. A clear straight leg is preferred
+when `nav_line_clear` accepts it, otherwise the leg is routed. The record exit
+is appended with the destination floor tag, the exit point is snapped to the
+new floor's open cell, and the next leg starts from it. The target point
+closes the list; a clear straight walk to it is preferred so the landing line
+stays exact.
 
 `try_stair_transition` reads the planned Link at the cursor while a route is
 active. It matches the record against the player floor, the entry box, and the
@@ -321,7 +348,10 @@ The Teleport authoring tool was removed and its editor surface is gone: the
 editor does not draw, select, edit, or play teleport records, and its records,
 inspector, Select row, and play trigger no longer exist. The Flight authoring
 tool was replaced by Link. Link records are `StairFlight` records and keep their
-guides, inspector, Select editing, and play handoffs.
+guides, inspector, Select editing, and play handoffs. A record whose gate sits
+on the top edge of a vertical run is a floor switcher: both directions of the
+pair share that gate, and play mode changes the rendered floor at the gate
+instead of at a run foot.
 
 The Rectangle tool follows the Snap setting on press, preview, and release.
 The Door tool replaced the
@@ -385,8 +415,9 @@ toggles off.
 - A link id or grouped link record. It would need a new record type and a save
   format change. Two one-way `StairFlight` records already express the link, and
   each side stays editable on its own floor. The inspector derives the reverse
-  side by swapped floors and matching entry and exit points, so no stored mate
-  reference can go stale.
+  side by swapped floors and matching gate points, so no stored mate reference
+  can go stale. The same rule covers a switcher pair whose two records share
+  one gate.
 
 ## Tradeoffs
 
