@@ -570,6 +570,34 @@ static Level* level_for_floor(Editor* e, int floor);
    a build walks every wall and span; switching floors or handing the player
    through a Link only copies the finished grid. The player marker is cleared
    for the build, so one cache entry serves every player position. */
+/* Every floor shares one world-aligned cell grid, so the same stairwell
+   gives the same cell centres on 1F, 2F, and 3F. Per-floor origins used to put
+   the right-run lane at a different world x on each floor, which made a cross
+   floor route jog sideways at every gate. */
+static Vec2 shared_nav_origin(const Editor* e) {
+    bool any = false;
+    Rect b = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+    for (int i = 0; i < e->floor_count; i++) {
+        if (i != e->floor_index && !e->floor_loaded[i]) continue;
+        const Level* lv = i == e->floor_index ? &e->level
+                                              : &e->floor_levels[i];
+        Rect r = level_bounds(lv);
+        if (!any) {
+            b = r;
+            any = true;
+        } else {
+            if (r.min.x < b.min.x) b.min.x = r.min.x;
+            if (r.min.y < b.min.y) b.min.y = r.min.y;
+            if (r.max.x > b.max.x) b.max.x = r.max.x;
+            if (r.max.y > b.max.y) b.max.y = r.max.y;
+        }
+    }
+    if (!any) return v2(0.0f, 0.0f);
+    float pad = NAV_CELL_SIZE * 2.0f;
+    return v2(floorf((b.min.x - pad) / NAV_CELL_SIZE) * NAV_CELL_SIZE,
+              floorf((b.min.y - pad) / NAV_CELL_SIZE) * NAV_CELL_SIZE);
+}
+
 static NavGrid* cached_floor_nav(Editor* e, int floor) {
     if (floor < 0 || floor >= FLOOR_MAX || floor >= e->floor_count) return NULL;
     Level* level = level_for_floor(e, floor);
@@ -577,8 +605,8 @@ static NavGrid* cached_floor_nav(Editor* e, int floor) {
     if (!e->floor_nav_valid[floor]) {
         bool player_present = level->player_present;
         level->player_present = false;
-        bool ok = nav_build(&e->floor_nav[floor], level, NAV_CELL_SIZE,
-                            PLAYER_RADIUS);
+        bool ok = nav_build_at(&e->floor_nav[floor], level, NAV_CELL_SIZE,
+                               PLAYER_RADIUS, shared_nav_origin(e));
         level->player_present = player_present;
         e->floor_nav_valid[floor] = ok;
     }
@@ -2728,6 +2756,76 @@ static void smooth_route_pieces(Editor* e, Vec2* points, int* floors,
             links[i].exit_point = old_to_new[old];
         }
     }
+    /* The pieces are smoothed separately, so each floor change is still a
+       corner where the source piece meets the next one. Round that joint so
+       a cross-floor route does not kink at the gate. */
+    int b = 1;
+    while (b < *count - 1) {
+        if (floors[b] == floors[b - 1]) {
+            b++;
+            continue;
+        }
+        const NavGrid* nav = cached_floor_nav(e, floors[b]);
+        Vec2 prev = points[b - 1];
+        Vec2 cur = points[b];
+        Vec2 next = points[b + 1];
+        float l0 = v2_dist(prev, cur);
+        float l1 = v2_dist(cur, next);
+        float radius = fminf(3.0f, fminf(l0, l1) * 0.4f);
+        if (!nav || radius < 0.5f || l0 < 0.01f || l1 < 0.01f) {
+            b++;
+            continue;
+        }
+        Vec2 d0 = v2_scale(v2_sub(cur, prev), 1.0f / l0);
+        Vec2 d1 = v2_scale(v2_sub(next, cur), 1.0f / l1);
+        float dot = d0.x * d1.x + d0.y * d1.y;
+        if (dot > 0.999f) {
+            b++;
+            continue;
+        }
+        Vec2 a = v2_sub(cur, v2_scale(d0, radius));
+        Vec2 c = v2_add(cur, v2_scale(d1, radius));
+        Vec2 arc[24];
+        int an = 0;
+        arc[an++] = a;
+        const int steps = 10;
+        for (int k = 1; k <= steps; k++) {
+            float t = (float)k / (float)steps;
+            float u = 1.0f - t;
+            Vec2 q = v2_add(
+                v2_add(v2_scale(a, u * u), v2_scale(cur, 2.0f * u * t)),
+                v2_scale(c, t * t));
+            if (v2_dist(q, arc[an - 1]) > 0.02f && an < 23) arc[an++] = q;
+        }
+        bool clear = an >= 2;
+        for (int k = 1; clear && k < an; k++) {
+            if (!nav_line_clear(nav, arc[k - 1], arc[k])) clear = false;
+        }
+        int delta = an - 1;
+        if (!clear || *count + delta > NAV_MAX_PATH || an <= 2) {
+            b++;
+            continue;
+        }
+        for (int i = *count - 1; i > b; i--) {
+            points[i + delta] = points[i];
+            floors[i + delta] = floors[i];
+        }
+        int half = an / 2;
+        for (int k = 0; k < an; k++) {
+            points[b + k] = arc[k];
+            floors[b + k] = k < half ? floors[b - 1] : floors[b];
+        }
+        for (int i = 0; i < link_count; i++) {
+            int old = links[i].exit_point;
+            if (old == b) {
+                links[i].exit_point = b + half;
+            } else if (old > b) {
+                links[i].exit_point = old + delta;
+            }
+        }
+        *count += delta;
+        b += an;
+    }
 }
 
 /* Breadth-first search over the full-floor Link records. Each edge is one
@@ -2901,6 +2999,14 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
                 if (flight_dir.x != 0.0f) gate.y = cross.y;
                 else gate.x = cross.x;
             }
+            /* Stay on the destination floor's nav lane; the exact record
+               point often sits between two cell centres and would make the
+               route jog sideways when the next leg starts on a cell. */
+            int gate_cell = nav_cell_at_world(to_nav, gate);
+            if (!nav_cell_is_open(to_nav, gate_cell)) {
+                gate_cell = nav_nearest_open_cell(to_nav, gate_cell, 3);
+            }
+            if (gate_cell >= 0) gate = nav_cell_center(to_nav, gate_cell);
             if (count >= NAV_MAX_PATH) return false;
             points[count] = gate;
             out_floors[count] = flight->to_floor;
@@ -2939,7 +3045,14 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
             out_floors[count] = flight->to_floor;
             count++;
         }
-        start = flight->exit;
+        int exit_cell = nav_cell_at_world(to_nav, points[count - 1]);
+        if (!nav_cell_is_open(to_nav, exit_cell)) {
+            exit_cell = nav_nearest_open_cell(to_nav, exit_cell, 3);
+        }
+        if (exit_cell >= 0) {
+            points[count - 1] = nav_cell_center(to_nav, exit_cell);
+        }
+        start = points[count - 1];
     }
 
     const NavGrid* target_nav = cached_floor_nav(e, target_floor);

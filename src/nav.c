@@ -381,7 +381,8 @@ static bool edge_clear_of_cached(const Level* level,
                                nav_near_index, nav_near_grid, a, b, radius);
 }
 
-bool nav_build(NavGrid* nav, const Level* level, float cell, float radius) {
+bool nav_build_at(NavGrid* nav, const Level* level, float cell, float radius,
+                  Vec2 origin) {
     if (!nav || !level || cell < 1.0f) return false;
     memset(nav, 0, sizeof *nav);
     nav->cell = cell;
@@ -390,8 +391,7 @@ bool nav_build(NavGrid* nav, const Level* level, float cell, float radius) {
     if (level->wall_count == 0 && level->stairs_count == 0) return false;
     Rect bounds = level_bounds(level);
     float pad = cell * 2.0f;
-    nav->origin = v2(floorf((bounds.min.x - pad) / cell) * cell,
-                     floorf((bounds.min.y - pad) / cell) * cell);
+    nav->origin = origin;
     float maxx = ceilf((bounds.max.x + pad) / cell) * cell;
     float maxy = ceilf((bounds.max.y + pad) / cell) * cell;
     nav->cols = (int)((maxx - nav->origin.x) / cell);
@@ -618,6 +618,15 @@ bool nav_build(NavGrid* nav, const Level* level, float cell, float radius) {
     nav_rail_segment_count = 0;
     nav->built = true;
     return true;
+}
+
+bool nav_build(NavGrid* nav, const Level* level, float cell, float radius) {
+    if (!nav || !level || cell < 1.0f) return false;
+    Rect bounds = level_bounds(level);
+    float pad = cell * 2.0f;
+    Vec2 origin = v2(floorf((bounds.min.x - pad) / cell) * cell,
+                     floorf((bounds.min.y - pad) / cell) * cell);
+    return nav_build_at(nav, level, cell, radius, origin);
 }
 
 int nav_cell_at(const NavGrid* nav, Vec2 p) {

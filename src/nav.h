@@ -33,6 +33,11 @@ typedef struct {
 /* Builds walkable cells and edges. Doors are treated as openings; walls are
    solid everywhere else. radius is the player's collision radius. */
 bool nav_build(NavGrid* nav, const Level* level, float cell, float radius);
+/* Same build with an explicit world-grid origin, so every floor uses the same
+   cell centres and a route crossing floors does not jog sideways between
+   different per-floor grids. */
+bool nav_build_at(NavGrid* nav, const Level* level, float cell, float radius,
+                  Vec2 origin);
 
 int nav_cell_at(const NavGrid* nav, Vec2 p);
 Vec2 nav_cell_center(const NavGrid* nav, int index);

@@ -182,12 +182,16 @@ the divider. A southbound crossing walks straight down the gate run. A clear
 straight leg is preferred when the line is open, so the walk does not zigzag
 between cell centres. When the final target is on the stairwell itself (a tread
 or the mid landing), the last Link skips the exit walk and routes straight from
-the gate to the target. If several windows overlap on a shared landing, the
+the gate to the target. After each floor piece is smoothed, the joints between
+the pieces are rounded as well, so the route does not kink where it changes
+floor. If several windows overlap on a shared landing, the
 record whose run center is nearest the click wins. The first movement step after a handoff is locked out, so the step that starts
 on the gate line cannot fire the opposite record straight back; every later
 step can cross normally in either direction.
-The chain is 1F to 2F on A, then 2F to 3F on B, and the reverse records return
-through 3F, 2F, and 1F. Each floor walks the same clockwise U on the way up: up
+Every floor's nav grid uses the same world-aligned 8-unit cell origin, so the
+stairwell lanes and gate points have the same world coordinates on 1F, 2F, and
+3F. The chain is 1F to 2F on A, then 2F to 3F on B, and the reverse records
+return through 3F, 2F, and 1F. Each floor walks the same clockwise U on the way up: up
 the left run, across the top landing, down the right run, through the gate, then
 down the gate run to the next landing. The return walks the U counterclockwise,
 crosses the gate northbound, and ends at the 1F orange. The 1F plan walls the
