@@ -1946,6 +1946,14 @@ static int trim_path_start(Editor* e) {
         e->player_path_count--;
         dropped++;
     }
+    /* The path moved under the old index; recompute it from the new start so
+       the walk does not begin already past the end of a short trimmed path. */
+    e->player_path_index = 0;
+    while (e->player_path_index < e->player_path_count - 1 &&
+           v2_dist(e->level.player_pos,
+                   e->player_path[e->player_path_index]) < 0.75f) {
+        e->player_path_index++;
+    }
     return dropped;
 }
 
@@ -2412,6 +2420,13 @@ static void execute_waypoints(Editor* e) {
                 pts[n - 1].x, pts[n - 1].y);
     }
     trim_path_start(e);
+    if (trace_player_on()) {
+        fprintf(stderr, "WALK count=%d first=(%.3f,%.3f) last=(%.3f,%.3f)\n",
+                e->player_path_count, e->player_path[0].x,
+                e->player_path[0].y,
+                e->player_path[e->player_path_count - 1].x,
+                e->player_path[e->player_path_count - 1].y);
+    }
     int waypoints = e->player_waypoint_count;
     set_status(e, false, "Walking %d waypoint%s", waypoints,
                waypoints == 1 ? "" : "s");
@@ -3301,9 +3316,12 @@ static void update_stair_lock(Editor* e) {
     }
 }
 
-static void update_waypoint_progress(Editor* e, Level* level) {
+/* A fast step can pass a waypoint's 1.2 unit window and finish beyond it, so
+   test the swept segment rather than only the frame's final position. */
+static void update_waypoint_progress(Editor* e, Level* level, Vec2 from,
+                                     Vec2 to) {
     while (e->player_waypoint_count > 0 &&
-           v2_dist(level->player_pos, e->player_waypoints[0]) < 1.2f) {
+           point_segment_dist(e->player_waypoints[0], from, to) < 1.2f) {
         if (trace_player_on()) {
             fprintf(stderr, "WAYPOINT pop (%.3f,%.3f) left=%d\n",
                     e->player_waypoints[0].x, e->player_waypoints[0].y,
@@ -3365,6 +3383,7 @@ static void update_player_step(Editor* e, float dt) {
             clear_cross_route(e);
             set_status(e, false, "Target reached");
         }
+        clear_waypoints(e);
         e->player_moving = false;
         e->player_pivot = false;
         e->player_path_count = 0;
@@ -3411,7 +3430,7 @@ static void update_player_step(Editor* e, float dt) {
     }
     level->player_pos = pos;
     level->player_heading = heading;
-    update_waypoint_progress(e, level);
+    update_waypoint_progress(e, level, start_pos, pos);
     (void)try_stair_transition(e, level, start_pos, pos);
 }
 
