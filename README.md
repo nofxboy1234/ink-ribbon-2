@@ -258,7 +258,7 @@ or write `0`. Older files with five fields still load.
 | Drag on empty canvas | Marquee select; Full (default) selects whole walls and objects, Partial marks crossed wall sections. Shift adds to the selection |
 | M | Arm the next marquee so it can start inside a closed shape |
 | P | Toggle play mode. On the player's floor a click queues waypoints and a double-click walks them; on another floor a click sets a cross-floor target and a double-click walks the Link chain |
-| Space | In play mode, pause and resume the walk. The path, target, waypoints, and floor state stay, the whole remaining route is visible on every floor tab with rounded floor-crossing joints, and canvas clicks are ignored while paused |
+| Space | In play mode, pause and resume the walk. The path, target, waypoints, and floor state stay, the whole remaining route is visible on every floor tab, continuing down the stairs instead of stopping at a floor-mouth blocker, and canvas clicks are ignored while paused |
 | D | In play mode, toggle debug drawing of Link guides |
 | C | Recentre the camera on the player at the current zoom |
 | Esc | In play mode, stop the player and clear queued waypoints, the cross-floor target, and the route |
