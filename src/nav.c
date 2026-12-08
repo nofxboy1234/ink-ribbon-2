@@ -763,6 +763,22 @@ bool nav_segment_clear_soft(const NavGrid* nav, Vec2 a, Vec2 b) {
 static int round_polyline(const NavGrid* nav, const Vec2* filtered, int fn,
                           const bool* door_flags, Vec2* out, int max);
 
+/* A stair run is open floor to the nav grid, so a line-of-sight shortcut can
+   cut diagonally across its treads and read as a spike. Keep shortcuts that
+   pass through a stair run's interior axis-aligned; the raw A* route already
+   follows the run. */
+static bool stair_shortcut_ok(const NavGrid* nav, Vec2 a, Vec2 b) {
+    if (!nav->level) return true;
+    if (fabsf(a.x - b.x) < 0.01f || fabsf(a.y - b.y) < 0.01f) return true;
+    Vec2 mid = v2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+    for (int i = 0; i < nav->level->stairs_count; i++) {
+        if (rect_contains(level_stairs_rect(&nav->level->stairs[i]), mid)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 int nav_smooth_path(const NavGrid* nav, const int* cells, int count, Vec2* out,
                     int max) {
     if (!nav || !cells || !out || count <= 0 || max <= 0) return 0;
@@ -785,7 +801,8 @@ int nav_smooth_path(const NavGrid* nav, const int* cells, int count, Vec2* out,
     while (last < n - 1 && fn < NAV_MAX_PATH) {
         int next = last + 1;
         for (int j = n - 1; j > last + 1; j--) {
-            if (nav_line_clear(nav, pts[last], pts[j])) {
+            if (nav_line_clear(nav, pts[last], pts[j]) &&
+                stair_shortcut_ok(nav, pts[last], pts[j])) {
                 next = j;
                 break;
             }

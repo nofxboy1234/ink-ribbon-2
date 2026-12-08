@@ -1421,15 +1421,41 @@ Vec2 level_stair_flight_dir_vec(StairFlightDir dir) {
     }
 }
 
+/* True when the step crosses the green gate line: the centre line of the
+   handoff box across the travel direction, inside the box width, moving in the
+   record's direction. Merely standing in the box does not count. */
+bool level_stair_flight_crossed(const StairFlight* flight, Vec2 from, Vec2 to) {
+    Vec2 dir = level_stair_flight_dir_vec(flight->dir);
+    Vec2 center = v2((flight->entry.min.x + flight->entry.max.x) * 0.5f,
+                     (flight->entry.min.y + flight->entry.max.y) * 0.5f);
+    Vec2 step = v2_sub(to, from);
+    if (step.x * dir.x + step.y * dir.y <= 0.0001f) return false;
+    if (dir.y != 0.0f) {
+        if (fabsf(step.y) < 0.0001f) return false;
+        float line = center.y;
+        if ((from.y - line) * (to.y - line) > 0.0f) return false;
+        float t = (line - from.y) / (to.y - from.y);
+        if (t < -0.001f || t > 1.001f) return false;
+        float x = from.x + (to.x - from.x) * t;
+        return x >= flight->entry.min.x - 0.001f &&
+               x <= flight->entry.max.x + 0.001f;
+    }
+    if (fabsf(step.x) < 0.0001f) return false;
+    float line = center.x;
+    if ((from.x - line) * (to.x - line) > 0.0f) return false;
+    float t = (line - from.x) / (to.x - from.x);
+    if (t < -0.001f || t > 1.001f) return false;
+    float y = from.y + (to.y - from.y) * t;
+    return y >= flight->entry.min.y - 0.001f &&
+           y <= flight->entry.max.y + 0.001f;
+}
+
 int level_stair_flight_hit(const Level* level, int floor, bool mid, Vec2 from,
                            Vec2 to) {
     for (int i = level->stair_flight_count - 1; i >= 0; i--) {
         const StairFlight* f = &level->stair_flights[i];
         if (f->from_floor != floor || f->from_mid != mid) continue;
-        if (!rect_contains(f->entry, to)) continue;
-        Vec2 step = v2_sub(to, from);
-        Vec2 dir = level_stair_flight_dir_vec(f->dir);
-        if (step.x * dir.x + step.y * dir.y <= 0.0001f) continue;
+        if (!level_stair_flight_crossed(f, from, to)) continue;
         return i;
     }
     return -1;

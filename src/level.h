@@ -344,6 +344,7 @@ int level_stair_flight_hit(const Level* level, int floor, bool mid, Vec2 from,
 /* True when p lies in any flight entry zone. Play mode uses this to clear the
    arrival lock once the player has stepped clear of every trigger. */
 bool level_stair_flight_entry_at(const Level* level, Vec2 p);
+bool level_stair_flight_crossed(const StairFlight* flight, Vec2 from, Vec2 to);
 bool level_set_stairs(Level* level, int stairs_index, StairsDir dir, int steps);
 bool level_set_stairs_fade(Level* level, int stairs_index, StairFade fade,
                            float min_alpha, float max_alpha);

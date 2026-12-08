@@ -428,7 +428,9 @@ echo "PASS the A reverse side hands the player from 2F to 1F"
 
 echo "== a temp 2F player walks the B side to 3F =="
 cp levels/*.lvl "$root/walk-2f-b/levels/"
-write_player "$root/walk-2f-b/levels/re2-library-2f.lvl" 320.000 -96.000
+# Stand on the 2F top landing so the direct path crosses the shared gate
+# southbound; a left-run start can reach the right run around the foot.
+write_player "$root/walk-2f-b/levels/re2-library-2f.lvl" 336.000 -140.000
 start_editor "$root/walk-2f-b"
 key Down   # 3F -> 2F
 key p

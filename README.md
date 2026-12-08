@@ -3,8 +3,8 @@
 A native 2D level editor for floor-plan style maps, written in C with sokol and
 Dear ImGui. It has one look: white lines on a near-black canvas. Walls and stair
 treads draw faint, doors draw white, and nothing is filled. The only colour is
-the edit-only Link guides: cyan handoff boxes with a travel arrow and a
-floor-state label. The only tools are Select, Line,
+the edit-only Link guides: Dracula-green gate lines with approach arrows and
+floor labels. The only tools are Select, Line,
 Rectangle, Door, Stairs, Label, and Link.
 
 The editor loads `levels/re2-library.lvl` (3F) on startup. That file is rebuilt
@@ -67,9 +67,9 @@ The built executables live in `.fibs/dist/<config>/`; `./fibs config --get` prin
 ## What you can do
 
 - Press 1 to 7 for Select, Line, Rectangle, Door, Stairs, Label, and Link. After a drawing action the editor returns to Select. Hold Q while the action completes to keep the tool.
-- Links are drawn as cyan handoff boxes with a travel arrow and a floor-state label. The Link tool writes a pair of them, one into each floor, and Select moves, resizes, retargets, and deletes any record. The selected Link shows a small square handle on its landing point. The inspector calls the records Links and offers **Switch to the other side** to select the matching reverse record. In play mode, press D to reveal them.
+- Links are drawn as a single Dracula-green gate line with an approach arrow that points back at the line and a `1F->2F` label at the arrow's tail; a shared gate draws both approach sides. The Link tool writes a pair of them, one into each floor, and Select moves, resizes, retargets, and deletes any record. The selected Link shows a small square handle on its landing point. The inspector calls the records Links and offers **Switch to the other side** to select the matching reverse record. In play mode, press D to reveal them.
 - Link two existing stair runs with the Link tool (7). Click near one end of a run, switch floors with Up or Down, then click near the matching end of a run on the next floor up or down. The pair is one record on each floor, and the player walks through in the direction each record expects. The panel's Direction combo sets the first side's travel direction and defaults to the direction out of the run; the second side always points out of its run. While the pointer is over a run end, the box and diamond show where the next click will land. Esc, a tool switch, play mode, New, or Open drops a half-finished link; a floor switch keeps it. Select edits either record's box, exit, transition, and direction. The shipped top-right Links are A, between 1F and 2F, and B, between 2F and 3F. Both directions of each pair share one gate box on the switcher line at the top of the right run; the Stairs section below has the whole walk.
-- In edit mode the Up and Down arrow keys move between 1F, 2F, and 3F without changing the camera zoom. The order wraps: Up from 3F goes to 1F, and Down from 1F goes to 3F. In play mode, walk into a Link entry in the direction of its arrow to cross to the other floor.
+- In edit mode the Up and Down arrow keys move between 1F, 2F, and 3F without changing the camera zoom. The order wraps: Up from 3F goes to 1F, and Down from 1F goes to 3F. In play mode, walk through a Link gate in the direction its label names (from the first floor to the second) to cross to the other floor.
 - Drag a rectangle with the Rectangle tool. A rectangle that overlaps or shares an edge with a shape joins it. The outline is rebuilt as one closed loop, so a plus or L shaped room built from several rectangles has no interior lines and no doubled walls. A rectangle that only touches a corner starts a new shape, and a rectangle drawn fully inside another stays as a separate nested outline.
 - Hover a wall with the Door tool. A white ghost shows the door at the panel width, centred on the point projected onto the wall and snapped along it. Click to place the door. Drag either end with Select to change its length.
 - Drag a rectangle with the Stairs tool. New runs start Vertical, Smooth, and 0.00 min opacity; the run takes the panel's direction, step count, falloff, and faint/bright opacities. Flip reverses which end the tread fade starts from, and all of it is saved with the level. Drag any stair edge with Select to resize the footprint.
@@ -163,12 +163,14 @@ The 1F plan walls the right run's foot and the 3F plan walls the left run's
 foot; those ordinary walls are the annotation's red blocker, so it appears or
 disappears with the rendered floor and 2F has none. A run foot the current
 floor walls cannot be entered or left.
-To change floors, click the cyan gate box or the clear landing just past it.
-Clicking the middle of a run only walks there. Click-to-walk routes the whole
-switchback U to the gate first, so the player walks the intended way instead of
-reversing inside one run, and overlapping landing clicks pick the nearest gate.
+To change floors, click a target on another floor; the cross-floor planner
+routes the whole switchback U to the gate. A click on the player's own floor is
+a waypoint: it follows the direct nav route and crosses the gate only if that
+route passes through it. A handoff fires only when the path crosses the green
+gate line; stopping on the cell next to the line does not switch floors.
+Clicking the middle of a run just walks there.
 The walk continues out of the gate on the new floor; with a destination set it
-runs all the way to that cell's centre, and otherwise to the record exit. A cross-floor route instead plans the whole
+runs all the way to that cell's centre. A cross-floor route plans the whole
 chain: both loops, both gate crossings, and the landing walks between them.
 Each loaded floor caches its nav grid, so crossing a gate copies a finished
 grid instead of rebuilding the map and the transition stays smooth.
@@ -190,7 +192,7 @@ pair commits. Select then edits either record's box, exit, transition, and
 direction, and deleting one side leaves the other on its floor. The inspector
 calls the records Links. Its **Switch to the other side** button finds the
 matching reverse record on the loaded floors and selects it, changing floors
-when needed. Each floor shows the entry boxes that start there; the landing point
+when needed. Each floor shows the green gate lines that start there; the landing point
 is stored on the record but is not drawn as a marker.
 
 Reference linework that should draw without blocking movement is stored as a
@@ -209,8 +211,9 @@ Stair flights are stored as
 `stair_flight <from_floor> <from_mid> <to_floor> <to_mid> <dir> <x0> <y0> <x1> <y1> <exit_x> <exit_y>`.
 Floor indices run 0 for 1F to 2 for 3F, and a `mid` flag of 1 means the half
 landing between that floor and the next one up. `dir` is 0 north, 1 east,
-2 south, 3 west. The entry box is the handoff gate; reaching it while moving in
-`dir` changes the floor state and keeps the player at the crossing point. For a
+2 south, 3 west. The green line through the entry box is the handoff gate; the
+player's path must cross it while moving in `dir` to change the floor state, and
+the player stays at the crossing point. For a
 full-floor record the walk then leaves the gate on the `to_floor` and stops at
 the exit. The exit point is the landing the walk stops on, stored on the
 record's `to_floor`: on a floor switcher it is the landing past the run the
@@ -323,7 +326,7 @@ passable; stair treads are not walls, while stair-side rails and walls still
 block. Stair ends stay open so a run can be climbed, and a rectangle/line
 segment that would cut through a rail or solid wall is rejected. Stair treads
 are drawn and walked over like any other open floor; only a Link changes levels. A*
-uses 8-way movement and forbids corner cutting; every grid link must keep the player radius clear of the real wall spans. The raw cell chain is line-of-sight filtered, then every corner is rounded with its own quadratic arc chosen as wide as clearance allows. Door crossings are centred by bending a window of the route toward the door axis before the crossing point is inserted, so the path passes through the centre without a local S-bend; a perpendicular approach/exit is used only when the crossing is still far off centre. Every final segment is validated, so the path cannot graze a wall or cut a corner. The player turns toward each next waypoint, with no turning-circle arc and no turning ring.
+uses 8-way movement and forbids corner cutting; every grid link must keep the player radius clear of the real wall spans. The raw cell chain is line-of-sight filtered, a diagonal shortcut whose midpoint lies in a stair run is rejected so the run is climbed along its axis, then every corner is rounded with its own quadratic arc chosen as wide as clearance allows. Door crossings are centred by bending a window of the route toward the door axis before the crossing point is inserted, so the path passes through the centre without a local S-bend; a perpendicular approach/exit is used only when the crossing is still far off centre. Every final segment is validated, so the path cannot graze a wall or cut a corner. The player turns toward each next waypoint, with no turning-circle arc and no turning ring.
 
 The camera follows the player while walking but only changes its centre: zoom is
 never altered by play mode, recentring, or path starts. When the player starts

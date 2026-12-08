@@ -82,6 +82,8 @@ static const char* FLOOR_LABELS[FLOOR_MAX] = { "1F", "2F", "3F" };
 /* Dracula purple marks the live snap point while a tool draws. */
 #define SNAP_DOT_COL 0xbd93f9
 #define STAIR_FLIGHT_ENTRY_COL 0x8be9fd
+/* Placed Links draw as one Dracula-green gate line with direction arrows. */
+#define STAIR_FLIGHT_LINE_COL 0x50fa7b
 /* The Link tool answers a click within this many world units of a run end,
    and its handoff box is this deep along the run. */
 #define LINK_END_TOL 16.0f
@@ -505,7 +507,6 @@ static bool enter_floor(Editor* e, int index);
 static void copy_selection(Editor* e);
 static void paste_clipboard(Editor* e);
 static Level* player_move_level(Editor* e);
-static bool stair_goal_window(const StairFlight* flight, Vec2 goal);
 static void clear_cross_route(Editor* e);
 static void clear_cross_target(Editor* e);
 static bool start_cross_route(Editor* e);
@@ -2297,47 +2298,6 @@ static int stair_route_approach_points(const Level* level,
    for, in walk order. The switchback U needs three points; other Links need
    one. Returns the count, or 0 when no Link matches or the player is already
    standing on the host run. */
-static int stair_approach_cells(const Editor* e, Vec2 from, Vec2 goal,
-                                int* out, int max) {
-    if (max <= 0) return 0;
-    const StairFlight* best = NULL;
-    float best_lateral = FLT_MAX;
-    for (int i = 0; i < e->level.stair_flight_count; i++) {
-        const StairFlight* f = &e->level.stair_flights[i];
-        if (!stair_goal_window(f, goal)) continue;
-        if (f->from_floor != e->player_floor || f->from_mid != e->player_mid) {
-            continue;
-        }
-        Vec2 center = stair_entry_center(f);
-        Vec2 dir = level_stair_flight_dir_vec(f->dir);
-        Vec2 rel = v2_sub(goal, center);
-        float lateral = fabsf(rel.x * dir.y - rel.y * dir.x);
-        if (!best || lateral < best_lateral) {
-            best = f;
-            best_lateral = lateral;
-        }
-    }
-    if (!best) return 0;
-
-    Rect run = { { 0, 0 }, { 0, 0 } };
-    const Stairs* host = stair_entry_host_run(&e->level, best, &run);
-    if (!host) return 0;
-    if (rect_contains(run, from)) return 0;
-
-    Vec2 points[3];
-    int n = stair_route_approach_points(&e->level, best, points, 3);
-    int count = 0;
-    for (int i = 0; i < n && count < max; i++) {
-        int cell = nav_cell_at_world(&e->nav, points[i]);
-        if (!nav_cell_is_open(&e->nav, cell)) {
-            cell = nav_nearest_open_cell(&e->nav, cell, 3);
-        }
-        if (cell < 0 || !nav_cell_is_open(&e->nav, cell)) continue;
-        if (count > 0 && cell == out[count - 1]) continue;
-        out[count++] = cell;
-    }
-    return count;
-}
 
 static bool add_waypoint(Editor* e, int cell) {
     if (!nav_cell_is_open(&e->nav, cell)) return false;
@@ -2387,18 +2347,6 @@ static int build_waypoint_path(Editor* e, int extra, Vec2* out, int max) {
                      ? nav_cell_at_world(&e->nav, e->player_waypoints[i])
                      : extra;
         if (!nav_cell_is_open(&e->nav, to)) return 0;
-        Vec2 to_world = nav_cell_center(&e->nav, to);
-        Vec2 from_world = n > 0 ? out[n - 1] : e->level.player_pos;
-        int approach[3];
-        int approach_count =
-            stair_approach_cells(e, from_world, to_world, approach, 3);
-        for (int a = 0; a < approach_count; a++) {
-            if (approach[a] == from || approach[a] == to) continue;
-            if (!append_nav_leg(&e->nav, from, approach[a], out, &n, max)) {
-                return 0;
-            }
-            from = approach[a];
-        }
         if (!append_nav_leg(&e->nav, from, to, out, &n, max)) return 0;
         from = to;
     }
@@ -2570,26 +2518,6 @@ static void stair_transition_message(char* out, size_t cap, int from_floor,
     } else {
         snprintf(out, cap, "Stairs down to %s", FLOOR_LABELS[to_floor]);
     }
-}
-
-/* The landing window of a flight: its handoff box plus the clear landing just
-   beyond it in the travel direction, where the orange cross sits. A click in
-   that window means the player wants this flight. A click somewhere else that
-   merely crosses the box must not change floors. */
-static bool stair_goal_window(const StairFlight* flight, Vec2 goal) {
-    if (rect_contains(flight->entry, goal)) return true;
-    Vec2 center = v2((flight->entry.min.x + flight->entry.max.x) * 0.5f,
-                     (flight->entry.min.y + flight->entry.max.y) * 0.5f);
-    Vec2 dir = level_stair_flight_dir_vec(flight->dir);
-    float depth = dir.x != 0.0f ? flight->entry.max.x - flight->entry.min.x
-                                : flight->entry.max.y - flight->entry.min.y;
-    float width = dir.x != 0.0f ? flight->entry.max.y - flight->entry.min.y
-                                : flight->entry.max.x - flight->entry.min.x;
-    Vec2 rel = v2_sub(goal, center);
-    float along = rel.x * dir.x + rel.y * dir.y;
-    float lateral = fabsf(rel.x * dir.y - rel.y * dir.x);
-    return along > depth * 0.5f && along <= depth * 0.5f + 24.0f &&
-           lateral <= width * 0.5f + 8.0f;
 }
 
 static void clear_cross_route(Editor* e) {
@@ -2894,6 +2822,16 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
             return false;
         }
         if (count >= NAV_MAX_PATH) return false;
+        /* End the source leg on the green gate line, not on whichever open
+           cell the grid picked inside the box. Otherwise the last cell can sit
+           to one side of the line and the player steps west then back east
+           across it, which reads as a spike at the gate. */
+        Vec2 line_center = stair_entry_center(flight);
+        if (count > 1 &&
+            v2_dist(points[count - 1], line_center) > 0.5f &&
+            nav_line_clear(nav, points[count - 2], line_center)) {
+            points[count - 1] = line_center;
+        }
         /* The handoff keeps the player at the gate, so the walk continues
            from a point just past it on the new floor instead of jumping to
            the record exit. A northbound switchback crossing goes over the top
@@ -3093,10 +3031,7 @@ static bool try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
             p->from_mid != e->player_mid) {
             return false;
         }
-        if (!rect_contains(p->entry, to)) return false;
-        Vec2 step = v2_sub(to, from);
-        Vec2 dir = level_stair_flight_dir_vec(p->dir);
-        if (step.x * dir.x + step.y * dir.y <= 0.0001f) return false;
+        if (!level_stair_flight_crossed(p, from, to)) return false;
         flight = p;
         planned_handoff = true;
     } else {
@@ -4172,43 +4107,80 @@ static void draw_stair_flights_level(const Editor* e, const Level* level,
     if (level->stair_flight_count == 0) return;
     ImDrawList* dl = igGetWindowDrawList();
     unsigned alpha = (unsigned)(255.0f * alpha_scale + 0.5f);
-    ImU32 entry_col = col32a(STAIR_FLIGHT_ENTRY_COL, alpha);
+    ImU32 link_col = col32a(STAIR_FLIGHT_LINE_COL, alpha);
     float font_size = clampf(11.0f * e->camera.zoom, 9.0f, 20.0f);
     for (int i = 0; i < level->stair_flight_count; i++) {
         const StairFlight* f = &level->stair_flights[i];
         if (f->from_floor != floor) continue;
-        ImVec2 a = world_to_screen(e, f->entry.min);
-        ImVec2 b = world_to_screen(e, f->entry.max);
-        ImDrawList_AddRectEx(dl, a, b, entry_col, 0.0f, 1.5f, 0);
-        ImVec2 center = world_to_screen(
-            e, v2((f->entry.min.x + f->entry.max.x) * 0.5f,
-                  (f->entry.min.y + f->entry.max.y) * 0.5f));
         Vec2 dir = level_stair_flight_dir_vec(f->dir);
-        float arrow = clampf(7.0f * e->camera.zoom, 7.0f, 18.0f);
-        ImVec2 tip = { center.x + dir.x * arrow, center.y + dir.y * arrow };
-        ImVec2 tail = { center.x - dir.x * arrow, center.y - dir.y * arrow };
-        ImDrawList_AddLineEx(dl, tail, tip, entry_col, 1.5f, 0);
-        ImVec2 side = { -dir.y * arrow * 0.45f, dir.x * arrow * 0.45f };
-        ImVec2 back = { tip.x - dir.x * arrow * 0.6f,
-                        tip.y - dir.y * arrow * 0.6f };
+        Vec2 center = stair_entry_center(f);
+        /* The gate is one line across the handoff box, perpendicular to the
+           travel direction: horizontal for north/south travel and vertical
+           for east/west. */
+        Vec2 a, b;
+        if (dir.x != 0.0f) {
+            a = v2(center.x, f->entry.min.y);
+            b = v2(center.x, f->entry.max.y);
+        } else {
+            a = v2(f->entry.min.x, center.y);
+            b = v2(f->entry.max.x, center.y);
+        }
+        ImDrawList_AddLineEx(dl, world_to_screen(e, a), world_to_screen(e, b),
+                             link_col, 2.0f, 0);
+
+        /* The arrow stands on the approach side and points at the line in the
+           record direction: the head touches the gate, the tail is on the
+           approach side, and the label sits past the tail. A shared gate
+           draws one arrow per record, so both approach sides show. */
+        ImVec2 c = world_to_screen(e, center);
+        float base = clampf(14.0f * e->camera.zoom, 10.0f, 26.0f);
+        float arrow = base * 1.25f;
+        /* Two records on one gate would put both arrowheads on the same
+           point and read as a star. Nudge each head along the line so the
+           two sides stay distinct. */
+        float offset = 0.0f;
+        for (int j = 0; j < level->stair_flight_count; j++) {
+            if (j == i) continue;
+            const StairFlight* other = &level->stair_flights[j];
+            if (other->from_floor != floor) continue;
+            if (v2_dist(stair_entry_center(other), center) > 0.5f) continue;
+            if (other->dir == f->dir) continue;
+            float along = clampf(arrow * 0.35f, 4.0f, 12.0f);
+            if (dir.y > 0.0f || dir.x > 0.0f) offset = along;
+            else offset = -along;
+            break;
+        }
+        ImVec2 tip = { c.x + (dir.y != 0.0f ? offset : 0.0f),
+                       c.y + (dir.x != 0.0f ? offset : 0.0f) };
+        ImVec2 tail = { tip.x - dir.x * arrow, tip.y - dir.y * arrow };
+        ImDrawList_AddLineEx(dl, tail, tip, link_col, 2.0f, 0);
+        ImVec2 side = { -dir.y * arrow * 0.28f, dir.x * arrow * 0.28f };
+        ImVec2 back = { tip.x - dir.x * arrow * 0.4f,
+                        tip.y - dir.y * arrow * 0.4f };
         ImDrawList_AddLineEx(dl, tip, (ImVec2){ back.x + side.x, back.y + side.y },
-                             entry_col, 1.5f, 0);
+                             link_col, 2.0f, 0);
         ImDrawList_AddLineEx(dl, tip, (ImVec2){ back.x - side.x, back.y - side.y },
-                             entry_col, 1.5f, 0);
+                             link_col, 2.0f, 0);
+
         char label[40];
-        snprintf(label, sizeof label, "%s>%s",
+        snprintf(label, sizeof label, "%s->%s",
                  f->from_mid ? "M" : FLOOR_LABELS[f->from_floor],
                  f->to_mid ? "M" : FLOOR_LABELS[f->to_floor]);
         ImVec2 text_size = ImFont_CalcTextSizeA(igGetFont(), font_size,
                                                 FLT_MAX, 0.0f, label);
-        /* Push the label away from the run so the northbound foot and the
-           southbound foot above it do not print on top of each other. */
-        float label_y = f->dir == STAIR_FLIGHT_SOUTH
-                            ? center.y - arrow - text_size.y - 2.0f
-                            : center.y + arrow + 2.0f;
-        ImVec2 text_pos = { center.x - text_size.x * 0.5f, label_y };
+        /* The label sits just past the far end of the tail. */
+        ImVec2 text_pos;
+        if (dir.y != 0.0f) {
+            text_pos.x = tail.x - text_size.x * 0.5f;
+            text_pos.y = dir.y > 0.0f ? tail.y - text_size.y - 4.0f
+                                      : tail.y + 4.0f;
+        } else {
+            text_pos.x = dir.x > 0.0f ? tail.x - text_size.x - 4.0f
+                                      : tail.x + 4.0f;
+            text_pos.y = tail.y - text_size.y * 0.5f;
+        }
         ImDrawList_AddTextImFontPtrEx(dl, igGetFont(), font_size, text_pos,
-                                      entry_col, label, NULL, 0.0f, NULL);
+                                      link_col, label, NULL, 0.0f, NULL);
     }
 }
 
@@ -4663,7 +4635,7 @@ static void draw_player_path(const Editor* e) {
 }
 
 /* A hollow amber diamond with a centre dot and a short label. Waypoints are
-   filled numbered squares and Link guides are cyan boxes and orange crosses,
+   filled numbered squares and the Link guides are green gate lines,
    so the destination reads as its own mark. */
 static void draw_cross_target(const Editor* e) {
     if (!e->play_mode || !e->cross_target.present) return;
@@ -7774,7 +7746,7 @@ static void inspector_flight(Editor* e, int idx) {
             }
         }
     }
-    small_note("In play mode the player must reach the cyan handoff box while moving in the arrow direction. The Link is saved on the floor that owns its start state.");
+    small_note("In play mode the player must cross the green gate line while moving in the record direction. The Link is saved on the floor that owns its start state.");
     small_note("A Link pair is two one-way records; the other side is the matching record on the adjacent floor.");
     object_delete_button(e);
 }

@@ -160,20 +160,19 @@ sprite. The heading is kept. A handoff that moves the player starts the same
 smooth camera pan as C; a handoff that keeps the crossing point does not pan.
 The destination is chosen by the `from` state and the specific box, so a
 movement direction check rejects a sideways step or a walk out of the record. A
-crossing fires whenever the player enters a gate while moving in that record's
-direction; the walk's goal no longer gates it, so a Link passed on the way to
-a target always switches the floor. An unplanned crossing keeps the player on
+crossing fires whenever the player's step crosses a gate line while moving in that record's
+direction; merely standing in the handoff box does not count. The walk's goal no
+longer gates it, so a Link line passed on the way to a target always switches
+the floor. An unplanned crossing keeps the player on
 the new floor and continues to the walk's existing destination when it is
-reachable there, instead of always walking out to the record exit. When the
-player clicks inside a landing window, `stair_approach_cells` inserts the
-switchback approach into the path, so a standalone click-to-walk traverses the
-intended record rather than reversing inside one run. The approach cells never
-become numbered waypoints, and the hover preview and the executed walk share
-`build_waypoint_path`, so they show the same line and both end in the final cell
-centre. For an upward gate the approach is the sibling run foot, the
-sibling top landing, and the gate run top; other records keep the single far-end
-approach. A cross-floor route plans the same approach, then appends the gate
-walk point on the new floor and routes the exit from there. A northbound
+reachable there, instead of always walking out to the record exit. A click on the player's floor is a waypoint and follows the direct nav route;
+it never inserts the switchback approach, so a stair waypoint stays on its
+floor. The cross-floor target planner inserts the switchback approach: for an
+upward gate it walks the sibling run foot, the sibling top landing, and the
+gate run top; other records keep the single far-end approach. The route then
+appends the gate walk point on the new floor and routes the exit from there.
+The waypoint preview and the executed walk share `build_waypoint_path`, so they
+show the same line and both end in the final cell centre. A northbound
 crossing first clears the gate on the top landing and walks the sibling run
 down, so the descent turns over the switchback instead of cutting back through
 the divider. A southbound crossing walks straight down the gate run. A clear
@@ -192,7 +191,7 @@ right run foot and the 3F plan walls the left run foot as ordinary walls, so the
 annotation's red blocker appears and disappears with the rendered floor while
 2F has neither wall.
 
-A record's entry box, travel arrow, and `2F>3F` style label belong to its
+A record's Dracula-green gate line, approach arrow, and `2F->3F` label belong to its
 `from_floor`, so `draw_stair_flights_level` draws them only when the drawn floor
 matches `from_floor`. The exit is the landing the walk stops on. It is not
 drawn as an arrival marker; the selected Link shows a small square handle on it
@@ -340,7 +339,7 @@ mouth blocker ends the line on one floor and the same line continues after the
 state changes; the first blocked segment stops the draw instead of resuming
 later. The marker still belongs to the player's floor and draws only there. It
 is a distinct amber diamond so it cannot be read as a numbered waypoint or the
-cyan Link guide.
+green Link guide.
 
 `OnionSkin` in `Level` stores the image path, show flag, opacity, move offset,
 scale, frozen fit rectangle, checked floor index, and floor opacity. The editor
