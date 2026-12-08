@@ -2396,21 +2396,20 @@ static int build_waypoint_path(Editor* e, int extra, Vec2* out, int max) {
     }
     return n;
 }
-static void execute_waypoints(Editor* e, Vec2 exact) {
+static void execute_waypoints(Editor* e) {
     if (!e->level.player_present || e->player_waypoint_count <= 0) {
         set_status(e, true, "No waypoints queued");
         return;
     }
     Vec2 pts[NAV_MAX_PATH];
     int n = build_waypoint_path(e, -1, pts, NAV_MAX_PATH);
-    /* End exactly on the double-clicked point instead of the cell centre. */
-    if (n > 0 && n < NAV_MAX_PATH &&
-        v2_dist(pts[n - 1], exact) > 0.01f) {
-        pts[n++] = exact;
-    }
     if (n <= 0 || !start_player_vec_path(e, pts, n)) {
         set_status(e, true, "No path through those waypoints");
         return;
+    }
+    if (trace_player_on()) {
+        fprintf(stderr, "GOAL floor=%d pos=(%.3f,%.3f)\n", e->floor_index,
+                pts[n - 1].x, pts[n - 1].y);
     }
     trim_path_start(e);
     int waypoints = e->player_waypoint_count;
@@ -2441,7 +2440,12 @@ static void cross_target_click(Editor* e, Vec2 world, bool double_click) {
     clear_cross_route(e);
     e->cross_target.present = true;
     e->cross_target.floor = e->floor_index;
-    e->cross_target.pos = world;
+    e->cross_target.pos = nav_cell_center(&e->nav, cell);
+    if (trace_player_on()) {
+        fprintf(stderr, "TARGET floor=%d pos=(%.3f,%.3f)\n",
+                e->cross_target.floor, e->cross_target.pos.x,
+                e->cross_target.pos.y);
+    }
     if (double_click) {
         if (!start_cross_route(e)) {
             set_status(e, true, "No cross-floor route to that target");
@@ -2485,7 +2489,7 @@ static void player_click_play(Editor* e, Vec2 world, bool double_click) {
                     nav_cell_center(&e->nav, cell)) > 0.01f) {
             if (!add_waypoint(e, cell)) return;
         }
-        execute_waypoints(e, world);
+        execute_waypoints(e);
         return;
     }
     add_waypoint(e, cell);
@@ -3173,9 +3177,9 @@ static bool try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
     }
     if (walk_out) {
         /* An unplanned crossing walks out of the gate on the new floor. When
-           the walk already had a destination, keep walking to that exact point
-           instead of the record exit, so a target on the stairs or a mid
-           landing is reached directly. */
+           the walk already had a destination, keep walking to that cell instead
+           of the record exit, so a target on the stairs or a mid landing is
+           reached directly. */
         Vec2 goal = v2(0.0f, 0.0f);
         bool goal_ok = false;
         if (e->player_path_count > 0) {
@@ -3184,7 +3188,15 @@ static bool try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
             if (!nav_cell_is_open(&e->nav, cell)) {
                 cell = nav_nearest_open_cell(&e->nav, cell, 3);
             }
-            goal_ok = cell >= 0 && nav_cell_is_open(&e->nav, cell);
+            if (cell >= 0 && nav_cell_is_open(&e->nav, cell)) {
+                /* Stop in the middle of the destination floor's cell. */
+                goal = nav_cell_center(&e->nav, cell);
+                goal_ok = true;
+            }
+        }
+        if (goal_ok && trace_player_on()) {
+            fprintf(stderr, "GOAL floor=%d pos=(%.3f,%.3f)\n", to_floor,
+                    goal.x, goal.y);
         }
         if (!goal_ok) goal = exit;
 
@@ -3503,13 +3515,8 @@ static void update_player_preview(Editor* e) {
         return;
     }
     int start_cell = nav_cell_at_world(&e->nav, e->level.player_pos);
-    bool exact_same =
-        extra < 0 ||
-        (e->preview_count > 0 &&
-         v2_dist(e->preview_path[e->preview_count - 1], e->cursor_world) <
-             0.5f);
     if (start_cell == e->preview_start && extra == e->preview_goal &&
-        e->player_waypoint_count == e->preview_wp_count && exact_same &&
+        e->player_waypoint_count == e->preview_wp_count &&
         e->preview_count > 0) {
         return;
     }
@@ -3517,12 +3524,6 @@ static void update_player_preview(Editor* e) {
     if (n <= 0) {
         e->preview_count = 0;
         return;
-    }
-    /* The walk ends exactly on the double-clicked point, so the preview ends
-       on the exact hovered point too, not the cell centre. */
-    if (extra >= 0 && e->cursor_valid && n < NAV_MAX_PATH &&
-        v2_dist(e->preview_path[n - 1], e->cursor_world) > 0.01f) {
-        e->preview_path[n++] = e->cursor_world;
     }
     e->preview_start = start_cell;
     e->preview_goal = extra;
@@ -4541,21 +4542,43 @@ static int append_draw_point(ImVec2* pts, Vec2* world, int count, ImVec2 p,
 
 static void draw_player_path(const Editor* e) {
     if (!e->play_mode) return;
-    if (!e->level.player_present || e->player_floor != e->floor_index) return;
+    bool player_here = e->player_floor == e->floor_index;
+    /* A pause lets the user inspect the route on any floor. The points tagged
+       with the viewed floor are drawn there; the player's own floor keeps the
+       continuous world-space line from the player onward. */
+    bool paused_elsewhere = e->paused && !player_here;
+    if (!player_here && !paused_elsewhere) return;
+    /* The marker lives only in the floor that owns the player, so a paused
+       view of another floor must check that document instead of e->level. */
+    if (player_here) {
+        if (!e->level.player_present) return;
+    } else if (e->player_floor < 0 ||
+               !e->floor_levels[e->player_floor].player_present) {
+        return;
+    }
     ImVec2 pts[NAV_MAX_PATH + 2];
     Vec2 world[NAV_MAX_PATH + 2];
     int count = 0;
     const float min_px = 3.0f;
     if (e->player_moving && e->player_path_count > 0) {
-        count = append_draw_point(pts, world, count,
-                                  world_to_screen(e, e->level.player_pos),
-                                  e->level.player_pos, min_px);
-        for (int i = e->player_path_index; i < e->player_path_count; i++) {
+        if (player_here) {
+            count = append_draw_point(pts, world, count,
+                                      world_to_screen(e, e->level.player_pos),
+                                      e->level.player_pos, min_px);
+        }
+        /* On a paused view of another floor, show that floor's whole piece of
+           the route, not just the part still ahead of the player. */
+        int first = paused_elsewhere ? 0 : e->player_path_index;
+        for (int i = first; i < e->player_path_count; i++) {
+            if (paused_elsewhere &&
+                e->player_path_floor[i] != e->floor_index) {
+                continue;
+            }
             count = append_draw_point(pts, world, count,
                                       world_to_screen(e, e->player_path[i]),
                                       e->player_path[i], min_px);
         }
-    } else if (!e->player_moving && e->preview_count > 0) {
+    } else if (!e->player_moving && e->preview_count > 0 && player_here) {
         count = append_draw_point(pts, world, count,
                                   world_to_screen(e, e->level.player_pos),
                                   e->level.player_pos, min_px);

@@ -76,6 +76,7 @@ want_status = (["Walking to 3F through 2 Links", "Stairs up to 2F",
 want_floor = 2 if forward else 0
 
 statuses, rows, transitions = [], [], []
+target_pos = None
 pattern = re.compile(
     r"PLAYER dt=(\S+) step_dt=(\S+) floor=(-?\d+) mid=(\d+) x=(\S+) "
     r"y=(\S+) heading=(\S+) moving=(\d+) index=(\d+) count=(\d+) "
@@ -97,6 +98,10 @@ for line in open(path):
             key, _, value = item.partition("=")
             fields[key] = value
         transitions.append(fields)
+    elif line.startswith("TARGET "):
+        m = re.search(r"pos=\(([-0-9.]+),([-0-9.]+)\)", line)
+        if m:
+            target_pos = (float(m.group(1)), float(m.group(2)))
 
 if not rows:
     print(f"FAIL {tag}: the trace has no player frames")
@@ -179,11 +184,14 @@ if int(last["floor"]) != want_floor:
     print(f"FAIL {tag}: the player ended on floor {int(last['floor'])}, "
           f"want {want_floor}")
     raise SystemExit(1)
-# The walk ends exactly on the double-clicked point, not a nav cell centre.
-want_x, want_y = (331.0, -69.4) if forward else (332.0, -68.8)
+# The walk ends in the middle of the target nav cell.
+if target_pos is None:
+    print(f"FAIL {tag}: the trace has no target cell centre")
+    raise SystemExit(1)
+want_x, want_y = target_pos
 if abs(last["x"] - want_x) > 0.01 or abs(last["y"] - want_y) > 0.01:
     print(f"FAIL {tag}: the player ended at ({last['x']:.3f}, "
-          f"{last['y']:.3f}), not the target ({want_x:.3f}, {want_y:.3f})")
+          f"{last['y']:.3f}), not the cell centre ({want_x:.3f}, {want_y:.3f})")
     raise SystemExit(1)
 print(f"PASS {tag}: reached floor {want_floor}, final position "
       f"({last['x']:.3f}, {last['y']:.3f}), no snap")

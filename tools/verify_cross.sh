@@ -243,9 +243,9 @@ rows = players(names[floor])
 if len(rows) != 1:
     print(f"{floor} owns {len(rows)} players, want 1"); raise SystemExit(1)
 px, py = float(rows[0][1]), float(rows[0][2])
-# The walk ends on the exact double-clicked point. The test clicks a screen
-# pixel, so allow the screen-to-world rounding around the nominal target.
-if abs(px - float(x)) > 4.0 or abs(py - float(y)) > 4.0:
+# The walk ends in the middle of the clicked cell, at most half a cell
+# diagonal from the nominal world point.
+if abs(px - float(x)) > 6.0 or abs(py - float(y)) > 6.0:
     print(f"{floor} player is {(px, py)}, not near {(float(x), float(y))}")
     raise SystemExit(1)
 for other, name in names.items():

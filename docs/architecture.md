@@ -169,8 +169,8 @@ player clicks inside a landing window, `stair_approach_cells` inserts the
 switchback approach into the path, so a standalone click-to-walk traverses the
 intended record rather than reversing inside one run. The approach cells never
 become numbered waypoints, and the hover preview and the executed walk share
-`build_waypoint_path`, so they show the same line and both end exactly on the
-clicked point. For an upward gate the approach is the sibling run foot, the
+`build_waypoint_path`, so they show the same line and both end in the final cell
+centre. For an upward gate the approach is the sibling run foot, the
 sibling top landing, and the gate run top; other records keep the single far-end
 approach. A cross-floor route plans the same approach, then appends the gate
 walk point on the new floor and routes the exit from there. A northbound
@@ -267,7 +267,7 @@ region is what lets the first placement click go inside a hybrid room built
 from several open line and rectangle shapes.
 
 A cross-floor target and its route are `Editor` state. `CrossTarget` holds a
-present flag, a floor, and the exact clicked point. `CrossRoute` holds an active
+present flag, a floor, and the clicked cell's centre. `CrossRoute` holds an active
 flag, an ordered `PlannedLink` list (`floor`, `index`, `exit_point`), and a
 cursor. The existing `player_path` carries the points, and the parallel
 `player_path_floor` array tags each point with its floor. Nothing is written to
@@ -300,8 +300,8 @@ crossing walks straight down the gate run. A clear straight leg is preferred
 when `nav_line_clear` accepts it, otherwise the leg is routed. The record exit
 is appended with the destination floor tag and the next leg starts from it.
 The target point closes the list; a clear straight walk to it is preferred so
-the landing line stays exact. The walk ends exactly on the clicked point, not on the nearest cell
-centre. After planning, `smooth_route_pieces` rounds each contiguous same-floor
+the landing line stays exact. The walk ends in the centre of the target nav cell; the
+clicked pixel only selects that cell. After planning, `smooth_route_pieces` rounds each contiguous same-floor
 piece with `nav_smooth_polyline`, the same quadratic arcs a single-floor walk
 uses, and remaps every planned exit index, so a cross-floor route is one smooth
 curve per floor.
@@ -328,8 +328,11 @@ active route, keeps the target marker, and reports `Target reached`.
 `Space` pauses play mode. While paused the frame loop skips `update_player`,
 `update_stair_lock`, and `update_camera`, so the player, the cross-floor route,
 and the camera pan freeze; the path, path index, target, waypoints, and floor
-state are untouched, and canvas clicks are ignored. Pressing `Space` again
-resumes the same step; leaving play mode clears the pause.
+state are untouched, and canvas clicks are ignored. `draw_player_path` also
+relaxes its viewed-floor guard while paused: a viewed floor draws its whole
+tagged piece of the route, while the player's floor keeps the continuous line
+from the player onward. Pressing `Space` again resumes the same step; leaving
+play mode clears the pause.
 
 The path is one world-space line drawn from the player onward, independent of
 the point floor tags. It is clipped by the active floor's nav grid, so a run

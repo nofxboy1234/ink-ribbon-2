@@ -380,19 +380,19 @@ if players(old):
 rows = players(new)
 if len(rows) != 1:
     print(f"{label}: the destination floor does not own exactly one player"); raise SystemExit(1)
-clicks = []
+goals = []
 for line in open(log, errors="replace"):
-    m = re.match(r"CLICK world=\(([-0-9.]+),([-0-9.]+)\) double=1", line)
+    m = re.match(r"GOAL floor=-?\d+ pos=\(([-0-9.]+),([-0-9.]+)\)", line)
     if m:
-        clicks.append((float(m.group(1)), float(m.group(2))))
-if not clicks:
-    print(f"{label}: the trace has no double-click target"); raise SystemExit(1)
-nx, ny = clicks[-1]
+        goals.append((float(m.group(1)), float(m.group(2))))
+if not goals:
+    print(f"{label}: the trace has no final goal"); raise SystemExit(1)
+nx, ny = goals[-1]
 x, y = float(rows[0][1]), float(rows[0][2])
 if abs(x - nx) > 0.01 or abs(y - ny) > 0.01:
     print(f"{label}: the player landed at {(x, y)}, not the exact target {(nx, ny)}")
     raise SystemExit(1)
-print(f"{label}: landed exactly on the clicked point")
+print(f"{label}: stopped in the final cell centre")
 PYEOF
 }
 
