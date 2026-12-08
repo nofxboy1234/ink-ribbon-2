@@ -274,9 +274,10 @@ expect_walk_sequence "3F to 1F" \
     "Stairs down to 2F" \
     "Stairs down to 1F" \
     "Target reached"
-# The route starts on the player's own floor, so the 1F marker draws nowhere
-# in the 3F view. The gold player sprite accounts for about ten amber pixels.
-expect_amber "$out-down-2.png" "790x780+190+20" 40 absent
+# The route starts on the player's own floor, so the target marker draws
+# nowhere in the other-floor view. The fixed-size gold player sprite accounts
+# for about 115 amber pixels; the threshold leaves room for it.
+expect_amber "$out-down-2.png" "790x780+190+20" 180 absent
 # The arrival keeps the marker on the target floor.
 shot "$out-1f-arrived.png"
 expect_status "$out-1f-arrived.png" "Target reached"
@@ -307,7 +308,7 @@ expect_walk_sequence "1F to 3F" \
     "Stairs up to 3F" \
     "Target reached"
 # The 3F marker is not drawn in the 1F view at the start of the return.
-expect_amber "$out-up-2.png" "790x780+190+20" 40 absent
+expect_amber "$out-up-2.png" "790x780+190+20" 180 absent
 shot "$out-3f-arrived.png"
 expect_status "$out-3f-arrived.png" "Target reached"
 expect_amber "$out-3f-arrived.png" "36x36+567+391" 40 present

@@ -62,6 +62,12 @@ int nav_smooth_polyline(const NavGrid* nav, const Vec2* pts, int count,
 int nav_smooth_path(const NavGrid* nav, const int* cells, int count, Vec2* out,
                     int max);
 
+/* Rounds the joints of an already-built waypoint polyline with a small arc,
+   keeping each arc within about one unit of its waypoint. Used to soften
+   multi-waypoint corners without cutting through walls. */
+int nav_round_waypoints(const NavGrid* nav, const Vec2* pts, int count,
+                        Vec2* out, int max);
+
 /* Cell under a world point, or -1 when outside the grid. */
 int nav_cell_at_world(const NavGrid* nav, Vec2 p);
 

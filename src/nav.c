@@ -760,8 +760,14 @@ bool nav_segment_clear_soft(const NavGrid* nav, Vec2 a, Vec2 b) {
     return edge_clear_of_walls(nav->level, a, b, 0.75f);
 }
 
+static int round_polyline_cap(const NavGrid* nav, const Vec2* filtered,
+                              int fn, float radius_cap, float max_deviation,
+                              const bool* door_flags, Vec2* out, int max);
 static int round_polyline(const NavGrid* nav, const Vec2* filtered, int fn,
-                          const bool* door_flags, Vec2* out, int max);
+                          const bool* door_flags, Vec2* out, int max) {
+    return round_polyline_cap(nav, filtered, fn, 10.0f, 0.0f, door_flags, out,
+                              max);
+}
 
 /* A stair run is open floor to the nav grid, so a line-of-sight shortcut can
    cut diagonally across its treads and read as a spike. Keep shortcuts that
@@ -1008,8 +1014,9 @@ int nav_smooth_path(const NavGrid* nav, const int* cells, int count, Vec2* out,
    spline. Start with the widest pleasant radius and shrink just that corner
    until its arc stays clear of walls and open cells. door_flags marks points
    that must not move (a door centre); it may be NULL. */
-static int round_polyline(const NavGrid* nav, const Vec2* filtered, int fn,
-                          const bool* door_flags, Vec2* out, int max) {
+static int round_polyline_cap(const NavGrid* nav, const Vec2* filtered,
+                              int fn, float radius_cap, float max_deviation,
+                              const bool* door_flags, Vec2* out, int max) {
     if (fn <= 0) return 0;
     /* Round each corner independently. A quadratic arc never leaves the
        corner's own triangle, so it cannot loop or overshoot like a spline.
@@ -1037,6 +1044,20 @@ static int round_polyline(const NavGrid* nav, const Vec2* filtered, int fn,
         float angle = acosf(dot);
         float wanted = 10.0f * (0.25f + 0.75f *
                                 (1.0f - angle / 3.14159265f));
+        if (radius_cap > 0.0f && wanted > radius_cap) wanted = radius_cap;
+        if (max_deviation > 0.0f) {
+            /* Keep the arc within max_deviation of the vertex so a rounded
+               waypoint joint still passes through the waypoint's pop radius. */
+            float half = (3.14159265f - angle) * 0.5f;
+            float sn = sinf(half);
+            if (sn > 0.0001f) {
+                float dev = 1.0f / sn - 1.0f;
+                if (dev > 0.0001f) {
+                    float cap = max_deviation / dev;
+                    if (wanted > cap) wanted = cap;
+                }
+            }
+        }
         float limit = fminf(l0, l1) * 0.45f;
         if (wanted > limit) wanted = limit;
         if (dot > 0.999f || wanted < 0.2f) {
@@ -1111,6 +1132,24 @@ int nav_smooth_polyline(const NavGrid* nav, const Vec2* pts, int count,
         return 1;
     }
     return round_polyline(nav, filtered, fn, NULL, out, max);
+}
+
+int nav_round_waypoints(const NavGrid* nav, const Vec2* pts, int count,
+                        Vec2* out, int max) {
+    if (!nav || !pts || !out || count <= 0 || max <= 0) return 0;
+    Vec2 filtered[NAV_MAX_PATH];
+    int fn = 0;
+    for (int i = 0; i < count && fn < NAV_MAX_PATH; i++) {
+        if (fn == 0 || !v2_equal(pts[i], filtered[fn - 1], 0.01f)) {
+            filtered[fn++] = pts[i];
+        }
+    }
+    if (fn == 0) return 0;
+    if (fn == 1) {
+        out[0] = filtered[0];
+        return 1;
+    }
+    return round_polyline_cap(nav, filtered, fn, 5.0f, 1.8f, NULL, out, max);
 }
 
 int nav_find_path(const NavGrid* nav, int start, int goal, int* out, int max) {

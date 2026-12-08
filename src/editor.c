@@ -61,8 +61,14 @@ static const char* FLOOR_LABELS[FLOOR_MAX] = { "1F", "2F", "3F" };
 #define PLAYER_SPEED 55.0f
 #define PLAYER_TURN_RATE 10.0f
 #define PLAYER_RADIUS 3.2f
-#define PLAYER_SPRITE_WORLD 12.0f
+#define PLAYER_SPRITE_WORLD 5.5f
 #define PLAYER_MAX_WAYPOINTS 32
+/* Zoom 5.0 is the new 100 percent (the old 500 percent); the wheel can still
+   move between ZOOM_MIN and ZOOM_MAX. */
+#define ZOOM_MIN 0.15f
+#define ZOOM_MAX 6.0f
+#define ZOOM_100 5.0f
+#define ZOOM_PERCENT_SCALE (100.0f / ZOOM_100)
 /* With Snap off a rectangle only has to be big enough to make four real
    walls; the one-cell rule applies only when the grid is active. */
 #define RECT_MIN_SIZE 1.0f
@@ -478,6 +484,8 @@ struct Editor {
     bool follow_player;
     bool camera_pan_active;
     Vec2 camera_pan_target;
+    bool camera_zoom_active;
+    float camera_zoom_target;
     Vec2 preview_path[NAV_MAX_PATH];
     int preview_count;
     int preview_start;
@@ -1797,7 +1805,7 @@ static void fit_camera(Editor* e) {
 
     if (level_is_empty(&e->level)) {
         e->camera.center = v2(0.0f, 0.0f);
-        e->camera.zoom = 1.0f;
+        e->camera.zoom = ZOOM_100;
         return;
     }
 
@@ -1824,7 +1832,7 @@ static void fit_camera(Editor* e) {
     float zx = (cw - margin_l - margin_r) / w;
     float zy = (ch - FIT_MARGIN * 2.0f) / h;
     float z = zx < zy ? zx : zy;
-    e->camera.zoom = clampf(z, 0.15f, 6.0f);
+    e->camera.zoom = clampf(z, ZOOM_MIN, ZOOM_MAX);
     e->camera.center = v2(
         (b.min.x + b.max.x) * 0.5f + (margin_r - margin_l) * 0.5f / e->camera.zoom,
         (b.min.y + b.max.y) * 0.5f);
@@ -1874,8 +1882,10 @@ static void recenter_player_camera(Editor* e) {
         set_status(e, true, "No player to center on");
         return;
     }
+    e->camera_zoom_target = ZOOM_100;
+    e->camera_zoom_active = true;
     start_camera_pan_to_player(e);
-    set_status(e, false, "Centering on player");
+    set_status(e, false, "Centering on player at 100%%");
 }
 
 static void set_play_mode(Editor* e, bool on) {
@@ -1891,6 +1901,7 @@ static void set_play_mode(Editor* e, bool on) {
     e->player_path_index = 0;
     e->player_waypoint_count = 0;
     e->camera_pan_active = false;
+    e->camera_zoom_active = false;
     e->preview_count = 0;
     e->stair_hold = false;
     cancel_gesture(e);
@@ -1937,7 +1948,7 @@ static int trim_path_start(Editor* e) {
     while (e->player_path_count > 1 &&
            v2_dist(e->level.player_pos, e->player_path[0]) <= NAV_CELL_SIZE &&
            !(e->player_waypoint_count > 0 &&
-             v2_dist(e->player_path[0], e->player_waypoints[0]) <= 0.1f) &&
+             v2_dist(e->player_path[0], e->player_waypoints[0]) <= 2.2f) &&
            nav_line_clear(&e->nav, e->level.player_pos,
                           e->player_path[1])) {
         for (int i = 1; i < e->player_path_count; i++) {
@@ -2113,6 +2124,28 @@ static bool add_waypoint_raw(Editor* e, int cell) {
 
 
 
+
+/* True when a point is close enough to some green gate line that the arrival
+   lock should keep holding. The lock must clear before the player reaches the
+   next cell centre so the opposite direction can fire on the way back. */
+static bool stair_gate_near(const Level* level, Vec2 p) {
+    for (int i = 0; i < level->stair_flight_count; i++) {
+        const StairFlight* f = &level->stair_flights[i];
+        Vec2 center = v2((f->entry.min.x + f->entry.max.x) * 0.5f,
+                         (f->entry.min.y + f->entry.max.y) * 0.5f);
+        Vec2 dir = level_stair_flight_dir_vec(f->dir);
+        Vec2 a, b;
+        if (dir.x != 0.0f) {
+            a = v2(center.x, f->entry.min.y);
+            b = v2(center.x, f->entry.max.y);
+        } else {
+            a = v2(f->entry.min.x, center.y);
+            b = v2(f->entry.max.x, center.y);
+        }
+        if (point_segment_dist(p, a, b) <= 2.5f) return true;
+    }
+    return false;
+}
 
 static Vec2 stair_entry_center(const StairFlight* flight) {
     return v2((flight->entry.min.x + flight->entry.max.x) * 0.5f,
@@ -2349,6 +2382,17 @@ static int build_waypoint_path(Editor* e, int extra, Vec2* out, int max) {
         if (!nav_cell_is_open(&e->nav, to)) return 0;
         if (!append_nav_leg(&e->nav, from, to, out, &n, max)) return 0;
         from = to;
+    }
+    /* Soften the joints between waypoint legs. The small arc stays within a
+       unit of each waypoint, so the progress pop still sees it, and the arc is
+       validated against the open cells before it is used. */
+    if (n > 1) {
+        Vec2 rounded[NAV_MAX_PATH];
+        int rn = nav_round_waypoints(&e->nav, out, n, rounded, max);
+        if (rn > 1) {
+            n = rn;
+            for (int i = 0; i < n; i++) out[i] = rounded[i];
+        }
     }
     return n;
 }
@@ -2822,12 +2866,42 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
             return false;
         }
         if (count >= NAV_MAX_PATH) return false;
-        /* End the source leg on the green gate line, not on whichever open
-           cell the grid picked inside the box. Otherwise the last cell can sit
-           to one side of the line and the player steps west then back east
-           across it, which reads as a spike at the gate. */
+        /* End the source leg where the route naturally crosses the green
+           gate line. Using the line centre would pull a straight path
+           sideways at the last metre; using the picked cell leaves a
+           sideways step back across the line. The crossing point keeps both
+           the straight line and the gate crossing exact. */
+        Vec2 flight_dir = level_stair_flight_dir_vec(flight->dir);
         Vec2 line_center = stair_entry_center(flight);
-        if (count > 1 &&
+        Vec2 cross = line_center;
+        bool cross_ok = false;
+        if (count > 1) {
+            Vec2 a = points[count - 2];
+            Vec2 b = points[count - 1];
+            if (flight_dir.y != 0.0f && fabsf(b.y - a.y) > 0.0001f) {
+                float t = (line_center.y - a.y) / (b.y - a.y);
+                float x = a.x + (b.x - a.x) * t;
+                if (t >= -0.001f && t <= 1.001f &&
+                    x >= flight->entry.min.x && x <= flight->entry.max.x) {
+                    cross = v2(x, line_center.y);
+                    cross_ok = true;
+                }
+            } else if (flight_dir.x != 0.0f && fabsf(b.x - a.x) > 0.0001f) {
+                float t = (line_center.x - a.x) / (b.x - a.x);
+                float y = a.y + (b.y - a.y) * t;
+                if (t >= -0.001f && t <= 1.001f &&
+                    y >= flight->entry.min.y && y <= flight->entry.max.y) {
+                    cross = v2(line_center.x, y);
+                    cross_ok = true;
+                }
+            }
+            if (cross_ok && nav_line_clear(nav, a, cross)) {
+                points[count - 1] = cross;
+            } else {
+                cross_ok = false;
+            }
+        }
+        if (!cross_ok && count > 1 &&
             v2_dist(points[count - 1], line_center) > 0.5f &&
             nav_line_clear(nav, points[count - 2], line_center)) {
             points[count - 1] = line_center;
@@ -2843,6 +2917,10 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
         Vec2 walk = points[count - 1];
         Vec2 gate = v2(0.0f, 0.0f);
         if (stair_switcher_walk_point(level, flight, &gate)) {
+            if (cross_ok) {
+                if (flight_dir.x != 0.0f) gate.y = cross.y;
+                else gate.x = cross.x;
+            }
             if (count >= NAV_MAX_PATH) return false;
             points[count] = gate;
             out_floors[count] = flight->to_floor;
@@ -3008,7 +3086,7 @@ static bool try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
     /* An arrival lock only survives while the player is still standing in some
        entry zone. Once clear, the next deliberate entry can fire. */
     if (e->stair_hold) {
-        if (level_stair_flight_entry_at(source, to)) return false;
+        if (stair_gate_near(source, to)) return false;
         e->stair_hold = false;
     }
 
@@ -3126,6 +3204,40 @@ static bool try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
         return true;
     }
     if (walk_out) {
+        /* A queued waypoint walk keeps running through every remaining
+           waypoint on the new floor. Using only the last path point would skip
+           an intermediate waypoint on the far side of the line and send the
+           player straight back across it. */
+        if (e->player_waypoint_count > 0) {
+            Vec2 pts[NAV_MAX_PATH];
+            int n = build_waypoint_path(e, -1, pts, NAV_MAX_PATH);
+            if (n > 1) {
+                for (int i = 0; i < n; i++) {
+                    e->player_path[i] = pts[i];
+                    e->player_path_floor[i] = to_floor;
+                }
+                e->player_path_count = n;
+                /* The first rebuilt point may be the first waypoint's own
+                   cell centre, so skip only points the player already stands
+                   on; forcing index 1 would skip that waypoint. */
+                e->player_path_index = 0;
+                while (e->player_path_index < n - 1 &&
+                       v2_dist(e->level.player_pos,
+                               e->player_path[e->player_path_index]) < 0.75f) {
+                    e->player_path_index++;
+                }
+                e->player_pivot = false;
+                e->player_moving = true;
+                e->preview_count = 0;
+                e->stair_hold = true;
+                char queued_message[96];
+                stair_transition_message(queued_message,
+                                         sizeof queued_message, old_floor,
+                                         to_floor, to_mid);
+                set_status(e, false, "%s", queued_message);
+                return true;
+            }
+        }
         /* An unplanned crossing walks out of the gate on the new floor. When
            the walk already had a destination, keep walking to that cell instead
            of the record exit, so a target on the stairs or a mid landing is
@@ -3155,7 +3267,7 @@ static bool try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
         e->player_path_floor[count] = to_floor;
         count++;
         Vec2 walk = to;
-        if (has_gate && count < NAV_MAX_PATH) {
+        if (has_gate && !goal_ok && count < NAV_MAX_PATH) {
             e->player_path[count] = gate;
             e->player_path_floor[count] = to_floor;
             count++;
@@ -3246,7 +3358,7 @@ static void update_stair_lock(Editor* e) {
         e->stair_hold = false;
         return;
     }
-    if (!level_stair_flight_entry_at(level, level->player_pos)) {
+    if (!stair_gate_near(level, level->player_pos)) {
         e->stair_hold = false;
     }
 }
@@ -3256,7 +3368,7 @@ static void update_stair_lock(Editor* e) {
 static void update_waypoint_progress(Editor* e, Level* level, Vec2 from,
                                      Vec2 to) {
     while (e->player_waypoint_count > 0 &&
-           point_segment_dist(e->player_waypoints[0], from, to) < 1.2f) {
+           point_segment_dist(e->player_waypoints[0], from, to) < 2.0f) {
         if (trace_player_on()) {
             fprintf(stderr, "WAYPOINT pop (%.3f,%.3f) left=%d\n",
                     e->player_waypoints[0].x, e->player_waypoints[0].y,
@@ -3436,7 +3548,17 @@ static void cross_repro_frame(Editor* e) {
 static void update_camera(Editor* e, float dt) {
     if (!e->play_mode || !e->level.player_present) {
         e->camera_pan_active = false;
+        e->camera_zoom_active = false;
         return;
+    }
+    if (e->camera_zoom_active) {
+        float t = 1.0f - expf(-10.0f * dt);
+        if (dt <= 0.0f) t = 1.0f;
+        e->camera.zoom += (e->camera_zoom_target - e->camera.zoom) * t;
+        if (fabsf(e->camera.zoom - e->camera_zoom_target) < 0.01f) {
+            e->camera.zoom = e->camera_zoom_target;
+            e->camera_zoom_active = false;
+        }
     }
     if (e->camera_pan_active && e->follow_player) {
         Vec2 target = e->level.player_pos;
@@ -3792,6 +3914,7 @@ static void reset_player_runtime(Editor* e) {
     e->player_waypoint_count = 0;
     e->follow_player = false;
     e->camera_pan_active = false;
+    e->camera_zoom_active = false;
     e->preview_count = 0;
     e->preview_start = -1;
     e->preview_goal = -1;
@@ -4082,19 +4205,51 @@ static void draw_stairs(const Editor* e) {
     draw_stairs_level(e, &e->level, 1.0f);
 }
 
-/* The selected Link shows a small square on its landing point so the exit
-   stays draggable. Unselected Links draw no marker there. */
-static void draw_flight_exit_handle(const Editor* e, Vec2 at, ImU32 col) {
-    ImVec2 p = world_to_screen(e, at);
-    float half = clampf(3.0f * e->camera.zoom, 3.0f, 6.0f);
-    ImU32 dark = col32(0x1a1c20);
-    ImDrawList_AddRectFilled(
-        igGetWindowDrawList(),
-        (ImVec2){ p.x - half - 1.0f, p.y - half - 1.0f },
-        (ImVec2){ p.x + half + 1.0f, p.y + half + 1.0f }, dark);
-    ImDrawList_AddRectFilled(igGetWindowDrawList(),
-                             (ImVec2){ p.x - half, p.y - half },
-                             (ImVec2){ p.x + half, p.y + half }, col);
+/* The screen rectangle of a Link's floor label, using the same placement as
+   draw_stair_flights_level so a click on the text selects the record. */
+static bool stair_flight_label_rect(const Editor* e, const Level* level,
+                                    int floor, const StairFlight* f,
+                                    ImVec2* out_min, ImVec2* out_max) {
+    if (!level || f->from_floor != floor) return false;
+    Vec2 dir = level_stair_flight_dir_vec(f->dir);
+    Vec2 center = stair_entry_center(f);
+    float font_size = clampf(11.0f * e->camera.zoom, 9.0f, 20.0f);
+    char label[40];
+    snprintf(label, sizeof label, "%s->%s",
+             f->from_mid ? "M" : FLOOR_LABELS[f->from_floor],
+             f->to_mid ? "M" : FLOOR_LABELS[f->to_floor]);
+    ImVec2 ts = ImFont_CalcTextSizeA(igGetFont(), font_size, FLT_MAX, 0.0f,
+                                     label);
+    float base = clampf(14.0f * e->camera.zoom, 10.0f, 26.0f);
+    float arrow = base * 1.25f;
+    float offset = 0.0f;
+    for (int j = 0; j < level->stair_flight_count; j++) {
+        const StairFlight* other = &level->stair_flights[j];
+        if (other == f) continue;
+        if (other->from_floor != floor) continue;
+        if (v2_dist(stair_entry_center(other), center) > 0.5f) continue;
+        if (other->dir == f->dir) continue;
+        float along = clampf(arrow * 0.35f, 4.0f, 12.0f);
+        if (dir.y > 0.0f || dir.x > 0.0f) offset = along;
+        else offset = -along;
+        break;
+    }
+    ImVec2 c = world_to_screen(e, center);
+    ImVec2 tip = { c.x + (dir.y != 0.0f ? offset : 0.0f),
+                   c.y + (dir.x != 0.0f ? offset : 0.0f) };
+    ImVec2 tail = { tip.x - dir.x * arrow, tip.y - dir.y * arrow };
+    ImVec2 pos;
+    if (dir.y != 0.0f) {
+        pos.x = tail.x - ts.x * 0.5f;
+        pos.y = dir.y > 0.0f ? tail.y - ts.y - 4.0f : tail.y + 4.0f;
+    } else {
+        pos.x = dir.x > 0.0f ? tail.x - ts.x - 4.0f : tail.x + 4.0f;
+        pos.y = tail.y - ts.y * 0.5f;
+    }
+    const float pad = 3.0f;
+    *out_min = (ImVec2){ pos.x - pad, pos.y - pad };
+    *out_max = (ImVec2){ pos.x + ts.x + pad, pos.y + ts.y + pad };
+    return true;
 }
 
 /* A stair flight is an authoring guide. Its entry box, travel arrow, and
@@ -4107,11 +4262,14 @@ static void draw_stair_flights_level(const Editor* e, const Level* level,
     if (level->stair_flight_count == 0) return;
     ImDrawList* dl = igGetWindowDrawList();
     unsigned alpha = (unsigned)(255.0f * alpha_scale + 0.5f);
-    ImU32 link_col = col32a(STAIR_FLIGHT_LINE_COL, alpha);
     float font_size = clampf(11.0f * e->camera.zoom, 9.0f, 20.0f);
     for (int i = 0; i < level->stair_flight_count; i++) {
         const StairFlight* f = &level->stair_flights[i];
         if (f->from_floor != floor) continue;
+        bool selected = level == &e->level && floor == e->floor_index &&
+                        sel_has(&e->selection, SEL_FLIGHT, i);
+        ImU32 link_col = col32a(selected ? ACCENT_COL : STAIR_FLIGHT_LINE_COL,
+                                alpha);
         Vec2 dir = level_stair_flight_dir_vec(f->dir);
         Vec2 center = stair_entry_center(f);
         /* The gate is one line across the handoff box, perpendicular to the
@@ -4673,15 +4831,18 @@ static void draw_player(const Editor* e) {
     float heading = e->level.player_heading;
     Vec2 fwd = v2(sinf(heading), -cosf(heading));
     Vec2 right = v2(cosf(heading), sinf(heading));
-    float half = PLAYER_SPRITE_WORLD * 0.5f;
-    Vec2 corners[4] = {
-        v2_add(v2_add(pos, v2_scale(fwd, half)), v2_scale(right, -half)),
-        v2_add(v2_add(pos, v2_scale(fwd, half)), v2_scale(right, half)),
-        v2_add(v2_sub(pos, v2_scale(fwd, half)), v2_scale(right, half)),
-        v2_add(v2_sub(pos, v2_scale(fwd, half)), v2_scale(right, -half)),
+    /* Keep the arrow the size it has at the maximum zoom. The world footprint
+       grows when zooming out; the on-screen marker stays legible. */
+    float half = PLAYER_SPRITE_WORLD * ZOOM_MAX * 0.5f;
+    ImVec2 c = world_to_screen(e, pos);
+    ImVec2 sf = { fwd.x, fwd.y };
+    ImVec2 sr = { right.x, right.y };
+    ImVec2 p[4] = {
+        { c.x + sf.x * half - sr.x * half, c.y + sf.y * half - sr.y * half },
+        { c.x + sf.x * half + sr.x * half, c.y + sf.y * half + sr.y * half },
+        { c.x - sf.x * half + sr.x * half, c.y - sf.y * half + sr.y * half },
+        { c.x - sf.x * half - sr.x * half, c.y - sf.y * half - sr.y * half },
     };
-    ImVec2 p[4];
-    for (int i = 0; i < 4; i++) p[i] = world_to_screen(e, corners[i]);
     ImTextureRef tex = { 0 };
     tex._TexID = e->player_texture;
     ImDrawList_AddImageQuadEx(dl, tex, p[0], p[1], p[2], p[3],
@@ -4841,17 +5002,10 @@ static void draw_selection_object(const Editor* e, SelKind kind, int index, bool
             else ImDrawList_AddRectEx(dl, pmin, pmax, col, 0.0f, 2.0f, 0);
             break;
         }
-        case SEL_FLIGHT: {
-            const StairFlight* f = &e->level.stair_flights[index];
-            ImVec2 pmin = world_to_screen(e, f->entry.min);
-            ImVec2 pmax = world_to_screen(e, f->entry.max);
-            pmin.x -= 3.0f; pmin.y -= 3.0f;
-            pmax.x += 3.0f; pmax.y += 3.0f;
-            if (primary) draw_selection_handles(dl, pmin, pmax);
-            else ImDrawList_AddRectEx(dl, pmin, pmax, col, 0.0f, 2.0f, 0);
-            draw_flight_exit_handle(e, f->exit, col);
+        case SEL_FLIGHT:
+            /* The green gate line and arrows are the whole selection visual;
+               no box handles or exit square. */
             break;
-        }
         case SEL_WALL:
         case SEL_NONE:
         default: break;
@@ -5035,11 +5189,12 @@ static void draw_status_strip(Editor* e) {
     else snprintf(snap_text, sizeof snap_text, "snap off");
     if (e->cursor_valid) {
         snprintf(right, sizeof right, "x %.1f   y %.1f      %.0f%%   %s",
-                 e->cursor_world.x, e->cursor_world.y, e->camera.zoom * 100.0f,
+                 e->cursor_world.x, e->cursor_world.y,
+                 e->camera.zoom * ZOOM_PERCENT_SCALE,
                  snap_text);
     } else {
         snprintf(right, sizeof right, "x --   y --      %.0f%%   %s",
-                 e->camera.zoom * 100.0f, snap_text);
+                 e->camera.zoom * ZOOM_PERCENT_SCALE, snap_text);
     }
     ImVec2 rsz = ImFont_CalcTextSizeA(font, size, FLT_MAX, 0.0f, right);
     float right_x = pmax.x - 12.0f - rsz.x;
@@ -6483,9 +6638,27 @@ static void begin_select(Editor* e, Vec2 world, ImVec2 mouse) {
         return;
     }
 
+    /* A Link's floor label is its own click target. It may sit over a wall or
+       a stair corner, so check it before those handles. */
+    Hit hit = { HIT_NONE, -1 };
+    for (int i = e->level.stair_flight_count - 1; i >= 0; i--) {
+        ImVec2 mn, mx;
+        if (!stair_flight_label_rect(e, &e->level, e->floor_index,
+                                     &e->level.stair_flights[i], &mn, &mx)) {
+            continue;
+        }
+        if (mouse.x >= mn.x && mouse.x <= mx.x && mouse.y >= mn.y &&
+            mouse.y <= mx.y) {
+            hit.kind = HIT_FLIGHT;
+            hit.index = i;
+            break;
+        }
+    }
+    bool label_hit = hit.kind == HIT_FLIGHT;
+
     /* A section end is a handle: grabbing it resizes the section instead of
        clearing it or starting a marquee. */
-    if (!shift && !ctrl) {
+    if (!label_hit && !shift && !ctrl) {
         int span_index = -1;
         int end = -1;
         if (nearest_span_end(e, mouse, &span_index, &end)) {
@@ -6506,7 +6679,8 @@ static void begin_select(Editor* e, Vec2 world, ImVec2 mouse) {
     /* A selected flight's cross and corners are handles even when a wall
        vertex lies under them. The handoff box usually sits against the
        landing walls, so the wall-vertex grab would otherwise win. */
-    if (!shift && !ctrl && e->selection.primary.kind == SEL_FLIGHT &&
+    if (!label_hit && !shift && !ctrl &&
+        e->selection.primary.kind == SEL_FLIGHT &&
         sel_count(&e->selection) == 1) {
         int fi = e->selection.primary.index;
         if (flight_exit_at(e, fi, mouse)) {
@@ -6522,7 +6696,7 @@ static void begin_select(Editor* e, Vec2 world, ImVec2 mouse) {
 
     /* A corner wins over the wall it ends, because a reshape press would
        otherwise swallow the small handle. */
-    if (!shift && !ctrl) {
+    if (!label_hit && !shift && !ctrl) {
         Vec2 vertex = world;
         int wall = nearest_vertex(e, mouse, &vertex);
         if (wall >= 0 && !e->level.walls[wall].locked) {
@@ -6532,7 +6706,7 @@ static void begin_select(Editor* e, Vec2 world, ImVec2 mouse) {
         }
     }
 
-    Hit hit = hit_test(e, world);
+    if (!label_hit) hit = hit_test(e, world);
     if (hit.kind == HIT_NONE) {
         /* A press just outside a stair box still grabs its edge, the way a wall
            line is grabbable from either side. */
@@ -6814,6 +6988,7 @@ static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
             scale_image_onion_about(e, image_onion_pivot_point(e),
                                     powf(1.18f, io->MouseWheel));
             e->camera_pan_active = false;
+            e->camera_zoom_active = false;
             return;
         }
         if (!e->pan_active && io->KeyCtrl && io->MouseDown[0]) {
@@ -6858,12 +7033,14 @@ static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
     if (hovered && io->MouseWheel != 0.0f) {
         Vec2 before = screen_to_world(e, io->MousePos);
         float old_zoom = e->camera.zoom;
-        float nz = clampf(old_zoom * powf(1.18f, io->MouseWheel), 0.15f, 6.0f);
+        float nz = clampf(old_zoom * powf(1.18f, io->MouseWheel), ZOOM_MIN,
+                          ZOOM_MAX);
         if (fabsf(nz - old_zoom) > 0.00001f) {
             e->camera.zoom = nz;
             Vec2 after = screen_to_world(e, io->MousePos);
             e->camera.center = v2_add(e->camera.center, v2_sub(before, after));
             e->camera_pan_active = false;
+            e->camera_zoom_active = false;
             if (e->play_mode && e->follow_player && e->level.player_present) {
                 e->camera.center = e->level.player_pos;
             }
@@ -6876,6 +7053,7 @@ static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
         e->pan_active = true;
         e->follow_player = false;
         e->camera_pan_active = false;
+        e->camera_zoom_active = false;
     }
     if (e->pan_active) {
         bool held = io->MouseDown[2] || (space && io->MouseDown[0]);
@@ -8520,9 +8698,10 @@ static void handle_shortcuts(Editor* e) {
             return;
         }
         if (igIsKeyPressedEx(ImGuiKey_0, false)) {
-            /* Reset to one screen pixel per world unit, keeping the world point
-               under the canvas centre fixed so the view does not jump. */
-            e->camera.zoom = 1.0f;
+            /* Reset to the new 100 percent, keeping the world point under the
+               canvas centre fixed so the view does not jump. */
+            e->camera.zoom = ZOOM_100;
+            e->camera_zoom_active = false;
             set_status(e, false, "Zoom 100%%");
             return;
         }
@@ -8686,6 +8865,7 @@ static bool enter_floor(Editor* e, int index) {
     e->nav_ready = false;
     e->preview_count = 0;
     e->camera_pan_active = false;
+    e->camera_zoom_active = false;
 
     /* Viewing a floor never moves the player. Only the explicit Place player
        action changes player_floor. The pan position also persists across the
@@ -8757,7 +8937,8 @@ Editor* editor_create(const char* startup_path) {
     history_reset(&e->floor_history[e->floor_index], &e->level);
 
     e->camera.center = v2(0.0f, 0.0f);
-    e->camera.zoom = 1.0f;
+    e->camera.zoom = ZOOM_100;
+    e->camera_zoom_active = false;
     e->tool = TOOL_SELECT;
     e->selection.primary.kind = SEL_NONE;
     e->selection.primary.index = -1;
