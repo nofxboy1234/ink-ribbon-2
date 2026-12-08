@@ -332,9 +332,10 @@ active route, keeps the target marker, and reports `Target reached`.
 `update_stair_lock`, and `update_camera`, so the player, the cross-floor route,
 and the camera pan freeze; the path, path index, target, waypoints, and floor
 state are untouched, and canvas clicks are ignored. `draw_player_path` also
-relaxes its viewed-floor guard while paused: a viewed floor draws its whole
-tagged piece of the route, while the player's floor keeps the continuous line
-from the player onward. Pressing `Space` again resumes the same step; leaving
+relaxes its viewed-floor guard while paused: a viewed floor draws the whole
+remaining route from the player through every floor, while the player's floor
+keeps the continuous line clipped at its blocker. Floor-crossing joints in the
+drawing are rounded with a wide arc so the line has no sharp kink at a gate. Pressing `Space` again resumes the same step; leaving
 play mode clears the pause.
 
 The path is one world-space line drawn from the player onward, independent of

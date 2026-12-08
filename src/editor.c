@@ -4682,62 +4682,52 @@ static int append_draw_point(ImVec2* pts, Vec2* world, int count, ImVec2 p,
 static void draw_player_path(const Editor* e) {
     if (!e->play_mode) return;
     bool player_here = e->player_floor == e->floor_index;
-    /* A pause lets the user inspect the route on any floor. The points tagged
-       with the viewed floor are drawn there; the player's own floor keeps the
-       continuous world-space line from the player onward. */
     bool paused_elsewhere = e->paused && !player_here;
     if (!player_here && !paused_elsewhere) return;
-    /* The marker lives only in the floor that owns the player, so a paused
-       view of another floor must check that document instead of e->level. */
-    if (player_here) {
-        if (!e->level.player_present) return;
-    } else if (e->player_floor < 0 ||
-               !e->floor_levels[e->player_floor].player_present) {
-        return;
-    }
+    const Level* owner = player_here ? &e->level
+                                     : &e->floor_levels[e->player_floor];
+    if (!owner->player_present) return;
+
     ImVec2 pts[NAV_MAX_PATH + 2];
     Vec2 world[NAV_MAX_PATH + 2];
+    int floors[NAV_MAX_PATH + 2];
     int count = 0;
     const float min_px = 3.0f;
     if (e->player_moving && e->player_path_count > 0) {
-        if (player_here) {
-            count = append_draw_point(pts, world, count,
-                                      world_to_screen(e, e->level.player_pos),
-                                      e->level.player_pos, min_px);
-        }
-        /* On a paused view of another floor, show that floor's whole piece of
-           the route, not just the part still ahead of the player. */
-        int first = paused_elsewhere ? 0 : e->player_path_index;
-        for (int i = first; i < e->player_path_count; i++) {
-            if (paused_elsewhere &&
-                e->player_path_floor[i] != e->floor_index) {
-                continue;
-            }
+        count = append_draw_point(pts, world, count,
+                                  world_to_screen(e, owner->player_pos),
+                                  owner->player_pos, min_px);
+        floors[0] = e->player_floor;
+        for (int i = e->player_path_index; i < e->player_path_count; i++) {
             count = append_draw_point(pts, world, count,
                                       world_to_screen(e, e->player_path[i]),
                                       e->player_path[i], min_px);
+            if (count > 0) floors[count - 1] = e->player_path_floor[i];
         }
     } else if (!e->player_moving && e->preview_count > 0 && player_here) {
         count = append_draw_point(pts, world, count,
                                   world_to_screen(e, e->level.player_pos),
                                   e->level.player_pos, min_px);
+        floors[0] = e->floor_index;
         for (int i = 0; i < e->preview_count; i++) {
             count = append_draw_point(pts, world, count,
                                       world_to_screen(e, e->preview_path[i]),
                                       e->preview_path[i], min_px);
+            if (count > 0) floors[count - 1] = e->floor_index;
         }
     }
     if (count < 2) return;
 
-    /* The route is one world-space line across the stairwell. Draw it as far
-       as the active floor allows: the first segment that crosses a wall (the
-       blocker at a run mouth) or leaves the floor's grid stops the line, and
-       the line continues as the floor state changes. */
+    /* The player's own floor keeps the continuous line clipped at its first
+       blocker. A paused view of another floor shows the whole remaining
+       route from the player through every floor, so no piece is missing. */
     int draw_end = count;
-    for (int i = 1; i < count; i++) {
-        if (!nav_line_clear(&e->nav, world[i - 1], world[i])) {
-            draw_end = i;
-            break;
+    if (!paused_elsewhere) {
+        for (int i = 1; i < count; i++) {
+            if (!nav_line_clear(&e->nav, world[i - 1], world[i])) {
+                draw_end = i;
+                break;
+            }
         }
     }
     if (draw_end < 2) return;
@@ -4749,11 +4739,87 @@ static void draw_player_path(const Editor* e) {
     for (int i = 0; i < draw_end; i++) {
         target[i] = wp < e->player_waypoint_count ? wp : -1;
         if (wp < e->player_waypoint_count) {
-            ImVec2 marker =
-                world_to_screen(e, e->player_waypoints[wp]);
+            ImVec2 marker = world_to_screen(e, e->player_waypoints[wp]);
             if (screen_dist(pts[i], marker) <= 6.0f) wp++;
         }
     }
+
+    /* Soften the joints where the route changes floor. The planned pieces are
+       smoothed separately, so the gate crossing is otherwise a sharp kink in
+       the drawn line. The arc looks past the dense route points to a full
+       radius so the visual corner is actually rounded. Drawing only; the
+       walked path is unchanged. */
+    ImVec2 rpts[NAV_MAX_PATH + 512];
+    int rtarget[NAV_MAX_PATH + 512];
+    int out_index[NAV_MAX_PATH + 2];
+    int rn = 0;
+    int i = 0;
+    while (i < draw_end && rn < NAV_MAX_PATH + 512) {
+        bool joint = i > 0 && i + 1 < draw_end &&
+                     floors[i] != floors[i - 1];
+        if (!joint) {
+            out_index[i] = rn;
+            rpts[rn] = pts[i];
+            rtarget[rn] = target[i];
+            rn++;
+            i++;
+            continue;
+        }
+        float radius = fmaxf(8.0f, 3.0f * e->camera.zoom);
+        int back = i - 1;
+        float db = screen_dist(pts[back], pts[i]);
+        while (back > 0 && db < radius) {
+            back--;
+            db += screen_dist(pts[back], pts[back + 1]);
+        }
+        int fwd = i + 1;
+        float df = screen_dist(pts[i], pts[fwd]);
+        while (fwd < draw_end - 1 && df < radius) {
+            fwd++;
+            df += screen_dist(pts[fwd - 1], pts[fwd]);
+        }
+        float r = fminf(radius, fminf(db, df));
+        float l0 = screen_dist(pts[back], pts[i]);
+        float l1 = screen_dist(pts[i], pts[fwd]);
+        if (r < 2.0f || l0 < 0.01f || l1 < 0.01f) {
+            out_index[i] = rn;
+            rpts[rn] = pts[i];
+            rtarget[rn] = target[i];
+            rn++;
+            i++;
+            continue;
+        }
+        float d0x = (pts[i].x - pts[back].x) / l0;
+        float d0y = (pts[i].y - pts[back].y) / l0;
+        float d1x = (pts[fwd].x - pts[i].x) / l1;
+        float d1y = (pts[fwd].y - pts[i].y) / l1;
+        float dot = d0x * d1x + d0y * d1y;
+        if (dot > 0.999f) {
+            out_index[i] = rn;
+            rpts[rn] = pts[i];
+            rtarget[rn] = target[i];
+            rn++;
+            i++;
+            continue;
+        }
+        /* Drop the dense points inside the arc, then lay the arc down. */
+        rn = out_index[back] + 1;
+        ImVec2 a = { pts[i].x - d0x * r, pts[i].y - d0y * r };
+        ImVec2 c = { pts[i].x + d1x * r, pts[i].y + d1y * r };
+        const int steps = 12;
+        for (int k = 0; k <= steps && rn < NAV_MAX_PATH + 512; k++) {
+            float t = (float)k / (float)steps;
+            float u = 1.0f - t;
+            rpts[rn] = (ImVec2){
+                u * u * a.x + 2.0f * u * t * pts[i].x + t * t * c.x,
+                u * u * a.y + 2.0f * u * t * pts[i].y + t * t * c.y,
+            };
+            rtarget[rn] = target[i];
+            rn++;
+        }
+        i = fwd;
+    }
+    if (rn < 2) return;
 
     ImDrawList* dl = igGetWindowDrawList();
     ImDrawFlags flags = dl->Flags;
@@ -4761,21 +4827,20 @@ static void draw_player_path(const Editor* e) {
     /* Draw one polyline per colour run. The smoothed route is dense, so a
        segment-at-a-time draw would push thousands of primitives a frame. */
     int start = 0;
-    while (start < draw_end) {
+    while (start < rn) {
         int first_segment = start + 1;
-        if (first_segment >= draw_end) break;
-        int color_id = target[first_segment];
+        if (first_segment >= rn) break;
+        int color_id = rtarget[first_segment];
         int run_end = first_segment;
-        while (run_end + 1 < draw_end &&
-               target[run_end + 1] == color_id) {
+        while (run_end + 1 < rn && rtarget[run_end + 1] == color_id) {
             run_end++;
         }
         unsigned rgb = color_id >= 0 ? e->player_waypoint_colors[color_id]
                                      : 0x7df0aa;
         int points_in_run = run_end - start + 1;
-        ImDrawList_AddPolyline(dl, pts + start, points_in_run,
+        ImDrawList_AddPolyline(dl, rpts + start, points_in_run,
                                col32a(rgb, 65), 5.0f, 0);
-        ImDrawList_AddPolyline(dl, pts + start, points_in_run,
+        ImDrawList_AddPolyline(dl, rpts + start, points_in_run,
                                col32a(rgb, 220), 2.0f, 0);
         start = run_end;
     }
