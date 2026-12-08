@@ -167,9 +167,10 @@ the floor. An unplanned crossing keeps the player on
 the new floor and continues to the walk's existing destination when it is
 reachable there, instead of always walking out to the record exit. A click on the player's floor is a waypoint and follows the direct nav route;
 it never inserts the switchback approach, so a stair waypoint stays on its
-floor. An unplanned crossing with queued waypoints rebuilds the walk on the new
-floor through the remaining queue, so waypoints on both sides of the line are
-still visited in order. The cross-floor target planner inserts the switchback approach: for an
+floor. An unplanned crossing with queued waypoints keeps the rest of the planned
+route when it still clears the new floor; otherwise it rebuilds through the
+remaining queue. Keeping the drawn route prevents a rebuilt alternative from
+crossing the line straight back and ping-ponging between floor states. The cross-floor target planner inserts the switchback approach: for an
 upward gate it walks the sibling run foot, the sibling top landing, and the
 gate run top; other records keep the single far-end approach. The route then
 appends the gate walk point on the new floor and routes the exit from there.
@@ -182,9 +183,9 @@ straight leg is preferred when the line is open, so the walk does not zigzag
 between cell centres. When the final target is on the stairwell itself (a tread
 or the mid landing), the last Link skips the exit walk and routes straight from
 the gate to the target. If several windows overlap on a shared landing, the
-record whose run center is nearest the click wins. After a handoff an arrival lock survives while the player is within 2.5 units of
-a gate line, then clears at the next cell centre, so the opposite direction can
-fire on the return crossing but the same crossing cannot fire twice.
+record whose run center is nearest the click wins. The first movement step after a handoff is locked out, so the step that starts
+on the gate line cannot fire the opposite record straight back; every later
+step can cross normally in either direction.
 The chain is 1F to 2F on A, then 2F to 3F on B, and the reverse records return
 through 3F, 2F, and 1F. Each floor walks the same clockwise U on the way up: up
 the left run, across the top landing, down the right run, through the gate, then

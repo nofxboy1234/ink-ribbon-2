@@ -2125,28 +2125,6 @@ static bool add_waypoint_raw(Editor* e, int cell) {
 
 
 
-/* True when a point is close enough to some green gate line that the arrival
-   lock should keep holding. The lock must clear before the player reaches the
-   next cell centre so the opposite direction can fire on the way back. */
-static bool stair_gate_near(const Level* level, Vec2 p) {
-    for (int i = 0; i < level->stair_flight_count; i++) {
-        const StairFlight* f = &level->stair_flights[i];
-        Vec2 center = v2((f->entry.min.x + f->entry.max.x) * 0.5f,
-                         (f->entry.min.y + f->entry.max.y) * 0.5f);
-        Vec2 dir = level_stair_flight_dir_vec(f->dir);
-        Vec2 a, b;
-        if (dir.x != 0.0f) {
-            a = v2(center.x, f->entry.min.y);
-            b = v2(center.x, f->entry.max.y);
-        } else {
-            a = v2(f->entry.min.x, center.y);
-            b = v2(f->entry.max.x, center.y);
-        }
-        if (point_segment_dist(p, a, b) <= 2.5f) return true;
-    }
-    return false;
-}
-
 static Vec2 stair_entry_center(const StairFlight* flight) {
     return v2((flight->entry.min.x + flight->entry.max.x) * 0.5f,
               (flight->entry.min.y + flight->entry.max.y) * 0.5f);
@@ -3083,11 +3061,13 @@ static bool try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
     }
     if (!source->player_present) return false;
 
-    /* An arrival lock only survives while the player is still standing in some
-       entry zone. Once clear, the next deliberate entry can fire. */
+    /* The first movement step after a handoff is locked out. That step starts
+       on the gate line, so the crossing test would otherwise fire the record
+       straight back; every later step can cross normally in either
+       direction. */
     if (e->stair_hold) {
-        if (stair_gate_near(source, to)) return false;
         e->stair_hold = false;
+        return false;
     }
 
     const StairFlight* flight = NULL;
@@ -3209,6 +3189,33 @@ static bool try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
            an intermediate waypoint on the far side of the line and send the
            player straight back across it. */
         if (e->player_waypoint_count > 0) {
+            /* The walk already carries every queued waypoint. If the remaining
+               route still clears the new floor, keep it: rebuilding here can
+               pick a different route that crosses the line straight back and
+               ping-pongs between the two floor states. */
+            bool keep = e->player_path_count > 0 &&
+                        e->player_path_index < e->player_path_count;
+            Vec2 prev = to;
+            for (int i = e->player_path_index; keep &&
+                                                i < e->player_path_count; i++) {
+                if (!nav_line_clear(&e->nav, prev, e->player_path[i])) {
+                    keep = false;
+                }
+                prev = e->player_path[i];
+            }
+            if (keep) {
+                for (int i = e->player_path_index; i < e->player_path_count;
+                     i++) {
+                    e->player_path_floor[i] = to_floor;
+                }
+                e->preview_count = 0;
+                e->stair_hold = true;
+                char kept_message[96];
+                stair_transition_message(kept_message, sizeof kept_message,
+                                         old_floor, to_floor, to_mid);
+                set_status(e, false, "%s", kept_message);
+                return true;
+            }
             Vec2 pts[NAV_MAX_PATH];
             int n = build_waypoint_path(e, -1, pts, NAV_MAX_PATH);
             if (n > 1) {
@@ -3345,23 +3352,6 @@ static bool try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
     return true;
 }
 
-/* Clear the arrival lock once the player is no longer standing in an entry
-   zone, even when the player has stopped moving. */
-static void update_stair_lock(Editor* e) {
-    if (!e->play_mode || e->player_floor < 0) {
-        e->stair_hold = false;
-        return;
-    }
-    if (!e->stair_hold) return;
-    Level* level = player_move_level(e);
-    if (!level->player_present) {
-        e->stair_hold = false;
-        return;
-    }
-    if (!stair_gate_near(level, level->player_pos)) {
-        e->stair_hold = false;
-    }
-}
 
 /* A fast step can pass a waypoint's 1.2 unit window and finish beyond it, so
    test the swept segment rather than only the frame's final position. */
@@ -9103,7 +9093,6 @@ void editor_frame(Editor* e) {
     cross_repro_frame(e);
     if (!e->paused) {
         update_player(e, io->DeltaTime);
-        update_stair_lock(e);
         update_camera(e, io->DeltaTime);
     }
     update_player_preview(e);
