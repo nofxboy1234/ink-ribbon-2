@@ -2278,20 +2278,22 @@ static bool stair_far_end_approach(const Level* level, const StairFlight* flight
     Vec2 center = stair_entry_center(flight);
 
     Vec2 approach = center;
-    float mid_x = (run.min.x + run.max.x) * 0.5f;
-    float mid_y = (run.min.y + run.max.y) * 0.5f;
+    /* Match the forward route's lane: the far side of the run, not its
+       centre, so the reverse walk also follows the marked right-run line. */
+    float lane_x = run.max.x - 4.0f;
+    float lane_y = run.max.y - 4.0f;
     switch (flight->dir) {
         case STAIR_FLIGHT_NORTH:
-            approach = v2(mid_x, run.max.y - 6.0f);
+            approach = v2(lane_x, run.max.y - 6.0f);
             break;
         case STAIR_FLIGHT_SOUTH:
-            approach = v2(mid_x, run.min.y + 6.0f);
+            approach = v2(lane_x, run.min.y + 6.0f);
             break;
         case STAIR_FLIGHT_EAST:
-            approach = v2(run.min.x + 6.0f, mid_y);
+            approach = v2(run.min.x + 6.0f, lane_y);
             break;
         case STAIR_FLIGHT_WEST:
-            approach = v2(run.max.x - 6.0f, mid_y);
+            approach = v2(run.max.x - 6.0f, lane_y);
             break;
     }
     if (out_run) *out_run = run;
@@ -2320,12 +2322,15 @@ static int stair_route_approach_points(const Level* level,
             stair_sibling_run(level, host, host_rect, &sibling_rect);
         if (sibling) {
             float sibling_mid = (sibling_rect.min.x + sibling_rect.max.x) * 0.5f;
-            float host_mid = (host_rect.min.x + host_rect.max.x) * 0.5f;
+            /* The gate run's descent hugs the east side of the right run,
+               following the line the author marks. The run centre sits on a
+               nav-cell boundary and pulls the route west. */
+            float host_east = host_rect.max.x - 4.0f;
             /* Stand well inside the runs so the top and foot turns have room
                for a wide rounded corner instead of a pointed kink. */
             out[0] = v2(sibling_mid, sibling_rect.max.y - 12.0f);
             out[1] = v2(sibling_mid, sibling_rect.min.y - 14.0f);
-            out[2] = v2(host_mid, host_rect.min.y - 14.0f);
+            out[2] = v2(host_east, host_rect.min.y - 14.0f);
             return 3;
         }
     }
@@ -3007,6 +3012,17 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
                 gate_cell = nav_nearest_open_cell(to_nav, gate_cell, 3);
             }
             if (gate_cell >= 0) gate = nav_cell_center(to_nav, gate_cell);
+            Rect gate_host = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+            if (stair_entry_host_run(level, flight, &gate_host)) {
+                Vec2 east = gate;
+                if (flight_dir.x != 0.0f) east.y = gate_host.max.y - 4.0f;
+                else east.x = gate_host.max.x - 4.0f;
+                int east_cell = nav_cell_at_world(to_nav, east);
+                if (!nav_cell_is_open(to_nav, east_cell)) {
+                    east_cell = nav_nearest_open_cell(to_nav, east_cell, 3);
+                }
+                if (east_cell >= 0) gate = nav_cell_center(to_nav, east_cell);
+            }
             if (count >= NAV_MAX_PATH) return false;
             points[count] = gate;
             out_floors[count] = flight->to_floor;
@@ -3044,6 +3060,17 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
             points[count] = flight->exit;
             out_floors[count] = flight->to_floor;
             count++;
+        }
+        Rect exit_host = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+        if (stair_entry_host_run(level, flight, &exit_host) &&
+            rect_contains(exit_host, flight->exit)) {
+            /* Only an exit on the gate run itself follows the east lane; a
+               reverse record lands on the sibling run and must keep it. */
+            if (flight_dir.x != 0.0f) {
+                points[count - 1].y = exit_host.max.y - 4.0f;
+            } else {
+                points[count - 1].x = exit_host.max.x - 4.0f;
+            }
         }
         int exit_cell = nav_cell_at_world(to_nav, points[count - 1]);
         if (!nav_cell_is_open(to_nav, exit_cell)) {
