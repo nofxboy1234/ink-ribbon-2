@@ -179,9 +179,11 @@ if int(last["floor"]) != want_floor:
     print(f"FAIL {tag}: the player ended on floor {int(last['floor'])}, "
           f"want {want_floor}")
     raise SystemExit(1)
-if abs(last["x"] - 332.0) > 0.01 or abs(last["y"] + 68.0) > 0.01:
+# The walk ends exactly on the double-clicked point, not a nav cell centre.
+want_x, want_y = (331.0, -69.4) if forward else (332.0, -68.8)
+if abs(last["x"] - want_x) > 0.01 or abs(last["y"] - want_y) > 0.01:
     print(f"FAIL {tag}: the player ended at ({last['x']:.3f}, "
-          f"{last['y']:.3f}), not the target cell (332.000, -68.000)")
+          f"{last['y']:.3f}), not the target ({want_x:.3f}, {want_y:.3f})")
     raise SystemExit(1)
 print(f"PASS {tag}: reached floor {want_floor}, final position "
       f"({last['x']:.3f}, {last['y']:.3f}), no snap")
@@ -214,9 +216,9 @@ run_case() {
 }
 
 failures=0
-echo "== 1F (332, -68.8) to 3F cell (332, -68) =="
+echo "== 1F (332, -68.8) to the 3F point (331, -69.4) =="
 run_case "forward" "forward" || failures=1
-echo "== 3F (331, -69.4) to 1F cell (332, -68) =="
+echo "== 3F (331, -69.4) to the 1F point (332, -68.8) =="
 run_case "reverse" "reverse" || failures=1
 if [ "$failures" -ne 0 ]; then
     echo "FAIL a cross-floor Link walk jumps the player or snaps its heading"

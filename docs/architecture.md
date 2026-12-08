@@ -160,23 +160,28 @@ sprite. The heading is kept. A handoff that moves the player starts the same
 smooth camera pan as C; a handoff that keeps the crossing point does not pan.
 The destination is chosen by the `from` state and the specific box, so a
 movement direction check rejects a sideways step or a walk out of the record. A
-handoff only fires when the path's current goal lies in that record's landing
-window: the handoff gate plus the clear landing just beyond it in the travel
-direction. A path crossing another record's window on its way to a same-floor
-target is ignored. When the player clicks inside a landing window,
-`stair_approach_cells` prepends the switchback approach, so a standalone
-click-to-walk traverses the intended record rather than reversing inside one
-run. For an upward gate the approach is the sibling run foot, the sibling top
-landing, and the gate run top; other records keep the single far-end approach.
-A cross-floor route plans the same approach, then appends the gate walk point on
-the new floor and routes the exit from there. A northbound crossing first clears
-the gate on the top landing and walks the sibling run down, so the descent turns
-over the switchback instead of cutting back through the divider. A southbound
-crossing walks straight down the gate run. The appended exit is snapped to the
-new floor's open cell and a clear straight leg is preferred when the line is
-open, so the walk does not zigzag between cell centres. If several windows
-overlap on a shared landing, the record whose run center is nearest the click
-wins. After a handoff an arrival lock survives until the player leaves every
+crossing fires whenever the player enters a gate while moving in that record's
+direction; the walk's goal no longer gates it, so a Link passed on the way to
+a target always switches the floor. An unplanned crossing keeps the player on
+the new floor and continues to the walk's existing destination when it is
+reachable there, instead of always walking out to the record exit. When the
+player clicks inside a landing window, `stair_approach_cells` inserts the
+switchback approach into the path, so a standalone click-to-walk traverses the
+intended record rather than reversing inside one run. The approach cells never
+become numbered waypoints, and the hover preview and the executed walk share
+`build_waypoint_path`, so they show the same line and both end exactly on the
+clicked point. For an upward gate the approach is the sibling run foot, the
+sibling top landing, and the gate run top; other records keep the single far-end
+approach. A cross-floor route plans the same approach, then appends the gate
+walk point on the new floor and routes the exit from there. A northbound
+crossing first clears the gate on the top landing and walks the sibling run
+down, so the descent turns over the switchback instead of cutting back through
+the divider. A southbound crossing walks straight down the gate run. A clear
+straight leg is preferred when the line is open, so the walk does not zigzag
+between cell centres. When the final target is on the stairwell itself (a tread
+or the mid landing), the last Link skips the exit walk and routes straight from
+the gate to the target. If several windows overlap on a shared landing, the
+record whose run center is nearest the click wins. After a handoff an arrival lock survives until the player leaves every
 handoff box, so a landing trigger cannot fire the opposite record immediately.
 The chain is 1F to 2F on A, then 2F to 3F on B, and the reverse records return
 through 3F, 2F, and 1F. Each floor walks the same clockwise U on the way up: up
@@ -189,13 +194,9 @@ annotation's red blocker appears and disappears with the rendered floor while
 
 A record's entry box, travel arrow, and `2F>3F` style label belong to its
 `from_floor`, so `draw_stair_flights_level` draws them only when the drawn floor
-matches `from_floor`. Its exit cross belongs to its `to_floor`, so that function
-draws the cross only when `to_floor` matches the drawn floor. The helper
-`draw_stair_flight_arrivals` scans every loaded floor for records whose
-`to_floor` is the floor being drawn and draws those crosses there. A floor
-therefore shows the boxes that start on it and the crosses that land on it, never
-an arrival on the wrong plan. The active floor and the onion floor use the same
-rule, and the onion call is skipped when the onion floor is the active floor.
+matches `from_floor`. The exit is the landing the walk stops on. It is not
+drawn as an arrival marker; the selected Link shows a small square handle on it
+so it stays draggable. The active floor and the onion floor use the same rule.
 
 The Link tool writes those records, and loaded files may still carry legacy
 half-landing records written by the removed Flight tool. One Link action joins
@@ -266,7 +267,7 @@ region is what lets the first placement click go inside a hybrid room built
 from several open line and rectangle shapes.
 
 A cross-floor target and its route are `Editor` state. `CrossTarget` holds a
-present flag, a floor, and a cell-centre point. `CrossRoute` holds an active
+present flag, a floor, and the exact clicked point. `CrossRoute` holds an active
 flag, an ordered `PlannedLink` list (`floor`, `index`, `exit_point`), and a
 cursor. The existing `player_path` carries the points, and the parallel
 `player_path_floor` array tags each point with its floor. Nothing is written to
@@ -278,8 +279,8 @@ takes each `stair_flight` record with `!from_mid && !to_mid` as a directed edge
 from the floor that stores it to its `to_floor`. A breadth-first search from
 `player_floor` to the target floor returns the fewest handoffs, and the chosen
 records are reversed into walk order. For each floor in that order the planner
-builds a scratch `NavGrid` (`route_nav`), routes from the player position or
-the previous exit through the Link's approach points, then through the handoff
+takes the floor's cached `NavGrid`, routes from the player position or the
+previous exit through the Link's approach points, then through the handoff
 box. For a south-facing entry at either end of a vertical run, the approach is
 the sibling run foot, the sibling top landing, and the entry run top landing,
 so the walk climbs one run and comes back down the other. Other entries keep
@@ -297,10 +298,20 @@ through `stair_switchback_via` on the sibling run's top landing before the
 exit, which keeps the descent on the physical switchback; a southbound
 crossing walks straight down the gate run. A clear straight leg is preferred
 when `nav_line_clear` accepts it, otherwise the leg is routed. The record exit
-is appended with the destination floor tag, the exit point is snapped to the
-new floor's open cell, and the next leg starts from it. The target point
-closes the list; a clear straight walk to it is preferred so the landing line
-stays exact.
+is appended with the destination floor tag and the next leg starts from it.
+The target point closes the list; a clear straight walk to it is preferred so
+the landing line stays exact. The walk ends exactly on the clicked point, not on the nearest cell
+centre. After planning, `smooth_route_pieces` rounds each contiguous same-floor
+piece with `nav_smooth_polyline`, the same quadratic arcs a single-floor walk
+uses, and remaps every planned exit index, so a cross-floor route is one smooth
+curve per floor.
+
+Nav grids are cached per floor. A build walks every wall and span, and the walk
+used to rebuild the destination grid twice at each Link handoff, which caused a
+visible stall. `cached_floor_nav` builds each loaded floor once with the player
+marker cleared, so the result depends only on geometry; a tab switch or a
+handoff copies the finished grid. A geometry edit invalidates only that floor's
+entry, and undo, redo, New, and Open clear the cache.
 
 `try_stair_transition` reads the planned Link at the cursor while a route is
 active. It matches the record against the player floor, the entry box, and the
@@ -314,10 +325,19 @@ the exit on the new floor. The view switches through
 every handoff. When the last point is reached, `update_player` clears the
 active route, keeps the target marker, and reports `Target reached`.
 
-Drawing filters both the path and the marker by floor. A segment draws only
-when both point tags equal the active floor, so no segment bridges two
-documents. The marker is a distinct amber diamond so it cannot be read as a
-numbered waypoint or a cyan or orange Link guide.
+`Space` pauses play mode. While paused the frame loop skips `update_player`,
+`update_stair_lock`, and `update_camera`, so the player, the cross-floor route,
+and the camera pan freeze; the path, path index, target, waypoints, and floor
+state are untouched, and canvas clicks are ignored. Pressing `Space` again
+resumes the same step; leaving play mode clears the pause.
+
+The path is one world-space line drawn from the player onward, independent of
+the point floor tags. It is clipped by the active floor's nav grid, so a run
+mouth blocker ends the line on one floor and the same line continues after the
+state changes; the first blocked segment stops the draw instead of resuming
+later. The marker still belongs to the player's floor and draws only there. It
+is a distinct amber diamond so it cannot be read as a numbered waypoint or the
+cyan Link guide.
 
 `OnionSkin` in `Level` stores the image path, show flag, opacity, move offset,
 scale, frozen fit rectangle, checked floor index, and floor opacity. The editor
@@ -384,7 +404,7 @@ endpoint and calls `level_move_vertex` on each drag step. A door stores a wall i
 follows its host wall and cannot be translated independently.
 
 Snap applies to initial tool placement, rectangle draws, Link boxes,
-reshaping, Link corner and stair edge resizes, landing cross drags, and label, stair,
+reshaping, Link corner and stair edge resizes, landing point drags, and label, stair,
 door, and group drags. New geometry uses `draw_snap_point`, which runs
 object targets first and the grid second; a continuing line uses
 `draw_snap_line_point` so only its free axis snaps and the run stays orthogonal.

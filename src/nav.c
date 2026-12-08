@@ -6,6 +6,20 @@
 
 #define NAV_SQRT2 1.41421356f
 
+/* Conservative early-out: when the wall span's bounding box is further than
+   pad from the edge's bounding box, no crossing or clearance test can fail. */
+static bool segment_bbox_near(Vec2 a, Vec2 b, Vec2 c, Vec2 d, float pad) {
+    float ex0 = fminf(a.x, b.x) - pad;
+    float ex1 = fmaxf(a.x, b.x) + pad;
+    float ey0 = fminf(a.y, b.y) - pad;
+    float ey1 = fmaxf(a.y, b.y) + pad;
+    float wx0 = fminf(c.x, d.x);
+    float wx1 = fmaxf(c.x, d.x);
+    float wy0 = fminf(c.y, d.y);
+    float wy1 = fmaxf(c.y, d.y);
+    return wx1 >= ex0 && wx0 <= ex1 && wy1 >= ey0 && wy0 <= ey1;
+}
+
 static bool segment_crosses(Vec2 a, Vec2 b, Vec2 c, Vec2 d) {
     Vec2 r = v2_sub(b, a);
     Vec2 s = v2_sub(d, c);
@@ -113,12 +127,144 @@ static int stair_rails(const Level* level, Vec2 seg[][2], int max) {
 }
 
 #define NAV_SPANS_PER_WALL 16
-
 typedef struct {
     int count;
     float t0[NAV_SPANS_PER_WALL];
     float t1[NAV_SPANS_PER_WALL];
 } NavWallSpans;
+
+/* Bound for the bucket index below. Each solid and radius-padded wall span
+   enters every nav bucket its box touches, plus two rails per stair run. */
+#define NAV_NEAR_MAX (NAV_MAX_CELLS * 4)
+
+typedef struct {
+    int next;
+    int wall; /* -1 for a stair rail */
+    int span;
+    bool padded;
+} NavNear;
+
+/* Wall spans sorted into nav buckets, so an edge only tests the spans within
+   the player radius of it. Without it every edge scanned every wall. */
+typedef struct {
+    int head[NAV_MAX_CELLS];
+    NavNear entries[NAV_NEAR_MAX];
+    int count;
+    bool full;
+} NavNearIndex;
+
+static int nav_bucket_x(const NavGrid* nav, float x) {
+    int bx = (int)floorf((x - nav->origin.x) / nav->cell);
+    if (bx < 0) bx = 0;
+    if (bx >= nav->cols) bx = nav->cols - 1;
+    return bx;
+}
+
+static int nav_bucket_y(const NavGrid* nav, float y) {
+    int by = (int)floorf((y - nav->origin.y) / nav->cell);
+    if (by < 0) by = 0;
+    if (by >= nav->rows) by = nav->rows - 1;
+    return by;
+}
+
+static void nav_near_add(NavNearIndex* idx, const NavGrid* nav, Vec2 a, Vec2 b,
+                         float pad, int wall, int span, bool padded) {
+    int x0 = nav_bucket_x(nav, fminf(a.x, b.x) - pad);
+    int x1 = nav_bucket_x(nav, fmaxf(a.x, b.x) + pad);
+    int y0 = nav_bucket_y(nav, fminf(a.y, b.y) - pad);
+    int y1 = nav_bucket_y(nav, fmaxf(a.y, b.y) + pad);
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            if (idx->count >= NAV_NEAR_MAX) {
+                idx->full = true;
+                return;
+            }
+            int slot = y * nav->cols + x;
+            idx->entries[idx->count] =
+                (NavNear){ idx->head[slot], wall, span, padded };
+            idx->head[slot] = idx->count++;
+        }
+    }
+}
+
+static void nav_near_build(NavNearIndex* idx, const NavGrid* nav,
+                           const Level* level, const NavWallSpans* spans,
+                           const NavWallSpans* solid_spans,
+                           const Vec2 rails[][2], int rail_count) {
+    int total = nav->cols * nav->rows;
+    for (int i = 0; i < total; i++) idx->head[i] = -1;
+    idx->count = 0;
+    idx->full = false;
+    for (int i = 0; i < level->wall_count; i++) {
+        const Wall* w = &level->walls[i];
+        for (int k = 0; k < solid_spans[i].count; k++) {
+            Vec2 a = segment_point(w->a, w->b, solid_spans[i].t0[k]);
+            Vec2 b = segment_point(w->a, w->b, solid_spans[i].t1[k]);
+            nav_near_add(idx, nav, a, b, 0.0f, i, k, false);
+        }
+        for (int k = 0; k < spans[i].count; k++) {
+            Vec2 a = segment_point(w->a, w->b, spans[i].t0[k]);
+            Vec2 b = segment_point(w->a, w->b, spans[i].t1[k]);
+            nav_near_add(idx, nav, a, b, nav->radius, i, k, true);
+        }
+    }
+    for (int r = 0; r < rail_count; r++) {
+        nav_near_add(idx, nav, rails[r][0], rails[r][1], nav->radius, -1, r,
+                     false);
+    }
+}
+
+static bool nav_edge_clear_near(const Level* level, const NavWallSpans* spans,
+                                const NavWallSpans* solid_spans,
+                                const Vec2 rails[][2], const NavNearIndex* idx,
+                                const NavGrid* nav, Vec2 a, Vec2 b,
+                                float radius) {
+    int x0 = nav_bucket_x(nav, fminf(a.x, b.x) - radius) - 1;
+    int x1 = nav_bucket_x(nav, fmaxf(a.x, b.x) + radius) + 1;
+    int y0 = nav_bucket_y(nav, fminf(a.y, b.y) - radius) - 1;
+    int y1 = nav_bucket_y(nav, fmaxf(a.y, b.y) + radius) + 1;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= nav->cols) x1 = nav->cols - 1;
+    if (y1 >= nav->rows) y1 = nav->rows - 1;
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            int slot = y * nav->cols + x;
+            for (int e = idx->head[slot]; e >= 0; e = idx->entries[e].next) {
+                const NavNear* near = &idx->entries[e];
+                if (near->wall < 0) {
+                    Vec2 c = rails[near->span][0];
+                    Vec2 d = rails[near->span][1];
+                    if (!segment_bbox_near(a, b, c, d, radius)) continue;
+                    if (segment_crosses(a, b, c, d)) return false;
+                    if (segment_distance(a, b, c, d) < radius - 0.001f) {
+                        return false;
+                    }
+                    continue;
+                }
+                const Wall* w = &level->walls[near->wall];
+                if (!near->padded) {
+                    Vec2 c = segment_point(w->a, w->b,
+                                           solid_spans[near->wall].t0[near->span]);
+                    Vec2 d = segment_point(w->a, w->b,
+                                           solid_spans[near->wall].t1[near->span]);
+                    if (!segment_bbox_near(a, b, c, d, 0.0f)) continue;
+                    if (segment_crosses(a, b, c, d)) return false;
+                } else {
+                    Vec2 c = segment_point(w->a, w->b,
+                                           spans[near->wall].t0[near->span]);
+                    Vec2 d = segment_point(w->a, w->b,
+                                           spans[near->wall].t1[near->span]);
+                    if (!segment_bbox_near(a, b, c, d, radius)) continue;
+                    if (segment_distance(a, b, c, d) < radius - 0.001f) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
 
 static bool edge_clear_of_walls(const Level* level, Vec2 a, Vec2 b,
                                 float radius) {
@@ -162,12 +308,16 @@ static bool point_clear_of_cached(const Level* level, const NavWallSpans* spans,
         for (int k = 0; k < spans[i].count; k++) {
             Vec2 a = segment_point(w->a, w->b, spans[i].t0[k]);
             Vec2 b = segment_point(w->a, w->b, spans[i].t1[k]);
+            if (!segment_bbox_near(p, p, a, b, radius)) continue;
             if (point_segment_dist(p, a, b) < radius) return false;
         }
     }
     Vec2 rails[LEVEL_MAX_STAIRS * 2][2];
     int rail_count = stair_rails(level, rails, LEVEL_MAX_STAIRS * 2);
     for (int i = 0; i < rail_count; i++) {
+        if (!segment_bbox_near(p, p, rails[i][0], rails[i][1], radius)) {
+            continue;
+        }
         if (point_segment_dist(p, rails[i][0], rails[i][1]) < radius) {
             return false;
         }
@@ -175,10 +325,9 @@ static bool point_clear_of_cached(const Level* level, const NavWallSpans* spans,
     return true;
 }
 
-static bool edge_clear_of_cached(const Level* level,
-                                 const NavWallSpans* spans,
-                                 const NavWallSpans* solid_spans, Vec2 a,
-                                 Vec2 b, float radius) {
+static bool edge_clear_full(const Level* level, const NavWallSpans* spans,
+                            const NavWallSpans* solid_spans, Vec2 a, Vec2 b,
+                            float radius) {
     for (int i = 0; i < level->wall_count; i++) {
         const Wall* w = &level->walls[i];
         /* Crossing uses the real door opening: the raw link may not slip
@@ -188,17 +337,22 @@ static bool edge_clear_of_cached(const Level* level,
         for (int k = 0; k < solid_spans[i].count; k++) {
             Vec2 c = segment_point(w->a, w->b, solid_spans[i].t0[k]);
             Vec2 d = segment_point(w->a, w->b, solid_spans[i].t1[k]);
+            if (!segment_bbox_near(a, b, c, d, 0.0f)) continue;
             if (segment_crosses(a, b, c, d)) return false;
         }
         for (int k = 0; k < spans[i].count; k++) {
             Vec2 c = segment_point(w->a, w->b, spans[i].t0[k]);
             Vec2 d = segment_point(w->a, w->b, spans[i].t1[k]);
+            if (!segment_bbox_near(a, b, c, d, radius)) continue;
             if (segment_distance(a, b, c, d) < radius - 0.001f) return false;
         }
     }
     Vec2 rails[LEVEL_MAX_STAIRS * 2][2];
     int rail_count = stair_rails(level, rails, LEVEL_MAX_STAIRS * 2);
     for (int i = 0; i < rail_count; i++) {
+        if (!segment_bbox_near(a, b, rails[i][0], rails[i][1], radius)) {
+            continue;
+        }
         if (segment_crosses(a, b, rails[i][0], rails[i][1])) return false;
         if (segment_distance(a, b, rails[i][0], rails[i][1]) <
             radius - 0.001f) {
@@ -206,6 +360,25 @@ static bool edge_clear_of_cached(const Level* level,
         }
     }
     return true;
+}
+
+/* Set for the duration of one nav_build call. The bucket index keeps an edge
+   test to the spans within the player radius of it; the full scan is only the
+   fallback when the bucket array filled up. */
+static const Vec2 (*nav_rail_segments)[2];
+static int nav_rail_segment_count;
+static const NavNearIndex* nav_near_index;
+static const NavGrid* nav_near_grid;
+
+static bool edge_clear_of_cached(const Level* level,
+                                 const NavWallSpans* spans,
+                                 const NavWallSpans* solid_spans, Vec2 a,
+                                 Vec2 b, float radius) {
+    if (!nav_near_index || nav_near_index->full) {
+        return edge_clear_full(level, spans, solid_spans, a, b, radius);
+    }
+    return nav_edge_clear_near(level, spans, solid_spans, nav_rail_segments,
+                               nav_near_index, nav_near_grid, a, b, radius);
 }
 
 bool nav_build(NavGrid* nav, const Level* level, float cell, float radius) {
@@ -267,6 +440,16 @@ bool nav_build(NavGrid* nav, const Level* level, float cell, float radius) {
             level, &level->walls[i], 0.0f, solid_spans[i].t0,
             solid_spans[i].t1, NAV_SPANS_PER_WALL);
     }
+
+    Vec2 rails[LEVEL_MAX_STAIRS * 2][2];
+    int rail_count = stair_rails(level, rails, LEVEL_MAX_STAIRS * 2);
+    static NavNearIndex near_index;
+    nav_near_build(&near_index, nav, level, spans, solid_spans, rails,
+                   rail_count);
+    nav_rail_segments = rails;
+    nav_rail_segment_count = rail_count;
+    nav_near_index = &near_index;
+    nav_near_grid = nav;
 
     Vec2 center[NAV_MAX_CELLS];
     static bool clear_cell[NAV_MAX_CELLS];
@@ -429,6 +612,10 @@ bool nav_build(NavGrid* nav, const Level* level, float cell, float radius) {
             nav->links[i] = links;
         }
     }
+    nav_near_index = NULL;
+    nav_near_grid = NULL;
+    nav_rail_segments = NULL;
+    nav_rail_segment_count = 0;
     nav->built = true;
     return true;
 }
@@ -572,6 +759,9 @@ bool nav_segment_clear_soft(const NavGrid* nav, Vec2 a, Vec2 b) {
     if (!nav || !nav->level) return false;
     return edge_clear_of_walls(nav->level, a, b, 0.75f);
 }
+
+static int round_polyline(const NavGrid* nav, const Vec2* filtered, int fn,
+                          const bool* door_flags, Vec2* out, int max);
 
 int nav_smooth_path(const NavGrid* nav, const int* cells, int count, Vec2* out,
                     int max) {
@@ -793,6 +983,17 @@ int nav_smooth_path(const NavGrid* nav, const int* cells, int count, Vec2* out,
         }
     }
 
+    return round_polyline(nav, filtered, fn, filtered_door, out, max);
+}
+
+/* Round the corners of a filtered open-cell polyline. A quadratic arc never
+   leaves the corner's own triangle, so it cannot loop or overshoot like a
+   spline. Start with the widest pleasant radius and shrink just that corner
+   until its arc stays clear of walls and open cells. door_flags marks points
+   that must not move (a door centre); it may be NULL. */
+static int round_polyline(const NavGrid* nav, const Vec2* filtered, int fn,
+                          const bool* door_flags, Vec2* out, int max) {
+    if (fn <= 0) return 0;
     /* Round each corner independently. A quadratic arc never leaves the
        corner's own triangle, so it cannot loop or overshoot like a spline.
        Start with the widest pleasant radius and shrink just that corner until
@@ -809,7 +1010,7 @@ int nav_smooth_path(const NavGrid* nav, const int* cells, int count, Vec2* out,
         if (l0 < 0.001f || l1 < 0.001f) continue;
         Vec2 d0 = v2_scale(v2_sub(cur, prev), 1.0f / l0);
         Vec2 d1 = v2_scale(v2_sub(next, cur), 1.0f / l1);
-        if (filtered_door[i]) {
+        if (door_flags && door_flags[i]) {
             if (v2_dist(cur, smooth[sn - 1]) > 0.02f) smooth[sn++] = cur;
             continue;
         }
@@ -875,6 +1076,24 @@ int nav_smooth_path(const NavGrid* nav, const int* cells, int count, Vec2* out,
     int take = sn < max ? sn : max;
     for (int i = 0; i < take; i++) out[i] = smooth[i];
     return take;
+}
+
+int nav_smooth_polyline(const NavGrid* nav, const Vec2* pts, int count,
+                        Vec2* out, int max) {
+    if (!nav || !pts || !out || count <= 0 || max <= 0) return 0;
+    Vec2 filtered[NAV_MAX_PATH];
+    int fn = 0;
+    for (int i = 0; i < count && fn < NAV_MAX_PATH; i++) {
+        if (fn == 0 || !v2_equal(pts[i], filtered[fn - 1], 0.01f)) {
+            filtered[fn++] = pts[i];
+        }
+    }
+    if (fn == 0) return 0;
+    if (fn == 1) {
+        out[0] = filtered[0];
+        return 1;
+    }
+    return round_polyline(nav, filtered, fn, NULL, out, max);
 }
 
 int nav_find_path(const NavGrid* nav, int start, int goal, int* out, int max) {

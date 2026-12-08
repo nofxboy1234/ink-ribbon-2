@@ -82,7 +82,6 @@ static const char* FLOOR_LABELS[FLOOR_MAX] = { "1F", "2F", "3F" };
 /* Dracula purple marks the live snap point while a tool draws. */
 #define SNAP_DOT_COL 0xbd93f9
 #define STAIR_FLIGHT_ENTRY_COL 0x8be9fd
-#define STAIR_FLIGHT_EXIT_COL 0xffb86c
 /* The Link tool answers a click within this many world units of a run end,
    and its handoff box is this deep along the run. */
 #define LINK_END_TOL 16.0f
@@ -447,9 +446,18 @@ struct Editor {
     /* Play-mode debugging reveals the editor-only stair flight guides. D
        toggles it while play mode is active. */
     bool play_debug;
+    /* Space freezes the player and any cross-floor route without clearing the
+       path, target, or waypoints. */
+    bool paused;
     bool player_place_pending;
     bool nav_ready;
     NavGrid nav;
+    /* Per-floor nav cache. Building a grid walks every wall, so a tab switch
+       or a Link handoff copies a built grid instead of rebuilding the map.
+       The cache is geometry-only: the player seed is cleared while building,
+       so it does not churn as the marker moves. Edits invalidate the floor. */
+    NavGrid floor_nav[FLOOR_MAX];
+    bool floor_nav_valid[FLOOR_MAX];
     Vec2 player_path[NAV_MAX_PATH];
     /* Parallel floor tag per player_path point, so a cross-floor route never
        draws or steps across a floor it has not reached. */
@@ -457,9 +465,6 @@ struct Editor {
     int player_path_count;
     CrossTarget cross_target;
     CrossRoute cross_route;
-    /* Scratch nav grid for the viewed floor and for each planned floor. The
-       live walk keeps using nav, which follows the player's floor. */
-    NavGrid route_nav;
     Vec2 player_waypoints[PLAYER_MAX_WAYPOINTS];
     unsigned player_waypoint_colors[PLAYER_MAX_WAYPOINTS];
     unsigned waypoint_rng;
@@ -550,8 +555,53 @@ static void set_status(Editor* e, bool error, const char* fmt, ...) {
     if (trace_player_on()) fprintf(stderr, "STATUS %s\n", e->status);
 }
 
-static void commit(Editor* e, const char* message) {
+static Level* level_for_floor(Editor* e, int floor);
+
+/* Build or reuse the nav grid for one loaded floor. The grid is cached because
+   a build walks every wall and span; switching floors or handing the player
+   through a Link only copies the finished grid. The player marker is cleared
+   for the build, so one cache entry serves every player position. */
+static NavGrid* cached_floor_nav(Editor* e, int floor) {
+    if (floor < 0 || floor >= FLOOR_MAX || floor >= e->floor_count) return NULL;
+    Level* level = level_for_floor(e, floor);
+    if (!level) return NULL;
+    if (!e->floor_nav_valid[floor]) {
+        bool player_present = level->player_present;
+        level->player_present = false;
+        bool ok = nav_build(&e->floor_nav[floor], level, NAV_CELL_SIZE,
+                            PLAYER_RADIUS);
+        level->player_present = player_present;
+        e->floor_nav_valid[floor] = ok;
+    }
+    if (!e->floor_nav_valid[floor]) return NULL;
+    /* The active Level lives in e->level and is swapped on a floor change, so
+       refresh the grid's document pointer before every use. */
+    e->floor_nav[floor].level = level;
+    return &e->floor_nav[floor];
+}
+
+/* Make e->nav match the active floor without rebuilding a cached grid. */
+static bool ensure_nav(Editor* e) {
+    if (e->nav_ready) return true;
+    const NavGrid* nav = cached_floor_nav(e, e->floor_index);
+    if (!nav) return false;
+    e->nav = *nav;
+    e->nav_ready = true;
+    return true;
+}
+
+static void invalidate_nav(Editor* e, int floor) {
+    if (floor >= 0 && floor < FLOOR_MAX) e->floor_nav_valid[floor] = false;
+    if (floor == e->floor_index) e->nav_ready = false;
+}
+
+static void invalidate_all_nav(Editor* e) {
+    for (int i = 0; i < FLOOR_MAX; i++) e->floor_nav_valid[i] = false;
     e->nav_ready = false;
+}
+
+static void commit(Editor* e, const char* message) {
+    invalidate_nav(e, e->floor_index);
     history_commit(&e->floor_history[e->floor_index], &e->level);
     if (message && message[0]) set_status(e, false, "%s", message);
 }
@@ -1832,6 +1882,7 @@ static void set_play_mode(Editor* e, bool on) {
     if (on) cancel_link_draft(e);
     e->play_mode = on;
     e->play_debug = false;
+    e->paused = false;
     e->player_place_pending = false;
     e->player_moving = false;
     e->player_pivot = false;
@@ -1845,8 +1896,13 @@ static void set_play_mode(Editor* e, bool on) {
     sel_clear(e);
     span_clear(e);
     if (on) {
-        e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
-                                 PLAYER_RADIUS);
+        /* Build every loaded floor once so a Link handoff later copies a
+           finished grid instead of rebuilding the map mid-walk. */
+        for (int i = 0; i < e->floor_count; i++) {
+            if (e->floor_loaded[i]) (void)cached_floor_nav(e, i);
+        }
+        e->nav_ready = false;
+        ensure_nav(e);
         if (e->level.player_present) {
             int cell = nav_cell_at_world(&e->nav, e->level.player_pos);
             int open = nav_nearest_open_cell(&e->nav, cell, 3);
@@ -1871,6 +1927,28 @@ static void set_play_mode(Editor* e, bool on) {
     }
 }
 
+/* The first smoothed point is the start cell's centre. When a walk begins
+   near a cell edge that centre can sit behind the player, and pivoting to it
+   first would turn the sprite the wrong way. Drop leading points the player
+   can already walk past, so the first step follows the route. */
+static int trim_path_start(Editor* e) {
+    int dropped = 0;
+    while (e->player_path_count > 1 &&
+           v2_dist(e->level.player_pos, e->player_path[0]) <= NAV_CELL_SIZE &&
+           !(e->player_waypoint_count > 0 &&
+             v2_dist(e->player_path[0], e->player_waypoints[0]) <= 0.1f) &&
+           nav_line_clear(&e->nav, e->level.player_pos,
+                          e->player_path[1])) {
+        for (int i = 1; i < e->player_path_count; i++) {
+            e->player_path[i - 1] = e->player_path[i];
+            e->player_path_floor[i - 1] = e->player_path_floor[i];
+        }
+        e->player_path_count--;
+        dropped++;
+    }
+    return dropped;
+}
+
 static bool start_player_path(Editor* e, const int* cells, int raw) {
     if (!e->level.player_present || raw <= 0) return false;
     int count = nav_smooth_path(&e->nav, cells, raw, e->player_path,
@@ -1880,8 +1958,9 @@ static bool start_player_path(Editor* e, const int* cells, int raw) {
     for (int i = 0; i < count; i++) {
         e->player_path_floor[i] = e->floor_index;
     }
+    (void)trim_path_start(e);
     e->player_path_index = 0;
-    while (e->player_path_index < count - 1 &&
+    while (e->player_path_index < e->player_path_count - 1 &&
            v2_dist(e->level.player_pos,
                    e->player_path[e->player_path_index]) < 0.75f) {
         e->player_path_index++;
@@ -1892,7 +1971,7 @@ static bool start_player_path(Editor* e, const int* cells, int raw) {
     Vec2 d = v2_sub(first, e->level.player_pos);
     float desired = atan2f(d.x, -d.y);
     float err = angle_delta(e->level.player_heading, desired);
-    e->player_pivot = fabsf(err) > 0.05f;
+    e->player_pivot = fabsf(err) > 0.35f;
     start_camera_pan_to_player(e);
     return true;
 }
@@ -1918,7 +1997,7 @@ static bool start_player_vec_path(Editor* e, const Vec2* pts, int count) {
     Vec2 d = v2_sub(first, e->level.player_pos);
     float desired = atan2f(d.x, -d.y);
     float err = angle_delta(e->level.player_heading, desired);
-    e->player_pivot = fabsf(err) > 0.05f;
+    e->player_pivot = fabsf(err) > 0.35f;
     start_camera_pan_to_player(e);
     return true;
 }
@@ -1930,10 +2009,7 @@ static void player_command(Editor* e, Vec2 world) {
                    FLOOR_LABELS[e->player_floor]);
         return;
     }
-    if (!e->nav_ready) {
-        e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
-                                 PLAYER_RADIUS);
-    }
+    ensure_nav(e);
     if (!e->nav_ready) {
         set_status(e, true, "No navigation grid for this level");
         return;
@@ -2213,7 +2289,8 @@ static int stair_route_approach_points(const Level* level,
    for, in walk order. The switchback U needs three points; other Links need
    one. Returns the count, or 0 when no Link matches or the player is already
    standing on the host run. */
-static int stair_approach_cells(const Editor* e, Vec2 goal, int* out, int max) {
+static int stair_approach_cells(const Editor* e, Vec2 from, Vec2 goal,
+                                int* out, int max) {
     if (max <= 0) return 0;
     const StairFlight* best = NULL;
     float best_lateral = FLT_MAX;
@@ -2237,7 +2314,7 @@ static int stair_approach_cells(const Editor* e, Vec2 goal, int* out, int max) {
     Rect run = { { 0, 0 }, { 0, 0 } };
     const Stairs* host = stair_entry_host_run(&e->level, best, &run);
     if (!host) return 0;
-    if (rect_contains(run, e->level.player_pos)) return 0;
+    if (rect_contains(run, from)) return 0;
 
     Vec2 points[3];
     int n = stair_route_approach_points(&e->level, best, points, 3);
@@ -2261,15 +2338,33 @@ static bool add_waypoint(Editor* e, int cell) {
         v2_dist(e->player_waypoints[e->player_waypoint_count - 1], p) < 0.01f) {
         return true;
     }
-    int approach[3];
-    int approach_count = stair_approach_cells(e, p, approach, 3);
-    for (int i = 0; i < approach_count; i++) {
-        if (approach[i] == cell) continue;
-        if (!add_waypoint_raw(e, approach[i])) return false;
-    }
     return add_waypoint_raw(e, cell);
 }
 
+/* Append one smoothed A* leg between two nav cells. */
+static bool append_nav_leg(const NavGrid* nav, int from, int to, Vec2* out,
+                           int* count, int max) {
+    int cells[NAV_MAX_PATH];
+    int raw = nav_find_path(nav, from, to, cells, NAV_MAX_PATH);
+    if (raw <= 0) return false;
+    Vec2 leg[NAV_MAX_PATH];
+    int leg_count = nav_smooth_path(nav, cells, raw, leg, NAV_MAX_PATH);
+    if (leg_count <= 0) return false;
+    for (int k = 0; k < leg_count; k++) {
+        Vec2 q = leg[k];
+        if (*count == 0 || v2_dist(out[*count - 1], q) > 0.01f) {
+            if (*count >= max) return false;
+            out[(*count)++] = q;
+        }
+    }
+    return true;
+}
+
+/* The route through every queued waypoint. A waypoint in a Link's landing
+   window gets the switchback approach cells in front of it, but those cells
+   stay internal: they never appear as numbered waypoints or split the path
+   colours. The same builder feeds the hover preview, so the preview and the
+   executed walk are the same line. */
 static int build_waypoint_path(Editor* e, int extra, Vec2* out, int max) {
     int n = 0;
     int from = nav_cell_at_world(&e->nav, e->level.player_pos);
@@ -2284,35 +2379,40 @@ static int build_waypoint_path(Editor* e, int extra, Vec2* out, int max) {
                      ? nav_cell_at_world(&e->nav, e->player_waypoints[i])
                      : extra;
         if (!nav_cell_is_open(&e->nav, to)) return 0;
-        int cells[NAV_MAX_PATH];
-        int raw = nav_find_path(&e->nav, from, to, cells, NAV_MAX_PATH);
-        if (raw <= 0) return 0;
-        Vec2 leg[NAV_MAX_PATH];
-        int leg_count = nav_smooth_path(&e->nav, cells, raw, leg,
-                                        NAV_MAX_PATH);
-        if (leg_count <= 0) return 0;
-        for (int k = 0; k < leg_count; k++) {
-            Vec2 q = leg[k];
-            if (n == 0 || v2_dist(out[n - 1], q) > 0.01f) {
-                if (n >= max) return 0;
-                out[n++] = q;
+        Vec2 to_world = nav_cell_center(&e->nav, to);
+        Vec2 from_world = n > 0 ? out[n - 1] : e->level.player_pos;
+        int approach[3];
+        int approach_count =
+            stair_approach_cells(e, from_world, to_world, approach, 3);
+        for (int a = 0; a < approach_count; a++) {
+            if (approach[a] == from || approach[a] == to) continue;
+            if (!append_nav_leg(&e->nav, from, approach[a], out, &n, max)) {
+                return 0;
             }
+            from = approach[a];
         }
+        if (!append_nav_leg(&e->nav, from, to, out, &n, max)) return 0;
         from = to;
     }
     return n;
 }
-static void execute_waypoints(Editor* e) {
+static void execute_waypoints(Editor* e, Vec2 exact) {
     if (!e->level.player_present || e->player_waypoint_count <= 0) {
         set_status(e, true, "No waypoints queued");
         return;
     }
     Vec2 pts[NAV_MAX_PATH];
     int n = build_waypoint_path(e, -1, pts, NAV_MAX_PATH);
+    /* End exactly on the double-clicked point instead of the cell centre. */
+    if (n > 0 && n < NAV_MAX_PATH &&
+        v2_dist(pts[n - 1], exact) > 0.01f) {
+        pts[n++] = exact;
+    }
     if (n <= 0 || !start_player_vec_path(e, pts, n)) {
         set_status(e, true, "No path through those waypoints");
         return;
     }
+    trim_path_start(e);
     int waypoints = e->player_waypoint_count;
     set_status(e, false, "Walking %d waypoint%s", waypoints,
                waypoints == 1 ? "" : "s");
@@ -2321,10 +2421,7 @@ static void execute_waypoints(Editor* e) {
 /* A target on a floor the player does not stand on. One click marks it and a
    double-click plans the Link chain and starts the walk. */
 static void cross_target_click(Editor* e, Vec2 world, bool double_click) {
-    if (!e->nav_ready) {
-        e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
-                                 PLAYER_RADIUS);
-    }
+    ensure_nav(e);
     if (!e->nav_ready) {
         set_status(e, true, "No navigation grid for this level");
         return;
@@ -2344,7 +2441,7 @@ static void cross_target_click(Editor* e, Vec2 world, bool double_click) {
     clear_cross_route(e);
     e->cross_target.present = true;
     e->cross_target.floor = e->floor_index;
-    e->cross_target.pos = nav_cell_center(&e->nav, cell);
+    e->cross_target.pos = world;
     if (double_click) {
         if (!start_cross_route(e)) {
             set_status(e, true, "No cross-floor route to that target");
@@ -2356,6 +2453,10 @@ static void cross_target_click(Editor* e, Vec2 world, bool double_click) {
 }
 
 static void player_click_play(Editor* e, Vec2 world, bool double_click) {
+    if (trace_player_on()) {
+        fprintf(stderr, "CLICK world=(%.3f,%.3f) double=%d\n", world.x, world.y,
+                double_click ? 1 : 0);
+    }
     if (e->player_floor >= 0 && e->player_floor != e->floor_index) {
         cross_target_click(e, world, double_click);
         return;
@@ -2367,10 +2468,7 @@ static void player_click_play(Editor* e, Vec2 world, bool double_click) {
     /* Back on the player's floor the target marker has no job; a click here
        returns to the queued-waypoint behaviour. */
     clear_cross_target(e);
-    if (!e->nav_ready) {
-        e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
-                                 PLAYER_RADIUS);
-    }
+    ensure_nav(e);
     int cell = nav_cell_at_world(&e->nav, world);
     if (!nav_cell_is_open(&e->nav, cell)) {
         set_status(e, true, "Click a walkable nav cell");
@@ -2387,7 +2485,7 @@ static void player_click_play(Editor* e, Vec2 world, bool double_click) {
                     nav_cell_center(&e->nav, cell)) > 0.01f) {
             if (!add_waypoint(e, cell)) return;
         }
-        execute_waypoints(e);
+        execute_waypoints(e, world);
         return;
     }
     add_waypoint(e, cell);
@@ -2404,10 +2502,7 @@ static void enforce_single_player(Editor* e, int keep_floor) {
 }
 
 static void place_player_click(Editor* e, Vec2 world) {
-    if (!e->nav_ready) {
-        e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
-                                 PLAYER_RADIUS);
-    }
+    ensure_nav(e);
     int cell = nav_cell_at_world(&e->nav, world);
     if (!nav_cell_is_open(&e->nav, cell)) {
         set_status(e, true, "Click a walkable nav cell");
@@ -2476,18 +2571,6 @@ static bool stair_goal_window(const StairFlight* flight, Vec2 goal) {
     float lateral = fabsf(rel.x * dir.y - rel.y * dir.x);
     return along > depth * 0.5f && along <= depth * 0.5f + 24.0f &&
            lateral <= width * 0.5f + 8.0f;
-}
-
-static bool stair_goal_allows(const Editor* e, const StairFlight* flight) {
-    Vec2 goal;
-    if (e->player_waypoint_count > 0) {
-        goal = e->player_waypoints[0];
-    } else if (e->player_path_count > 0) {
-        goal = e->player_path[e->player_path_count - 1];
-    } else {
-        return true;
-    }
-    return stair_goal_window(flight, goal);
 }
 
 static void clear_cross_route(Editor* e) {
@@ -2599,6 +2682,83 @@ static bool append_clear_leg(const NavGrid* nav, Vec2 from, Vec2 to, int floor,
     return true;
 }
 
+/* True when a point sits on the stairwell itself: a run or the space just
+   above its top, where the mid landing lives. A route that ends here should
+   go straight to the point instead of detouring through the floor landing. */
+static bool stair_point_in_well(const Level* level, Vec2 p) {
+    if (!level) return false;
+    for (int i = 0; i < level->stairs_count; i++) {
+        Rect r = level_stairs_rect(&level->stairs[i]);
+        r.min.x -= 4.0f;
+        r.max.x += 4.0f;
+        /* The mid landing sits just above the run tops; the floor landing
+           below the run feet is ordinary floor, not part of the well. */
+        r.min.y -= 24.0f;
+        if (rect_contains(r, p)) return true;
+    }
+    return false;
+}
+
+/* Round the corners of each contiguous same-floor piece of a planned route
+   with the same quadratic arcs a single-floor walk uses. The handoff points
+   sit on piece boundaries and stay put; each planned exit index is remapped to
+   its point in the smoothed path. */
+static void smooth_route_pieces(Editor* e, Vec2* points, int* floors,
+                                int* count, PlannedLink* links,
+                                int link_count) {
+    Vec2 out[NAV_MAX_PATH];
+    int out_floors[NAV_MAX_PATH];
+    int old_to_new[NAV_MAX_PATH];
+    for (int i = 0; i < NAV_MAX_PATH; i++) old_to_new[i] = -1;
+    int new_count = 0;
+    int start = 0;
+    while (start < *count) {
+        int end = start;
+        while (end + 1 < *count && floors[end + 1] == floors[start]) end++;
+        Vec2 smoothed[NAV_MAX_PATH];
+        int n = 0;
+        const NavGrid* nav = cached_floor_nav(e, floors[start]);
+        if (nav && end - start + 1 >= 3 && new_count < NAV_MAX_PATH) {
+            n = nav_smooth_polyline(nav, points + start, end - start + 1,
+                                    smoothed, NAV_MAX_PATH - new_count);
+            if (n < 2 || v2_dist(smoothed[0], points[start]) > 0.02f ||
+                v2_dist(smoothed[n - 1], points[end]) > 0.02f) {
+                n = 0;
+            }
+        }
+        if (n >= 2) {
+            old_to_new[start] = new_count;
+            for (int i = 0; i < n && new_count < NAV_MAX_PATH; i++) {
+                out[new_count] = smoothed[i];
+                out_floors[new_count] = floors[start];
+                new_count++;
+            }
+            old_to_new[end] = new_count - 1;
+        } else {
+            old_to_new[start] = new_count;
+            for (int i = start; i <= end && new_count < NAV_MAX_PATH; i++) {
+                out[new_count] = points[i];
+                out_floors[new_count] = floors[i];
+                new_count++;
+            }
+            old_to_new[end] = new_count - 1;
+        }
+        start = end + 1;
+    }
+    if (new_count <= 0) return;
+    for (int i = 0; i < new_count; i++) {
+        points[i] = out[i];
+        floors[i] = out_floors[i];
+    }
+    *count = new_count;
+    for (int i = 0; i < link_count; i++) {
+        int old = links[i].exit_point;
+        if (old >= 0 && old < NAV_MAX_PATH && old_to_new[old] >= 0) {
+            links[i].exit_point = old_to_new[old];
+        }
+    }
+}
+
 /* Breadth-first search over the full-floor Link records. Each edge is one
    record that starts on the floor holding it and ends on a loaded floor. The
    first record for an unvisited floor wins, so the chain is the fewest
@@ -2663,6 +2823,10 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
 
     Level* start_level = level_for_floor(e, start_floor);
     if (!start_level || !start_level->player_present) return false;
+    Level* target_level = level_for_floor(e, target_floor);
+    if (!target_level) return false;
+    bool target_in_well =
+        stair_point_in_well(target_level, e->cross_target.pos);
     Vec2 start = start_level->player_pos;
     int count = 0;
     for (int k = 0; k < chain_len; k++) {
@@ -2673,41 +2837,40 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
         if (index < 0 || index >= level->stair_flight_count) return false;
         const StairFlight* flight = &level->stair_flights[index];
         if (flight->from_mid || flight->to_mid) return false;
-        if (!nav_build(&e->route_nav, level, NAV_CELL_SIZE, PLAYER_RADIUS)) {
-            return false;
-        }
-        int start_cell = nav_cell_at_world(&e->route_nav, start);
-        if (!nav_cell_is_open(&e->route_nav, start_cell)) {
-            start_cell = nav_nearest_open_cell(&e->route_nav, start_cell, 3);
+        const NavGrid* nav = cached_floor_nav(e, from_floor);
+        if (!nav) return false;
+        int start_cell = nav_cell_at_world(nav, start);
+        if (!nav_cell_is_open(nav, start_cell)) {
+            start_cell = nav_nearest_open_cell(nav, start_cell, 3);
         }
         /* The appended exit sits on the linked run end, which can be a cell
            edge. Walk to the open cell centre instead of overshooting the exit
            and stepping back inside. */
         if (k > 0 && count > 0 && start_cell >= 0) {
-            points[count - 1] = nav_cell_center(&e->route_nav, start_cell);
+            points[count - 1] = nav_cell_center(nav, start_cell);
         }
-        int goal_cell = stair_entry_goal_cell(&e->route_nav, flight);
+        int goal_cell = stair_entry_goal_cell(nav, flight);
         if (start_cell < 0 || goal_cell < 0) return false;
         Vec2 approaches[3];
         int approach_count =
             stair_route_approach_points(level, flight, approaches, 3);
         for (int a = 0; a < approach_count; a++) {
-            int approach_cell = nav_cell_at_world(&e->route_nav, approaches[a]);
-            if (!nav_cell_is_open(&e->route_nav, approach_cell)) {
+            int approach_cell = nav_cell_at_world(nav, approaches[a]);
+            if (!nav_cell_is_open(nav, approach_cell)) {
                 approach_cell =
-                    nav_nearest_open_cell(&e->route_nav, approach_cell, 3);
+                    nav_nearest_open_cell(nav, approach_cell, 3);
             }
             if (approach_cell < 0 || approach_cell == start_cell ||
                 approach_cell == goal_cell) {
                 continue;
             }
-            if (!append_route_leg(&e->route_nav, start_cell, approach_cell,
+            if (!append_route_leg(nav, start_cell, approach_cell,
                                   from_floor, points, out_floors, &count)) {
                 return false;
             }
             start_cell = approach_cell;
         }
-        if (!append_route_leg(&e->route_nav, start_cell, goal_cell, from_floor,
+        if (!append_route_leg(nav, start_cell, goal_cell, from_floor,
                               points, out_floors, &count)) {
             return false;
         }
@@ -2718,11 +2881,8 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
            landing and down the sibling run; appending the exit directly would
            cut back through the divider. */
         links[k] = (PlannedLink){ from_floor, index, count - 1 };
-        Level* to_level = level_for_floor(e, flight->to_floor);
-        if (!to_level) return false;
-        if (!nav_build(&e->route_nav, to_level, NAV_CELL_SIZE, PLAYER_RADIUS)) {
-            return false;
-        }
+        const NavGrid* to_nav = cached_floor_nav(e, flight->to_floor);
+        if (!to_nav) return false;
         Vec2 walk = points[count - 1];
         Vec2 gate = v2(0.0f, 0.0f);
         if (stair_switcher_walk_point(level, flight, &gate)) {
@@ -2733,20 +2893,27 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
             count++;
             walk = gate;
         }
+        if (target_in_well && k == chain_len - 1) {
+            /* The destination is on the stairwell itself. Continue from the
+               gate straight to it; walking out to the record exit first would
+               touch the landing and then climb back onto the stairs. */
+            start = walk;
+            continue;
+        }
         Vec2 via = v2(0.0f, 0.0f);
         if (stair_switchback_via(level, flight, &via)) {
-            if (!append_clear_leg(&e->route_nav, walk, via, flight->to_floor,
+            if (!append_clear_leg(to_nav, walk, via, flight->to_floor,
                                   points, out_floors, &count) &&
-                !append_route_leg_points(&e->route_nav, walk, via,
+                !append_route_leg_points(to_nav, walk, via,
                                          flight->to_floor, points, out_floors,
                                          &count)) {
                 return false;
             }
             walk = via;
         }
-        if (!append_clear_leg(&e->route_nav, walk, flight->exit,
+        if (!append_clear_leg(to_nav, walk, flight->exit,
                               flight->to_floor, points, out_floors, &count) &&
-            !append_route_leg_points(&e->route_nav, walk, flight->exit,
+            !append_route_leg_points(to_nav, walk, flight->exit,
                                      flight->to_floor, points, out_floors,
                                      &count)) {
             return false;
@@ -2760,26 +2927,23 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
         start = flight->exit;
     }
 
-    Level* target_level = level_for_floor(e, target_floor);
-    if (!target_level) return false;
-    if (!nav_build(&e->route_nav, target_level, NAV_CELL_SIZE, PLAYER_RADIUS)) {
-        return false;
+    const NavGrid* target_nav = cached_floor_nav(e, target_floor);
+    if (!target_nav) return false;
+    int start_cell = nav_cell_at_world(target_nav, start);
+    if (!nav_cell_is_open(target_nav, start_cell)) {
+        start_cell = nav_nearest_open_cell(target_nav, start_cell, 3);
     }
-    int start_cell = nav_cell_at_world(&e->route_nav, start);
-    if (!nav_cell_is_open(&e->route_nav, start_cell)) {
-        start_cell = nav_nearest_open_cell(&e->route_nav, start_cell, 3);
-    }
-    int goal_cell = nav_cell_at_world(&e->route_nav, e->cross_target.pos);
-    if (!nav_cell_is_open(&e->route_nav, goal_cell)) {
-        goal_cell = nav_nearest_open_cell(&e->route_nav, goal_cell, 3);
+    int goal_cell = nav_cell_at_world(target_nav, e->cross_target.pos);
+    if (!nav_cell_is_open(target_nav, goal_cell)) {
+        goal_cell = nav_nearest_open_cell(target_nav, goal_cell, 3);
     }
     if (start_cell < 0 || goal_cell < 0) return false;
     if (goal_cell != start_cell) {
         /* A straight walk from the landing keeps the target line exact when
            nothing blocks it; otherwise route the grid as usual. */
-        if (!append_clear_leg(&e->route_nav, start, e->cross_target.pos,
+        if (!append_clear_leg(target_nav, start, e->cross_target.pos,
                               target_floor, points, out_floors, &count) &&
-            !append_route_leg(&e->route_nav, start_cell, goal_cell,
+            !append_route_leg(target_nav, start_cell, goal_cell,
                               target_floor, points, out_floors, &count)) {
             return false;
         }
@@ -2792,6 +2956,7 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
         count++;
     }
 
+    smooth_route_pieces(e, points, out_floors, &count, links, chain_len);
     *out_link_count = chain_len;
     *out_count = count;
     return true;
@@ -2817,6 +2982,23 @@ static bool start_cross_route(Editor* e) {
     if (!start_player_vec_path(e, points, count)) return false;
     for (int i = 0; i < e->player_path_count; i++) {
         e->player_path_floor[i] = floors[i];
+    }
+    /* Drop leading points the player can already walk past, then keep the
+       planned points, floor tags, and Link indices aligned with that start. */
+    int dropped = trim_path_start(e);
+    if (dropped > 0) {
+        count = e->player_path_count;
+        for (int i = 0; i < count; i++) {
+            points[i] = e->player_path[i];
+            floors[i] = e->player_path_floor[i];
+        }
+        for (int i = 0; i < link_count; i++) {
+            if (links[i].exit_point >= dropped) {
+                links[i].exit_point -= dropped;
+            } else {
+                links[i].exit_point = 0;
+            }
+        }
     }
     clear_waypoints(e);
     e->cross_route.active = true;
@@ -2903,7 +3085,6 @@ static bool try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
                                          from, to);
         if (hit < 0) return false;
         flight = &source->stair_flights[hit];
-        if (!stair_goal_allows(e, flight)) return false;
     }
     Level* dest = level_for_floor(e, flight->to_floor);
     if (!dest) return false;
@@ -2965,8 +3146,7 @@ static bool try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
                 return false;
             }
         }
-        e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
-                                 PLAYER_RADIUS);
+        ensure_nav(e);
     }
 
     /* A landing away from the crossing point moves the player, so follow it
@@ -2992,43 +3172,71 @@ static bool try_stair_transition(Editor* e, Level* source, Vec2 from, Vec2 to) {
         return true;
     }
     if (walk_out) {
-        /* An unplanned crossing still walks out of the gate instead of
-           teleporting to the record exit. The descent first clears the gate on
-           the top landing, so the loop goes over the top and down the sibling
-           run. */
+        /* An unplanned crossing walks out of the gate on the new floor. When
+           the walk already had a destination, keep walking to that exact point
+           instead of the record exit, so a target on the stairs or a mid
+           landing is reached directly. */
+        Vec2 goal = v2(0.0f, 0.0f);
+        bool goal_ok = false;
+        if (e->player_path_count > 0) {
+            goal = e->player_path[e->player_path_count - 1];
+            int cell = nav_cell_at_world(&e->nav, goal);
+            if (!nav_cell_is_open(&e->nav, cell)) {
+                cell = nav_nearest_open_cell(&e->nav, cell, 3);
+            }
+            goal_ok = cell >= 0 && nav_cell_is_open(&e->nav, cell);
+        }
+        if (!goal_ok) goal = exit;
+
         int count = 0;
         e->player_path[count] = to;
         e->player_path_floor[count] = to_floor;
         count++;
         Vec2 walk = to;
-        bool leg_ok = true;
-        if (has_gate) {
+        if (has_gate && count < NAV_MAX_PATH) {
             e->player_path[count] = gate;
             e->player_path_floor[count] = to_floor;
             count++;
             walk = gate;
         }
-        if (has_via) {
-            leg_ok = append_clear_leg(&e->nav, walk, via, to_floor,
+        bool leg_ok = true;
+        if (goal_ok) {
+            leg_ok = append_clear_leg(&e->nav, walk, goal, to_floor,
                                       e->player_path, e->player_path_floor,
                                       &count) ||
-                     append_route_leg_points(&e->nav, walk, via, to_floor,
+                     append_route_leg_points(&e->nav, walk, goal, to_floor,
                                              e->player_path,
                                              e->player_path_floor, &count);
-            walk = via;
-        }
-        if (leg_ok) {
-            leg_ok = append_clear_leg(&e->nav, walk, exit, to_floor,
-                                      e->player_path, e->player_path_floor,
-                                      &count) ||
-                     append_route_leg_points(&e->nav, walk, exit, to_floor,
-                                             e->player_path,
-                                             e->player_path_floor, &count);
-        }
-        if (leg_ok &&
-            (count == 0 ||
-             v2_dist(e->player_path[count - 1], exit) > 0.01f)) {
-            if (count < NAV_MAX_PATH) {
+            if (leg_ok && (count == 0 ||
+                           v2_dist(e->player_path[count - 1], goal) > 0.01f) &&
+                count < NAV_MAX_PATH) {
+                e->player_path[count] = goal;
+                e->player_path_floor[count] = to_floor;
+                count++;
+            }
+        } else {
+            if (has_via) {
+                leg_ok = append_clear_leg(&e->nav, walk, via, to_floor,
+                                          e->player_path,
+                                          e->player_path_floor, &count) ||
+                         append_route_leg_points(&e->nav, walk, via, to_floor,
+                                                 e->player_path,
+                                                 e->player_path_floor,
+                                                 &count);
+                walk = via;
+            }
+            if (leg_ok) {
+                leg_ok = append_clear_leg(&e->nav, walk, exit, to_floor,
+                                          e->player_path,
+                                          e->player_path_floor, &count) ||
+                         append_route_leg_points(&e->nav, walk, exit,
+                                                 to_floor, e->player_path,
+                                                 e->player_path_floor,
+                                                 &count);
+            }
+            if (leg_ok && (count == 0 ||
+                           v2_dist(e->player_path[count - 1], exit) > 0.01f) &&
+                count < NAV_MAX_PATH) {
                 e->player_path[count] = exit;
                 e->player_path_floor[count] = to_floor;
                 count++;
@@ -3084,6 +3292,11 @@ static void update_stair_lock(Editor* e) {
 static void update_waypoint_progress(Editor* e, Level* level) {
     while (e->player_waypoint_count > 0 &&
            v2_dist(level->player_pos, e->player_waypoints[0]) < 1.2f) {
+        if (trace_player_on()) {
+            fprintf(stderr, "WAYPOINT pop (%.3f,%.3f) left=%d\n",
+                    e->player_waypoints[0].x, e->player_waypoints[0].y,
+                    e->player_waypoint_count - 1);
+        }
         for (int i = 1; i < e->player_waypoint_count; i++) {
             e->player_waypoints[i - 1] = e->player_waypoints[i];
             e->player_waypoint_colors[i - 1] =
@@ -3290,8 +3503,13 @@ static void update_player_preview(Editor* e) {
         return;
     }
     int start_cell = nav_cell_at_world(&e->nav, e->level.player_pos);
+    bool exact_same =
+        extra < 0 ||
+        (e->preview_count > 0 &&
+         v2_dist(e->preview_path[e->preview_count - 1], e->cursor_world) <
+             0.5f);
     if (start_cell == e->preview_start && extra == e->preview_goal &&
-        e->player_waypoint_count == e->preview_wp_count &&
+        e->player_waypoint_count == e->preview_wp_count && exact_same &&
         e->preview_count > 0) {
         return;
     }
@@ -3299,6 +3517,12 @@ static void update_player_preview(Editor* e) {
     if (n <= 0) {
         e->preview_count = 0;
         return;
+    }
+    /* The walk ends exactly on the double-clicked point, so the preview ends
+       on the exact hovered point too, not the cell centre. */
+    if (extra >= 0 && e->cursor_valid && n < NAV_MAX_PATH &&
+        v2_dist(e->preview_path[n - 1], e->cursor_world) > 0.01f) {
+        e->preview_path[n++] = e->cursor_world;
     }
     e->preview_start = start_cell;
     e->preview_goal = extra;
@@ -3581,7 +3805,7 @@ static void do_undo(Editor* e) {
     LevelCounts before = level_counts(&e->level);
     cancel_gesture(e);
     history_undo(&e->floor_history[e->floor_index], &e->level);
-    e->nav_ready = false;
+    invalidate_nav(e, e->floor_index);
     sel_after_history(e, before);
     span_clear(e);
     e->label_buf_ready = false;
@@ -3594,7 +3818,7 @@ static void do_redo(Editor* e) {
     LevelCounts before = level_counts(&e->level);
     cancel_gesture(e);
     history_redo(&e->floor_history[e->floor_index], &e->level);
-    e->nav_ready = false;
+    invalidate_nav(e, e->floor_index);
     sel_after_history(e, before);
     span_clear(e);
     e->label_buf_ready = false;
@@ -3603,8 +3827,9 @@ static void do_redo(Editor* e) {
 
 static void reset_player_runtime(Editor* e) {
     e->play_mode = false;
+    e->paused = false;
     e->player_place_pending = false;
-    e->nav_ready = false;
+    invalidate_all_nav(e);
     e->player_moving = false;
     e->player_pivot = false;
     e->player_path_count = 0;
@@ -3902,13 +4127,19 @@ static void draw_stairs(const Editor* e) {
     draw_stairs_level(e, &e->level, 1.0f);
 }
 
-static void draw_flight_cross(const Editor* e, Vec2 at, ImU32 col) {
+/* The selected Link shows a small square on its landing point so the exit
+   stays draggable. Unselected Links draw no marker there. */
+static void draw_flight_exit_handle(const Editor* e, Vec2 at, ImU32 col) {
     ImVec2 p = world_to_screen(e, at);
-    float cross = clampf(4.0f * e->camera.zoom, 4.0f, 10.0f);
-    ImDrawList_AddLineEx(igGetWindowDrawList(), (ImVec2){ p.x - cross, p.y },
-                         (ImVec2){ p.x + cross, p.y }, col, 1.5f, 0);
-    ImDrawList_AddLineEx(igGetWindowDrawList(), (ImVec2){ p.x, p.y - cross },
-                         (ImVec2){ p.x, p.y + cross }, col, 1.5f, 0);
+    float half = clampf(3.0f * e->camera.zoom, 3.0f, 6.0f);
+    ImU32 dark = col32(0x1a1c20);
+    ImDrawList_AddRectFilled(
+        igGetWindowDrawList(),
+        (ImVec2){ p.x - half - 1.0f, p.y - half - 1.0f },
+        (ImVec2){ p.x + half + 1.0f, p.y + half + 1.0f }, dark);
+    ImDrawList_AddRectFilled(igGetWindowDrawList(),
+                             (ImVec2){ p.x - half, p.y - half },
+                             (ImVec2){ p.x + half, p.y + half }, col);
 }
 
 /* A stair flight is an authoring guide. Its entry box, travel arrow, and
@@ -3922,7 +4153,6 @@ static void draw_stair_flights_level(const Editor* e, const Level* level,
     ImDrawList* dl = igGetWindowDrawList();
     unsigned alpha = (unsigned)(255.0f * alpha_scale + 0.5f);
     ImU32 entry_col = col32a(STAIR_FLIGHT_ENTRY_COL, alpha);
-    ImU32 exit_col = col32a(STAIR_FLIGHT_EXIT_COL, alpha);
     float font_size = clampf(11.0f * e->camera.zoom, 9.0f, 20.0f);
     for (int i = 0; i < level->stair_flight_count; i++) {
         const StairFlight* f = &level->stair_flights[i];
@@ -3959,29 +4189,6 @@ static void draw_stair_flights_level(const Editor* e, const Level* level,
         ImVec2 text_pos = { center.x - text_size.x * 0.5f, label_y };
         ImDrawList_AddTextImFontPtrEx(dl, igGetFont(), font_size, text_pos,
                                       entry_col, label, NULL, 0.0f, NULL);
-        if (f->to_floor == floor) draw_flight_cross(e, f->exit, exit_col);
-    }
-}
-
-/* The orange cross marks the landing on a record's to_floor. Each floor draws
-   the crosses of every loaded record that lands there, including records that
-   start on another floor, so the guide never draws an arrival on the wrong
-   plan. */
-static void draw_stair_flight_arrivals(const Editor* e, int floor,
-                                       float alpha_scale) {
-    if (e->play_mode && !e->play_debug) return;
-    ImU32 col = col32a(STAIR_FLIGHT_EXIT_COL,
-                       (unsigned)(255.0f * alpha_scale + 0.5f));
-    for (int f = 0; f < e->floor_count; f++) {
-        if (f != e->floor_index && !e->floor_loaded[f]) continue;
-        const Level* level = f == e->floor_index ? &e->level
-                                                 : &e->floor_levels[f];
-        for (int i = 0; i < level->stair_flight_count; i++) {
-            const StairFlight* flight = &level->stair_flights[i];
-            if (flight->to_floor == floor) {
-                draw_flight_cross(e, flight->exit, col);
-            }
-        }
     }
 }
 
@@ -4244,7 +4451,6 @@ static void draw_onion_skin(const Editor* e) {
     draw_stairs_level(e, level, alpha);
     draw_stair_flights_level(e, level, e->onion_floor, alpha);
     if (e->onion_floor != e->floor_index) {
-        draw_stair_flight_arrivals(e, e->onion_floor, alpha);
     }
     draw_walls_level(e, level, alpha);
     draw_doors_level(e, level, alpha);
@@ -4255,10 +4461,7 @@ static void draw_onion_skin(const Editor* e) {
    fill and cyan borders; solid cells stay empty. */
 static void draw_nav_cells(Editor* e) {
     if (!e->show_nav_cells || e->play_mode) return;
-    if (!e->nav_ready) {
-        e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
-                                 PLAYER_RADIUS);
-    }
+    ensure_nav(e);
     if (!e->nav_ready) return;
     ImDrawList* dl = igGetWindowDrawList();
     float half = e->nav.cell * 0.5f;
@@ -4324,54 +4527,64 @@ static void draw_waypoints(const Editor* e) {
 
 /* Screen points plus the floor each one belongs to. A floor change splits the
    polyline instead of bridging two documents. */
-static int append_draw_point(ImVec2* pts, int* floors, int count, ImVec2 p,
-                             int floor, float min_px) {
-    if (count > 0 && floors[count - 1] == floor) {
+static int append_draw_point(ImVec2* pts, Vec2* world, int count, ImVec2 p,
+                             Vec2 w, float min_px) {
+    if (count > 0) {
         float dx = p.x - pts[count - 1].x;
         float dy = p.y - pts[count - 1].y;
         if (dx * dx + dy * dy < min_px * min_px) return count;
     }
     pts[count] = p;
-    floors[count] = floor;
+    world[count] = w;
     return count + 1;
 }
 
 static void draw_player_path(const Editor* e) {
     if (!e->play_mode) return;
+    if (!e->level.player_present || e->player_floor != e->floor_index) return;
     ImVec2 pts[NAV_MAX_PATH + 2];
-    int floors[NAV_MAX_PATH + 2];
+    Vec2 world[NAV_MAX_PATH + 2];
     int count = 0;
     const float min_px = 3.0f;
-    bool player_here = e->level.player_present &&
-                       e->player_floor == e->floor_index;
     if (e->player_moving && e->player_path_count > 0) {
-        if (player_here) {
-            count = append_draw_point(pts, floors, count,
-                                      world_to_screen(e, e->level.player_pos),
-                                      e->floor_index, min_px);
-        }
-        for (int i = e->player_path_index; i < e->player_path_count; i++) {
-            count = append_draw_point(pts, floors, count,
-                                      world_to_screen(e, e->player_path[i]),
-                                      e->player_path_floor[i], min_px);
-        }
-    } else if (!e->player_moving && e->preview_count > 0 && player_here) {
-        count = append_draw_point(pts, floors, count,
+        count = append_draw_point(pts, world, count,
                                   world_to_screen(e, e->level.player_pos),
-                                  e->floor_index, min_px);
+                                  e->level.player_pos, min_px);
+        for (int i = e->player_path_index; i < e->player_path_count; i++) {
+            count = append_draw_point(pts, world, count,
+                                      world_to_screen(e, e->player_path[i]),
+                                      e->player_path[i], min_px);
+        }
+    } else if (!e->player_moving && e->preview_count > 0) {
+        count = append_draw_point(pts, world, count,
+                                  world_to_screen(e, e->level.player_pos),
+                                  e->level.player_pos, min_px);
         for (int i = 0; i < e->preview_count; i++) {
-            count = append_draw_point(pts, floors, count,
+            count = append_draw_point(pts, world, count,
                                       world_to_screen(e, e->preview_path[i]),
-                                      e->floor_index, min_px);
+                                      e->preview_path[i], min_px);
         }
     }
     if (count < 2) return;
+
+    /* The route is one world-space line across the stairwell. Draw it as far
+       as the active floor allows: the first segment that crosses a wall (the
+       blocker at a run mouth) or leaves the floor's grid stops the line, and
+       the line continues as the floor state changes. */
+    int draw_end = count;
+    for (int i = 1; i < count; i++) {
+        if (!nav_line_clear(&e->nav, world[i - 1], world[i])) {
+            draw_end = i;
+            break;
+        }
+    }
+    if (draw_end < 2) return;
 
     /* Tag each point with the waypoint whose leg it belongs to. A leg ends at
        its waypoint, so the segment feeding that square takes its colour. */
     int target[NAV_MAX_PATH + 2];
     int wp = 0;
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i < draw_end; i++) {
         target[i] = wp < e->player_waypoint_count ? wp : -1;
         if (wp < e->player_waypoint_count) {
             ImVec2 marker =
@@ -4383,15 +4596,26 @@ static void draw_player_path(const Editor* e) {
     ImDrawList* dl = igGetWindowDrawList();
     ImDrawFlags flags = dl->Flags;
     dl->Flags &= ~ImDrawListFlags_AntiAliasedLines;
-    for (int i = 1; i < count; i++) {
-        if (floors[i - 1] != floors[i] || floors[i] != e->floor_index) continue;
-        unsigned rgb = target[i] >= 0
-                           ? e->player_waypoint_colors[target[i]]
-                           : 0x7df0aa;
-        ImDrawList_AddLineEx(dl, pts[i - 1], pts[i], col32a(rgb, 65), 5.0f, 0);
-        ImDrawList_AddLineEx(dl, pts[i - 1], pts[i], col32a(rgb, 220), 2.0f, 0);
-        ImDrawList_AddCircleFilled(dl, pts[i - 1], 1.0f, col32a(rgb, 220), 0);
-        ImDrawList_AddCircleFilled(dl, pts[i], 1.0f, col32a(rgb, 220), 0);
+    /* Draw one polyline per colour run. The smoothed route is dense, so a
+       segment-at-a-time draw would push thousands of primitives a frame. */
+    int start = 0;
+    while (start < draw_end) {
+        int first_segment = start + 1;
+        if (first_segment >= draw_end) break;
+        int color_id = target[first_segment];
+        int run_end = first_segment;
+        while (run_end + 1 < draw_end &&
+               target[run_end + 1] == color_id) {
+            run_end++;
+        }
+        unsigned rgb = color_id >= 0 ? e->player_waypoint_colors[color_id]
+                                     : 0x7df0aa;
+        int points_in_run = run_end - start + 1;
+        ImDrawList_AddPolyline(dl, pts + start, points_in_run,
+                               col32a(rgb, 65), 5.0f, 0);
+        ImDrawList_AddPolyline(dl, pts + start, points_in_run,
+                               col32a(rgb, 220), 2.0f, 0);
+        start = run_end;
     }
     dl->Flags = flags;
 }
@@ -4611,7 +4835,7 @@ static void draw_selection_object(const Editor* e, SelKind kind, int index, bool
             pmax.x += 3.0f; pmax.y += 3.0f;
             if (primary) draw_selection_handles(dl, pmin, pmax);
             else ImDrawList_AddRectEx(dl, pmin, pmax, col, 0.0f, 2.0f, 0);
-            draw_flight_cross(e, f->exit, col);
+            draw_flight_exit_handle(e, f->exit, col);
             break;
         }
         case SEL_WALL:
@@ -6656,6 +6880,10 @@ static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
 
     if (hovered && igIsMouseClicked(0) && !e->pan_active) {
         if (e->play_mode) {
+            if (e->paused) {
+                set_status(e, false, "Paused; press Space to resume");
+                return;
+            }
             player_click_play(e, world, igIsMouseDoubleClicked(0) != 0);
             return;
         }
@@ -6841,7 +7069,6 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     draw_walls(e);
     draw_doors(e);
     draw_stair_flights_level(e, &e->level, e->floor_index, 1.0f);
-    draw_stair_flight_arrivals(e, e->floor_index, 1.0f);
     draw_spans(e);
     draw_vertex_handles(e);
     if (e->tool == TOOL_DOOR && e->cursor_valid && !gesture_active(e)) {
@@ -7204,7 +7431,7 @@ static void draw_left_panel(Editor* e) {
             e->follow_player = false;
             set_status(e, false, "Player removed");
         }
-        small_note("Click to add waypoints; double-click to walk. C recenters at the current zoom.");
+        small_note("Click to add waypoints; double-click to walk. Space pauses and resumes. C recenters at the current zoom.");
     } else if (e->player_place_pending) {
         if (igButtonEx("Cancel placement", (ImVec2){ -FLT_MIN, 24.0f })) {
             e->player_place_pending = false;
@@ -7213,8 +7440,8 @@ static void draw_left_panel(Editor* e) {
         small_note("Click a walkable nav cell to place the player.");
     } else {
         if (igButtonEx("Place player", (ImVec2){ -FLT_MIN, 24.0f })) {
-            e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
-                                     PLAYER_RADIUS);
+            e->nav_ready = false;
+            ensure_nav(e);
             e->player_place_pending = true;
             set_status(e, e->nav_ready,
                        e->nav_ready
@@ -7608,7 +7835,7 @@ static void draw_inspector(Editor* e) {
         igTextDisabled("Esc deselects then cancels a draft");
         igTextDisabled("Ctrl+Z undo, Ctrl+Shift+Z redo");
         igTextDisabled("Ctrl+S save, Ctrl+O open");
-        igTextDisabled("P play mode   C center player   Esc stop");
+        igTextDisabled("P play mode   Space pause   C center player   Esc stop");
         igTextDisabled("D in play mode toggles the stair guide drawing");
         igTextDisabled("Play: click waypoints, double-click to walk");
         igTextDisabled("Middle-drag or Space+drag pans");
@@ -8216,6 +8443,12 @@ static void handle_shortcuts(Editor* e) {
             return;
         }
         if (io->KeyCtrl) return;
+        if (igIsKeyPressedEx(ImGuiKey_Space, false)) {
+            e->paused = !e->paused;
+            set_status(e, false, e->paused ? "Paused (Space to resume)"
+                                           : "Resumed");
+            return;
+        }
         if (igIsKeyPressedEx(ImGuiKey_C, false)) recenter_player_camera(e);
         else if (igIsKeyPressedEx(ImGuiKey_Escape, false)) {
             clear_cross_target(e);
@@ -8328,10 +8561,7 @@ static void handle_shortcuts(Editor* e) {
     if (igIsKeyPressedEx(ImGuiKey_G, false)) e->show_grid = !e->show_grid;
     if (igIsKeyPressedEx(ImGuiKey_N, false)) {
         e->show_nav_cells = !e->show_nav_cells;
-        if (e->show_nav_cells && !e->nav_ready) {
-            e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
-                                     PLAYER_RADIUS);
-        }
+        if (e->show_nav_cells) ensure_nav(e);
         set_status(e, false, e->show_nav_cells ? "Nav cells shown"
                                                : "Nav cells hidden");
     }
@@ -8448,10 +8678,11 @@ static bool enter_floor(Editor* e, int index) {
        switch; the camera recentres only when the player starts moving or C is
        pressed. */
     if (was_play) {
-        /* In play mode the viewed floor builds its own grid, so a target
-           click on another floor sees the same open cells as a hover. */
-        e->nav_ready = nav_build(&e->nav, &e->level, NAV_CELL_SIZE,
-                                 PLAYER_RADIUS);
+        /* In play mode the viewed floor shows its own grid, so a target click
+           on another floor sees the same open cells as a hover. The grid is
+           cached per floor, so this is a copy. */
+        e->nav_ready = false;
+        ensure_nav(e);
     }
     e->follow_player = false;
     e->camera.zoom = keep_zoom;
@@ -8675,9 +8906,11 @@ void editor_frame(Editor* e) {
     e->canvas = rect_from_points(v2(canvas_x0, e->menu_height), v2(canvas_x1, bottom));
 
     cross_repro_frame(e);
-    update_player(e, io->DeltaTime);
-    update_stair_lock(e);
-    update_camera(e, io->DeltaTime);
+    if (!e->paused) {
+        update_player(e, io->DeltaTime);
+        update_stair_lock(e);
+        update_camera(e, io->DeltaTime);
+    }
     update_player_preview(e);
     draw_left_panel(e);
     draw_inspector(e);

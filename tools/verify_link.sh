@@ -110,7 +110,8 @@ cleanup() {
 trap cleanup EXIT INT TERM HUP
 
 start_editor() {
-    ( cd "$1" && exec -a "$EDITOR_TAG" "$editor_bin" ) \
+    ( cd "$1" && export INK_TRACE_PLAYER=1
+      exec -a "$EDITOR_TAG" "$editor_bin" ) \
         >/tmp/ink-ribbon-link.log 2>&1 &
     pid=$!
     win=""
@@ -333,7 +334,7 @@ expect_inspector "$out-inspector-b.png" "Exit 320.0, -82.0"
 expect_inspector "$out-inspector-b.png" "Floors 2F to 1F"
 echo "PASS the Link hover indicator and the Link inspector"
 
-echo "== a record's exit cross draws on its landing floor only =="
+echo "== landing points draw no orange arrival marks =="
 key Escape
 key Down   # 2F -> 1F
 hover 600 400
@@ -352,29 +353,26 @@ def orange(path, crop):
         if r > 200 and g > 130 and b < 180 and r - b > 60 and g - b > 30:
             n += 1
     return n
-entry = orange(sys.argv[1], "8x8+775+307")    # 1F left landing, arrival from A reverse
-exit = orange(sys.argv[1], "8x8+787+307")     # 2F right landing, A forward's exit
-if entry < 4:
-    print(f"the A reverse arrival cross is missing on 1F ({entry} orange pixels)")
+left = orange(sys.argv[1], "8x8+775+307")    # 1F left landing
+right = orange(sys.argv[1], "8x8+787+307")   # 1F right landing
+if left != 0 or right != 0:
+    print(f"orange arrival marks still draw at the landings ({left}, {right})")
     raise SystemExit(1)
-if exit != 0:
-    print(f"the A forward exit cross still draws on 1F ({exit} orange pixels)")
-    raise SystemExit(1)
-print("the A arrival cross draws on 1F and the A exit cross does not")
+print("the landing points carry no orange cross")
 PYEOF
 key Escape
 shot "$out-level-counts.png"
 expect_inspector "$out-level-counts.png" "Links 1"
 expect_no_inspector "$out-level-counts.png" "Teleports"
 stop_editor
-echo "PASS the exit cross draws only on its landing floor"
+echo "PASS the landing points draw no orange crosses"
 
 write_player() { printf 'player %s %s 0.0000\n' "$2" "$3" >>"$1"; }
 check_walk() {
-    local old=$1 new=$2 nx=$3 ny=$4 label=$5
-    python3 - "$old" "$new" "$nx" "$ny" "$label" <<'PYEOF'
-import sys
-old, new, nx, ny, label = sys.argv[1:]
+    local old=$1 new=$2 label=$3
+    python3 - "$old" "$new" "$label" /tmp/ink-ribbon-link.log <<'PYEOF'
+import re, sys
+old, new, label, log = sys.argv[1:]
 def players(path):
     return [l.split() for l in open(path) if l.startswith("player ")]
 if players(old):
@@ -382,11 +380,19 @@ if players(old):
 rows = players(new)
 if len(rows) != 1:
     print(f"{label}: the destination floor does not own exactly one player"); raise SystemExit(1)
+clicks = []
+for line in open(log, errors="replace"):
+    m = re.match(r"CLICK world=\(([-0-9.]+),([-0-9.]+)\) double=1", line)
+    if m:
+        clicks.append((float(m.group(1)), float(m.group(2))))
+if not clicks:
+    print(f"{label}: the trace has no double-click target"); raise SystemExit(1)
+nx, ny = clicks[-1]
 x, y = float(rows[0][1]), float(rows[0][2])
-if abs(x - float(nx)) > 0.01 or abs(y - float(ny)) > 0.01:
-    print(f"{label}: the player landed at {(x, y)}, not {(float(nx), float(ny))}")
+if abs(x - nx) > 0.01 or abs(y - ny) > 0.01:
+    print(f"{label}: the player landed at {(x, y)}, not the exact target {(nx, ny)}")
     raise SystemExit(1)
-print(f"{label}: landed on the linked exit")
+print(f"{label}: landed exactly on the clicked point")
 PYEOF
 }
 
@@ -402,8 +408,7 @@ shot "$out-walk-a-after.png"
 save_all
 stop_editor
 check_walk "$root/walk-1f/levels/re2-library-1f.lvl" \
-           "$root/walk-1f/levels/re2-library-2f.lvl" \
-           336 -82 "A 1F to 2F"
+           "$root/walk-1f/levels/re2-library-2f.lvl" "A 1F to 2F"
 echo "PASS the A side hands the player from 1F to 2F"
 
 echo "== a temp 2F player walks the A reverse side to 1F =="
@@ -418,8 +423,7 @@ shot "$out-walk-ar-after.png"
 save_all
 stop_editor
 check_walk "$root/walk-2f-a/levels/re2-library-2f.lvl" \
-           "$root/walk-2f-a/levels/re2-library-1f.lvl" \
-           320 -82 "A reverse 2F to 1F"
+           "$root/walk-2f-a/levels/re2-library-1f.lvl" "A reverse 2F to 1F"
 echo "PASS the A reverse side hands the player from 2F to 1F"
 
 echo "== a temp 2F player walks the B side to 3F =="
@@ -434,8 +438,7 @@ shot "$out-walk-b-after.png"
 save_all
 stop_editor
 check_walk "$root/walk-2f-b/levels/re2-library-2f.lvl" \
-           "$root/walk-2f-b/levels/re2-library.lvl" \
-           336 -82 "B 2F to 3F"
+           "$root/walk-2f-b/levels/re2-library.lvl" "B 2F to 3F"
 echo "PASS the B side hands the player from 2F to 3F"
 
 echo "== a temp 3F player walks the B reverse side to 2F =="
@@ -449,8 +452,7 @@ shot "$out-walk-br-after.png"
 save_all
 stop_editor
 check_walk "$root/walk-3f/levels/re2-library.lvl" \
-           "$root/walk-3f/levels/re2-library-2f.lvl" \
-           320 -82 "B reverse 3F to 2F"
+           "$root/walk-3f/levels/re2-library-2f.lvl" "B reverse 3F to 2F"
 echo "PASS the B reverse side hands the player from 3F to 2F"
 
 echo "== the Link draft drops on Esc, a tool switch, and play mode =="

@@ -50,6 +50,12 @@ bool nav_line_clear(const NavGrid* nav, Vec2 a, Vec2 b);
    near walls without letting them pass through geometry. */
 bool nav_segment_clear_soft(const NavGrid* nav, Vec2 a, Vec2 b);
 
+/* Rounds the corners of an arbitrary open-cell polyline. The first and last
+   points are kept. Used to smooth a multi-floor route after its pieces are
+   built. */
+int nav_smooth_polyline(const NavGrid* nav, const Vec2* pts, int count,
+                        Vec2* out, int max);
+
 /* Turns raw A* cells into centred, line-of-sight-filtered and Chaikin-rounded
    waypoints. Falls back to the filtered polyline if a smoothed segment fails
    the clearance sample. Returns the waypoint count. */

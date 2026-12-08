@@ -4,7 +4,7 @@ A native 2D level editor for floor-plan style maps, written in C with sokol and
 Dear ImGui. It has one look: white lines on a near-black canvas. Walls and stair
 treads draw faint, doors draw white, and nothing is filled. The only colour is
 the edit-only Link guides: cyan handoff boxes with a travel arrow and a
-floor-state label, and orange landing crosses. The only tools are Select, Line,
+floor-state label. The only tools are Select, Line,
 Rectangle, Door, Stairs, Label, and Link.
 
 The editor loads `levels/re2-library.lvl` (3F) on startup. That file is rebuilt
@@ -67,7 +67,7 @@ The built executables live in `.fibs/dist/<config>/`; `./fibs config --get` prin
 ## What you can do
 
 - Press 1 to 7 for Select, Line, Rectangle, Door, Stairs, Label, and Link. After a drawing action the editor returns to Select. Hold Q while the action completes to keep the tool.
-- Links are drawn as cyan handoff boxes with a travel arrow and a floor-state label, plus an orange cross at the landing reference on the destination floor. The Link tool writes a pair of them, one into each floor, and Select moves, resizes, retargets, and deletes any record. The inspector calls the records Links and offers **Switch to the other side** to select the matching reverse record. In play mode, press D to reveal them.
+- Links are drawn as cyan handoff boxes with a travel arrow and a floor-state label. The Link tool writes a pair of them, one into each floor, and Select moves, resizes, retargets, and deletes any record. The selected Link shows a small square handle on its landing point. The inspector calls the records Links and offers **Switch to the other side** to select the matching reverse record. In play mode, press D to reveal them.
 - Link two existing stair runs with the Link tool (7). Click near one end of a run, switch floors with Up or Down, then click near the matching end of a run on the next floor up or down. The pair is one record on each floor, and the player walks through in the direction each record expects. The panel's Direction combo sets the first side's travel direction and defaults to the direction out of the run; the second side always points out of its run. While the pointer is over a run end, the box and diamond show where the next click will land. Esc, a tool switch, play mode, New, or Open drops a half-finished link; a floor switch keeps it. Select edits either record's box, exit, transition, and direction. The shipped top-right Links are A, between 1F and 2F, and B, between 2F and 3F. Both directions of each pair share one gate box on the switcher line at the top of the right run; the Stairs section below has the whole walk.
 - In edit mode the Up and Down arrow keys move between 1F, 2F, and 3F without changing the camera zoom. The order wraps: Up from 3F goes to 1F, and Down from 1F goes to 3F. In play mode, walk into a Link entry in the direction of its arrow to cross to the other floor.
 - Drag a rectangle with the Rectangle tool. A rectangle that overlaps or shares an edge with a shape joins it. The outline is rebuilt as one closed loop, so a plus or L shaped room built from several rectangles has no interior lines and no doubled walls. A rectangle that only touches a corner starts a new shape, and a rectangle drawn fully inside another stays as a separate nested outline.
@@ -84,7 +84,7 @@ The built executables live in `.fibs/dist/<config>/`; `./fibs config --get` prin
 - Snap to nearby wall lines and endpoints with the Snap objects checkbox. Object and grid snapping are independent, and an object target wins on the axis it lands on. Drawing tools use the same chain on their first point and preview, so Line, Rectangle, Door, Stairs, and Label place where the preview shows.
 - While a drawing tool or Select is active and either Snap or Snap objects is on, a small Dracula-purple (`#bd93f9`) dot marks the snapped point the tool will use. With both toggles off there is no dot and the cursor stays free. The Link tool ignores the grid: its dot sits on the run end under the pointer, and its cyan box and diamond show that exact point even with both snap toggles off.
 - In edit mode, press **Place player** in the Player section, then click a walkable nav cell. You can also press P for play mode and click the map. At most one player exists. Once placed, each play-mode click queues a waypoint at that cell. Every waypoint draws as a numbered square in its own random Dracula palette colour, and the route leg ending at that waypoint takes the same colour. The route comes from A* over the 8-unit grid, then line-of-sight filtering and validated corner smoothing; every segment keeps the player radius clear of walls, and doorway crossings are routed through each door's centre. **double-click** executes it through the waypoints in order, removing each marker as it is reached and ending on the last waypoint. Esc clears the queue.
-- In play mode, switch to a floor that does not hold the player and click a walkable cell. The click sets a target on that floor and draws an amber `Target` diamond there. A single click reports `Target set on 1F; double-click to walk`. A double-click plans the route through the shipped Links, switches the view to the player's floor, and walks there. The chain for 3F to 1F is B reverse then A reverse. The chain for 1F to 3F is A forward then B forward. The target marker stays on the target floor while the view follows the player through each Link. The player stops on the target cell and reports `Target reached`. When no Link chain reaches the target floor, the editor reports `No cross-floor route to that target` and keeps the marker. A click on the player's floor clears the marker and returns to queued waypoints. Esc, leaving play mode, New, and Open clear the target and the route. Switching the viewed floor does not stop a cross-floor walk. Only full-floor Links take part in a chain, so a legacy half-landing record is skipped. The target and the route are Editor-only state and are not saved.
+- In play mode, switch to a floor that does not hold the player and click a walkable cell. The click sets a target on that floor and draws an amber `Target` diamond there. A single click reports `Target set on 1F; double-click to walk`. A double-click plans the route through the shipped Links, switches the view to the player's floor, and walks there. The chain for 3F to 1F is B reverse then A reverse. The chain for 1F to 3F is A forward then B forward. The target marker stays on the target floor while the view follows the player through each Link. The path is one rounded curve drawn across the stairwell to the active floor's blocker rather than cut at the floor switch, and the player stops exactly on the clicked point and reports `Target reached`. When no Link chain reaches the target floor, the editor reports `No cross-floor route to that target` and keeps the marker. A click on the player's floor clears the marker and returns to queued waypoints. Esc, leaving play mode, New, and Open clear the target and the route. Switching the viewed floor does not stop a cross-floor walk. Only full-floor Links take part in a chain, so a legacy half-landing record is skipped. The target and the route are Editor-only state and are not saved.
 - While walking, the camera follows the player at the current zoom. C recentres on the player without changing zoom. Middle-drag pans immediately, with no catch-up animation, and mouse-wheel zoom stays immediate.
 - Press N in edit mode to overlay the open nav cells in 50% Dracula cyan with cyan borders.
 - Pan, zoom, fit the level, undo and redo, save, and load.
@@ -163,14 +163,15 @@ The 1F plan walls the right run's foot and the 3F plan walls the left run's
 foot; those ordinary walls are the annotation's red blocker, so it appears or
 disappears with the rendered floor and 2F has none. A run foot the current
 floor walls cannot be entered or left.
-To change floors, click the cyan gate box or the clear landing just past it;
-the orange cross draws on the floor that owns the exit and marks that landing.
+To change floors, click the cyan gate box or the clear landing just past it.
 Clicking the middle of a run only walks there. Click-to-walk routes the whole
 switchback U to the gate first, so the player walks the intended way instead of
 reversing inside one run, and overlapping landing clicks pick the nearest gate.
-The walk continues out of the gate on the new floor and stops at the record
-exit; click again to keep going. A cross-floor route instead plans the whole
+The walk continues out of the gate on the new floor; with a destination set it
+runs all the way to that exact point, and otherwise to the record exit. A cross-floor route instead plans the whole
 chain: both loops, both gate crossings, and the landing walks between them.
+Each loaded floor caches its nav grid, so crossing a gate copies a finished
+grid instead of rebuilding the map and the transition stays smooth.
 The west stairwell, main-hall flights, library stair, and other east flights
 stay ordinary movement. **Place player** in edit mode moves ownership to the
 current floor.
@@ -189,8 +190,8 @@ pair commits. Select then edits either record's box, exit, transition, and
 direction, and deleting one side leaves the other on its floor. The inspector
 calls the records Links. Its **Switch to the other side** button finds the
 matching reverse record on the loaded floors and selects it, changing floors
-when needed. The exit cross draws on the destination floor only, so a floor
-shows the entry boxes that start there and the crosses that land there.
+when needed. Each floor shows the entry boxes that start there; the landing point
+is stored on the record but is not drawn as a marker.
 
 Reference linework that should draw without blocking movement is stored as a
 detail wall: an optional seventh field `1` on a `wall` record. The 1F balcony
@@ -211,8 +212,8 @@ landing between that floor and the next one up. `dir` is 0 north, 1 east,
 2 south, 3 west. The entry box is the handoff gate; reaching it while moving in
 `dir` changes the floor state and keeps the player at the crossing point. For a
 full-floor record the walk then leaves the gate on the `to_floor` and stops at
-the exit. The exit point is the landing reference drawn as the orange cross on
-the record's `to_floor`: on a floor switcher it is the landing past the run the
+the exit. The exit point is the landing the walk stops on, stored on the
+record's `to_floor`: on a floor switcher it is the landing past the run the
 player comes down, and on a general Link it is the other run's linked end. Each
 flight lives in the document that owns its `from` state: mid-to-upper flights
 therefore live on the lower floor, while upper-to-mid flights live on the upper
@@ -248,11 +249,12 @@ or write `0`. Older files with five fields still load.
 | Drag a wall corner | Resize the walls that meet at that corner |
 | Drag a stair edge | Resize the stair footprint on the grid |
 | Drag a Link corner | Resize the handoff box; the opposite corner stays fixed |
-| Drag a Link cross | Move only the landing reference |
-| Drag a selected Link | Move its handoff box and landing cross together |
+| Drag a Link landing point | Move only the landing reference |
+| Drag a selected Link | Move its handoff box and landing point together |
 | Drag on empty canvas | Marquee select; Full (default) selects whole walls and objects, Partial marks crossed wall sections. Shift adds to the selection |
 | M | Arm the next marquee so it can start inside a closed shape |
 | P | Toggle play mode. On the player's floor a click queues waypoints and a double-click walks them; on another floor a click sets a cross-floor target and a double-click walks the Link chain |
+| Space | In play mode, pause and resume the walk. The path, target, waypoints, and floor state stay; canvas clicks are ignored while paused |
 | D | In play mode, toggle debug drawing of Link guides |
 | C | Recentre the camera on the player at the current zoom |
 | Esc | In play mode, stop the player and clear queued waypoints, the cross-floor target, and the route |
@@ -361,7 +363,7 @@ tools/verify_stair_path.sh
 
 `tools/verify_cross.sh` is the cross-floor target check. It runs on a temporary copy of the shipped levels. It views 1F from the 3F player, sets a target at world `(300, -100)`, double-clicks it, and checks the status sequence `Walking to 1F through 2 Links`, `Stairs down to 2F`, `Stairs down to 1F`, and `Target reached`. It checks that the target marker draws on 1F and not on the 3F view, that the saved player record is on 1F at `(300, -100)`, and that a click after the landing is the waypoint branch, so the view followed to 1F. It then views 3F, sets the same target there, double-clicks, and checks `Walking to 3F through 2 Links`, `Stairs up to 2F`, `Stairs up to 3F`, and `Target reached`, with the saved player back on 3F. It also checks that no target or route record reached the saved files, and that a copy with every `stair_flight` removed reports `No cross-floor route to that target` and keeps the marker. Evidence goes to `/tmp/ink-ribbon-cross-*.png`.
 
-`tools/verify_link.sh` is the floor-set check. It checks the four fresh records in the shipped files and that 1F and 2F carry no player. It copies `levels/*.lvl` to a temporary directory and creates another pair with the real Link tool, then checks the two one-way records. It checks the hover box, the purple snap dot on the run end, the Link inspector text, the **Switch to the other side** button, and that an exit cross draws on its destination floor only. It walks all four shipped sides with a temporary player on the source floor and checks the floor change and the landing on the linked exit. It also checks that Esc, a tool switch, play mode, New, and Open drop a draft, and that a floor switch keeps it.
+`tools/verify_link.sh` is the floor-set check. It checks the four fresh records in the shipped files and that 1F and 2F carry no player. It copies `levels/*.lvl` to a temporary directory and creates another pair with the real Link tool, then checks the two one-way records. It checks the hover box, the purple snap dot on the run end, the Link inspector text, the **Switch to the other side** button, and that the landing points draw no orange crosses. It walks all four shipped sides with a temporary player on the source floor and checks the floor change and that the player stops exactly on the clicked point. It also checks that Esc, a tool switch, play mode, New, and Open drop a draft, and that a floor switch keeps it.
 
 `tools/verify_stair_path.sh` walks the annotated nodes. It starts a 1F player at the orange dot and targets the 3F East Storage cell, then reverses. `tools/trace_stair_path.py` reads the per-frame player trace and checks the floor order, the two crossings on the green floor switcher at the top of the right run, the start and target nodes, and the signed turn on each 1F and 2F switchback loop. The forward loops turn clockwise and the return loops turn counterclockwise. `tools/record_stair_path.sh` records the same two walks to `docs/videos/stair-clockwise-1f-3f-back.mp4` at 300 percent zoom.
 
