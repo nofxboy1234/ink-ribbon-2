@@ -2142,6 +2142,8 @@ static void test_nav_door_both_directions(void) {
                         "eastbound door route crosses the centre smoothly");
     check_nav_door_case(&vertical, v2(150, 80), v2(50, 20), v2(100, 50),
                         "westbound door route crosses the centre smoothly");
+    check_nav_door_case(&vertical, v2(88, 12), v2(112, 88), v2(100, 50),
+                        "steep door approach still passes the door centre");
 
     /* A horizontal doorway joins upper and lower rooms: southbound and
        northbound walks must curve the other way without an S-loop. */
@@ -2734,76 +2736,150 @@ static void test_floors(void) {
    run. Upward travel crosses it southbound and downward travel northbound, and
    the walk leaves the gate on the destination floor at the landing past the
    run the player comes down. */
+/* Unit tests for the bidirectional StairConnector model, polyline geometry,
+   sampling across switch_t, and ink-level 4 save/load round-trip. */
+static void test_stair_connectors(void) {
+    Level level;
+    level_init(&level);
+    check(level_is_empty(&level), "empty level has no connectors");
+
+    Vec2 pts[4] = {
+        { 324.0f, -84.0f },
+        { 324.0f, -140.0f },
+        { 340.0f, -140.0f },
+        { 340.0f, -84.0f },
+    };
+    check(!level_connector_valid(1, 0, pts, 4, 16.0f, 0.5f),
+          "rejects low_floor >= high_floor");
+    check(!level_connector_valid(0, 1, pts, 1, 16.0f, 0.5f),
+          "rejects fewer than 2 points");
+    check(!level_connector_valid(0, 1, pts, 4, 1.0f, 0.5f),
+          "rejects width below minimum");
+    check(!level_connector_valid(0, 1, pts, 4, 16.0f, 0.0f),
+          "rejects switch_t outside (0, 1)");
+    check(level_connector_valid(0, 1, pts, 4, 16.0f, 0.65625f),
+          "accepts valid 4-point switchback connector");
+
+    int idx = level_add_connector(&level, 0, 1, pts, 4, 16.0f, 0.65625f);
+    check(idx == 0 && level.connector_count == 1, "adds stair connector");
+    check(!level_is_empty(&level), "level with connector is non-empty");
+
+    const StairConnector* c = &level.connectors[0];
+    check(nearf(connector_length(c), 128.0f), "polyline length is 56+16+56=128");
+    Vec2 sw = connector_point_at(c, c->switch_t);
+    check(nearv(sw, v2(340.0f, -128.0f)),
+          "switch_t=0.65625 lands at (340, -128)");
+    check(connector_floor_at(c, 0.0f) == 0 &&
+              connector_floor_at(c, 0.65f) == 0 &&
+              connector_floor_at(c, 0.65625f) == 1 &&
+              connector_floor_at(c, 1.0f) == 1,
+          "floor switches deterministically at switch_t");
+
+    float dist = 0.0f;
+    float t_mid = connector_project(c, v2(332.0f, -140.0f), &dist);
+    check(nearf(dist, 0.0f) && nearf(t_mid, 64.0f / 128.0f),
+          "projection onto top landing midpoint is exact");
+
+    /* Sample upward across switch_t: emits switch point twice (0 then 1). */
+    Vec2 sp[16];
+    int sf[16];
+    float st[16];
+    int n_up = connector_sample_range(c, 0.0f, 1.0f, sp, sf, st, 16);
+    check(n_up == 6, "upward full range emits 4 corners + duplicated switch point");
+    if (n_up == 6) {
+        check(sf[0] == 0 && sf[1] == 0 && sf[2] == 0 && sf[3] == 0 &&
+                  sf[4] == 1 && sf[5] == 1,
+              "upward floor tags switch cleanly at duplicated switch point");
+        check(nearv(sp[3], sw) && nearv(sp[4], sw),
+              "upward duplicated points sit at exact switch_t coordinate");
+        check(nearv(sp[0], pts[0]) && nearv(sp[5], pts[3]),
+              "upward endpoints match low and high ends");
+    }
+
+    /* Sample downward across switch_t: emits switch point twice (1 then 0). */
+    int n_dn = connector_sample_range(c, 1.0f, 0.0f, sp, sf, st, 16);
+    check(n_dn == 6, "downward full range emits 4 corners + duplicated switch point");
+    if (n_dn == 6) {
+        check(sf[0] == 1 && sf[1] == 1 && sf[2] == 0 && sf[3] == 0 &&
+                  sf[4] == 0 && sf[5] == 0,
+              "downward floor tags switch cleanly at duplicated switch point");
+        check(nearv(sp[1], sw) && nearv(sp[2], sw),
+              "downward duplicated points sit at exact switch_t coordinate");
+        check(nearv(sp[0], pts[3]) && nearv(sp[5], pts[0]),
+              "downward endpoints match high and low ends");
+    }
+
+    /* Sample partial mid-stair sub-range not crossing switch_t. */
+    int n_sub = connector_sample_range(c, 0.25f, 0.5f, sp, sf, st, 16);
+    check(n_sub == 3 && sf[0] == 0 && sf[1] == 0 && sf[2] == 0,
+          "partial low-half sample stays on low_floor without switching");
+
+    /* Save/load round-trip in ink-level 4. */
+    const char* tmp = "/tmp/ink_test_stair_connector.lvl";
+    LevelError err;
+    check(level_save(&level, tmp, &err), "saves level with stair_connector");
+    Level loaded;
+    check(level_load(&loaded, tmp, &err), "loads level with stair_connector");
+    check(loaded.connector_count == 1, "reloaded connector count matches");
+    if (loaded.connector_count == 1) {
+        const StairConnector* rc = &loaded.connectors[0];
+        check(rc->low_floor == 0 && rc->high_floor == 1 && rc->pt_count == 4,
+              "reloaded connector floors and point count match");
+        check(nearf(rc->width, 16.0f) && nearf(rc->switch_t, 0.65625f),
+              "reloaded connector width and switch_t match");
+        check(nearv(rc->pts[0], pts[0]) && nearv(rc->pts[3], pts[3]),
+              "reloaded connector endpoints match");
+    }
+    remove(tmp);
+
+    /* Move, move point, and delete. */
+    check(level_move_connector(&level, 0, v2(4.0f, -2.0f)),
+          "moves entire connector");
+    check(nearv(level.connectors[0].pts[0], v2(328.0f, -86.0f)),
+          "connector moved by delta");
+    check(level_move_connector_point(&level, 0, 1, v2(328.0f, -144.0f)),
+          "moves single connector vertex");
+    check(nearv(level.connectors[0].pts[1], v2(328.0f, -144.0f)),
+          "connector vertex moved");
+    check(level_delete_connector(&level, 0) && level.connector_count == 0,
+          "deletes connector");
+}
+
+/* Shipped three-floor RE2 library stairwell network: one bidirectional
+   StairConnector on 1F (1F<->2F) and one on 2F (2F<->3F). */
 static void test_stair_flight_network(void) {
     Level floors[3];
     check(load_floor("levels/re2-library-1f.lvl", &floors[0]),
-          "loads the 1F flight document");
+          "loads the 1F document");
     check(load_floor("levels/re2-library-2f.lvl", &floors[1]),
-          "loads the 2F flight document");
+          "loads the 2F document");
     check(load_floor("levels/re2-library.lvl", &floors[2]),
-          "loads the 3F flight document");
-    check(floors[0].stair_flight_count == 1 &&
-              floors[1].stair_flight_count == 2 &&
-              floors[2].stair_flight_count == 1,
-          "the shipped floors hold the four fresh Links");
+          "loads the 3F document");
+    check(floors[0].connector_count == 1 &&
+              floors[1].connector_count == 1 &&
+              floors[2].connector_count == 0,
+          "the shipped floors hold one 1F<->2F and one 2F<->3F StairConnector");
 
     NavGrid navs[3];
-    bool nav_ok[3];
     for (int i = 0; i < 3; i++) {
-        nav_ok[i] = nav_build(&navs[i], &floors[i], NAV_CELL_SIZE, 3.2f);
-        check(nav_ok[i], "flight floor nav grid builds");
+        check(nav_build(&navs[i], &floors[i], NAV_CELL_SIZE, 3.2f),
+              "floor nav grid builds");
     }
 
-    bool all_entries_open = true;
-    bool all_exits_open = true;
-    for (int i = 0; i < 3; i++) {
-        for (int k = 0; k < floors[i].stair_flight_count; k++) {
-            const StairFlight* f = &floors[i].stair_flights[k];
-            Vec2 entry = v2((f->entry.min.x + f->entry.max.x) * 0.5f,
-                            (f->entry.min.y + f->entry.max.y) * 0.5f);
-            int ec = nav_cell_at_world(&navs[i], entry);
-            if (!nav_cell_is_open(&navs[i], ec)) all_entries_open = false;
-            int dc = nav_cell_at_world(&navs[f->to_floor], f->exit);
-            if (!nav_cell_is_open(&navs[f->to_floor], dc)) all_exits_open = false;
-        }
-    }
-    check(all_entries_open, "every Link entry sits on a walkable cell");
-    check(all_exits_open, "every Link landing reference is on a walkable cell");
-
-    /* Walk into each shipped box along its direction. Check each of the four
-       sides on the floor that owns it. The chained 1F to 3F walk belongs to
-       the cross-floor target phase. */
-    struct {
-        int floor;
-        int index;
-        Vec2 from;
-        Vec2 to;
-        StairFlightDir dir;
-        Vec2 exit;
-        const char* label;
-    } sides[] = {
-        { 0, 0, { 336, -136 }, { 336, -128 }, STAIR_FLIGHT_SOUTH,
-          { 336, -80.5f }, "1F hands off upward at the switcher" },
-        { 1, 0, { 336, -124 }, { 336, -132 }, STAIR_FLIGHT_NORTH,
-          { 320, -80.5f }, "2F hands off downward at the switcher" },
-        { 1, 1, { 336, -136 }, { 336, -128 }, STAIR_FLIGHT_SOUTH,
-          { 336, -80.5f }, "2F hands off upward at the switcher" },
-        { 2, 0, { 336, -124 }, { 336, -132 }, STAIR_FLIGHT_NORTH,
-          { 320, -80.5f }, "3F hands off downward at the switcher" },
-    };
-    for (int i = 0; i < 4; i++) {
-        int hit = level_stair_flight_hit(&floors[sides[i].floor],
-                                         sides[i].floor, false,
-                                         sides[i].from, sides[i].to);
-        check(hit == sides[i].index, sides[i].label);
-        if (hit != sides[i].index) continue;
-        const StairFlight* f = &floors[sides[i].floor].stair_flights[hit];
-        check(f->dir == sides[i].dir,
-              "a shipped Link side points the expected way");
-        check(abs(f->from_floor - f->to_floor) == 1,
-              "a Link side joins neighbouring floors");
-        check(nearv(f->exit, sides[i].exit),
-              "the Link side lands on its exit");
+    for (int f = 0; f < 2; f++) {
+        const StairConnector* c = &floors[f].connectors[0];
+        check(c->low_floor == f && c->high_floor == f + 1,
+              "shipped connector links floor f to f+1");
+        int lc = nav_cell_at_world(&navs[c->low_floor], c->pts[0]);
+        int hc = nav_cell_at_world(&navs[c->high_floor],
+                                   c->pts[c->pt_count - 1]);
+        check(nav_cell_is_open(&navs[c->low_floor], lc),
+              "connector low endpoint sits on an open nav cell");
+        check(nav_cell_is_open(&navs[c->high_floor], hc),
+              "connector high endpoint sits on an open nav cell");
+        Vec2 sw = connector_point_at(c, c->switch_t);
+        check(nearv(sw, v2(340.0f, -128.0f)),
+              "shipped connector switch sits at the right-run top gate");
     }
 }
 
@@ -2817,6 +2893,7 @@ int main(void) {
     test_teleports();
     test_stair_flights();
     test_stair_flight_edit();
+    test_stair_connectors();
     test_stairs_flip();
     test_onion_skins();
     test_hybrid_room_navigation();

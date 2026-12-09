@@ -1370,7 +1370,8 @@ int nav_center_doors(const NavGrid* nav, const Vec2* pts, int count, Vec2* out,
                         break;
                     }
                 }
-                if (nav_line_clear(nav, routed[rn - 1], nd->center)) {
+                if (ins_n > 0 ||
+                    nav_line_clear(nav, routed[rn - 1], nd->center)) {
                     insert[ins_n] = nd->center;
                     pin_insert[ins_n] = true;
                     ins_n++;
@@ -1382,7 +1383,7 @@ int nav_center_doors(const NavGrid* nav, const Vec2* pts, int count, Vec2* out,
                     if (v2_dist(cand, tail) <= 0.02f) break;
                     if (nav_line_clear(nav, tail, cand) &&
                         nav_line_clear(nav, cand, p3)) {
-                        if (rn < NAV_MAX_PATH) {
+                        if (ins_n < 3) {
                             insert[ins_n] = cand;
                             pin_insert[ins_n] = false;
                             ins_n++;

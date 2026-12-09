@@ -287,7 +287,7 @@ bool level_is_empty(const Level* level) {
     return level->wall_count == 0 && level->door_count == 0 &&
            level->label_count == 0 && level->stairs_count == 0 &&
            level->teleport_count == 0 && level->stair_flight_count == 0 &&
-           !level->player_present;
+           level->connector_count == 0 && !level->player_present;
 }
 
 Rect level_bounds(const Level* level) {
@@ -320,6 +320,12 @@ Rect level_bounds(const Level* level) {
         rect_grow(&r, &has, level->stair_flights[i].entry.min);
         rect_grow(&r, &has, level->stair_flights[i].entry.max);
         rect_grow(&r, &has, level->stair_flights[i].exit);
+    }
+    for (int i = 0; i < level->connector_count; i++) {
+        const StairConnector* c = &level->connectors[i];
+        for (int k = 0; k < c->pt_count; k++) {
+            rect_grow(&r, &has, c->pts[k]);
+        }
     }
     if (level->player_present) {
         rect_grow(&r, &has, level->player_pos);
@@ -1468,6 +1474,257 @@ bool level_stair_flight_entry_at(const Level* level, Vec2 p) {
     return false;
 }
 
+bool level_connector_valid(int low_floor, int high_floor, const Vec2* pts,
+                           int pt_count, float width, float switch_t) {
+    if (low_floor < 0 || low_floor >= LEVEL_MAX_FLOORS) return false;
+    if (high_floor < 0 || high_floor >= LEVEL_MAX_FLOORS) return false;
+    if (low_floor >= high_floor) return false;
+    if (!pts || pt_count < 2 || pt_count > CONNECTOR_MAX_POINTS) return false;
+    if (!isfinite(width) || width < CONNECTOR_MIN_WIDTH) return false;
+    if (!isfinite(switch_t) || switch_t < 0.05f || switch_t > 0.95f) {
+        return false;
+    }
+    float total = 0.0f;
+    for (int i = 0; i < pt_count; i++) {
+        if (!isfinite(pts[i].x) || !isfinite(pts[i].y)) return false;
+        if (i > 0) total += v2_dist(pts[i - 1], pts[i]);
+    }
+    return total >= 4.0f;
+}
+
+int level_add_connector(Level* level, int low_floor, int high_floor,
+                        const Vec2* pts, int pt_count, float width,
+                        float switch_t) {
+    if (!level || level->connector_count >= LEVEL_MAX_CONNECTORS) return -1;
+    if (!level_connector_valid(low_floor, high_floor, pts, pt_count, width,
+                               switch_t)) {
+        return -1;
+    }
+    int idx = level->connector_count++;
+    StairConnector* c = &level->connectors[idx];
+    memset(c, 0, sizeof *c);
+    c->low_floor = low_floor;
+    c->high_floor = high_floor;
+    c->pt_count = pt_count;
+    for (int i = 0; i < pt_count; i++) c->pts[i] = pts[i];
+    c->width = width;
+    c->switch_t = switch_t;
+    c->locked = false;
+    return idx;
+}
+
+bool level_set_connector(Level* level, int index, int low_floor,
+                         int high_floor, const Vec2* pts, int pt_count,
+                         float width, float switch_t) {
+    if (!level || index < 0 || index >= level->connector_count) return false;
+    if (!level_connector_valid(low_floor, high_floor, pts, pt_count, width,
+                               switch_t)) {
+        return false;
+    }
+    bool locked = level->connectors[index].locked;
+    StairConnector* c = &level->connectors[index];
+    memset(c, 0, sizeof *c);
+    c->low_floor = low_floor;
+    c->high_floor = high_floor;
+    c->pt_count = pt_count;
+    for (int i = 0; i < pt_count; i++) c->pts[i] = pts[i];
+    c->width = width;
+    c->switch_t = switch_t;
+    c->locked = locked;
+    return true;
+}
+
+bool level_move_connector(Level* level, int index, Vec2 delta) {
+    if (!level || index < 0 || index >= level->connector_count) return false;
+    if (!isfinite(delta.x) || !isfinite(delta.y)) return false;
+    StairConnector next = level->connectors[index];
+    for (int i = 0; i < next.pt_count; i++) {
+        next.pts[i] = v2_add(next.pts[i], delta);
+    }
+    if (!level_connector_valid(next.low_floor, next.high_floor, next.pts,
+                               next.pt_count, next.width, next.switch_t)) {
+        return false;
+    }
+    level->connectors[index] = next;
+    return true;
+}
+
+bool level_move_connector_point(Level* level, int index, int pt_index,
+                                Vec2 pos) {
+    if (!level || index < 0 || index >= level->connector_count) return false;
+    StairConnector next = level->connectors[index];
+    if (pt_index < 0 || pt_index >= next.pt_count) return false;
+    next.pts[pt_index] = pos;
+    if (!level_connector_valid(next.low_floor, next.high_floor, next.pts,
+                               next.pt_count, next.width, next.switch_t)) {
+        return false;
+    }
+    level->connectors[index] = next;
+    return true;
+}
+
+bool level_delete_connector(Level* level, int index) {
+    if (!level || index < 0 || index >= level->connector_count) return false;
+    memmove(&level->connectors[index], &level->connectors[index + 1],
+            (size_t)(level->connector_count - index - 1) *
+                sizeof(StairConnector));
+    level->connector_count--;
+    return true;
+}
+
+float connector_length(const StairConnector* c) {
+    if (!c || c->pt_count < 2) return 0.0f;
+    float total = 0.0f;
+    for (int i = 1; i < c->pt_count; i++) {
+        total += v2_dist(c->pts[i - 1], c->pts[i]);
+    }
+    return total;
+}
+
+Vec2 connector_point_at(const StairConnector* c, float t) {
+    if (!c || c->pt_count <= 0) return v2(0.0f, 0.0f);
+    if (c->pt_count == 1) return c->pts[0];
+    t = clampf(t, 0.0f, 1.0f);
+    float total = connector_length(c);
+    if (total <= 1e-5f) return c->pts[0];
+    float target = t * total;
+    float accum = 0.0f;
+    for (int i = 1; i < c->pt_count; i++) {
+        float seg = v2_dist(c->pts[i - 1], c->pts[i]);
+        if (accum + seg >= target || i == c->pt_count - 1) {
+            float local = seg > 1e-5f ? clampf((target - accum) / seg, 0.0f, 1.0f)
+                                      : 0.0f;
+            return v2_lerp(c->pts[i - 1], c->pts[i], local);
+        }
+        accum += seg;
+    }
+    return c->pts[c->pt_count - 1];
+}
+
+float connector_project(const StairConnector* c, Vec2 p, float* out_dist) {
+    if (!c || c->pt_count < 2) {
+        if (out_dist) *out_dist = INFINITY;
+        return 0.0f;
+    }
+    float total = connector_length(c);
+    if (total <= 1e-5f) {
+        if (out_dist) *out_dist = v2_dist(p, c->pts[0]);
+        return 0.0f;
+    }
+    float best_dist = INFINITY;
+    float best_t = 0.0f;
+    float accum = 0.0f;
+    for (int i = 1; i < c->pt_count; i++) {
+        Vec2 a = c->pts[i - 1];
+        Vec2 b = c->pts[i];
+        float seg = v2_dist(a, b);
+        float lt = point_segment_t(p, a, b);
+        Vec2 on = segment_point(a, b, lt);
+        float d = v2_dist(p, on);
+        if (d < best_dist) {
+            best_dist = d;
+            best_t = (accum + lt * seg) / total;
+        }
+        accum += seg;
+    }
+    if (out_dist) *out_dist = best_dist;
+    return clampf(best_t, 0.0f, 1.0f);
+}
+
+int connector_floor_at(const StairConnector* c, float t) {
+    if (!c) return -1;
+    return t < c->switch_t ? c->low_floor : c->high_floor;
+}
+
+int connector_sample_range(const StairConnector* c, float t0, float t1,
+                           Vec2* out_pts, int* out_floors, float* out_t,
+                           int max) {
+    if (!c || c->pt_count < 2 || !out_pts || max <= 0) return 0;
+    t0 = clampf(t0, 0.0f, 1.0f);
+    t1 = clampf(t1, 0.0f, 1.0f);
+    float total = connector_length(c);
+    if (total <= 1e-5f) return 0;
+
+    float knots[CONNECTOR_MAX_POINTS];
+    knots[0] = 0.0f;
+    float accum = 0.0f;
+    for (int i = 1; i < c->pt_count; i++) {
+        accum += v2_dist(c->pts[i - 1], c->pts[i]);
+        knots[i] = accum / total;
+    }
+    knots[c->pt_count - 1] = 1.0f;
+
+    float ts[CONNECTOR_MAX_POINTS + 4];
+    int tn = 0;
+    bool up = t1 >= t0;
+    ts[tn++] = t0;
+    if (up) {
+        for (int i = 0; i < c->pt_count; i++) {
+            if (knots[i] > t0 + 1e-4f && knots[i] < t1 - 1e-4f) {
+                ts[tn++] = knots[i];
+            }
+        }
+    } else {
+        for (int i = c->pt_count - 1; i >= 0; i--) {
+            if (knots[i] < t0 - 1e-4f && knots[i] > t1 + 1e-4f) {
+                ts[tn++] = knots[i];
+            }
+        }
+    }
+    if (fabsf(t1 - t0) > 1e-4f) ts[tn++] = t1;
+
+    float sw = c->switch_t;
+    bool crosses_up = up && t0 < sw - 1e-4f && t1 >= sw - 1e-4f;
+    bool crosses_down = !up && t0 >= sw - 1e-4f && t1 < sw - 1e-4f;
+    int n = 0;
+    bool emitted_switch = false;
+    for (int i = 0; i < tn && n < max; i++) {
+        float tv = ts[i];
+        if (crosses_up && !emitted_switch && tv >= sw - 1e-4f) {
+            Vec2 sp = connector_point_at(c, sw);
+            if (n < max) {
+                out_pts[n] = sp;
+                if (out_floors) out_floors[n] = c->low_floor;
+                if (out_t) out_t[n] = sw;
+                n++;
+            }
+            if (n < max) {
+                out_pts[n] = sp;
+                if (out_floors) out_floors[n] = c->high_floor;
+                if (out_t) out_t[n] = sw;
+                n++;
+            }
+            emitted_switch = true;
+            if (fabsf(tv - sw) <= 1e-4f) continue;
+        } else if (crosses_down && !emitted_switch && tv <= sw + 1e-4f) {
+            Vec2 sp = connector_point_at(c, sw);
+            if (n < max) {
+                out_pts[n] = sp;
+                if (out_floors) out_floors[n] = c->high_floor;
+                if (out_t) out_t[n] = sw;
+                n++;
+            }
+            if (n < max) {
+                out_pts[n] = sp;
+                if (out_floors) out_floors[n] = c->low_floor;
+                if (out_t) out_t[n] = sw;
+                n++;
+            }
+            emitted_switch = true;
+            if (fabsf(tv - sw) <= 1e-4f) continue;
+        }
+        int fl = tv < sw - 1e-4f ? c->low_floor : c->high_floor;
+        if (!emitted_switch && crosses_down && fabsf(tv - sw) <= 1e-4f) {
+            fl = c->high_floor;
+        }
+        out_pts[n] = connector_point_at(c, tv);
+        if (out_floors) out_floors[n] = fl;
+        if (out_t) out_t[n] = tv;
+        n++;
+    }
+    return n;
+}
+
 bool level_place_player(Level* level, Vec2 pos, float heading) {
     if (!level || !isfinite(pos.x) || !isfinite(pos.y) ||
         !isfinite(heading)) {
@@ -1569,6 +1826,16 @@ bool level_save(const Level* level, const char* path, LevelError* err) {
                      s->to_mid ? 1 : 0, (int)s->dir, s->entry.min.x,
                      s->entry.min.y, s->entry.max.x, s->entry.max.y, s->exit.x,
                      s->exit.y) >= 0;
+    }
+    for (int i = 0; ok && i < level->connector_count; i++) {
+        const StairConnector* c = &level->connectors[i];
+        ok = fprintf(f, "stair_connector %d %d %.3f %.5f %d",
+                     c->low_floor, c->high_floor, c->width, c->switch_t,
+                     c->pt_count) >= 0;
+        for (int k = 0; ok && k < c->pt_count; k++) {
+            ok = fprintf(f, " %.3f %.3f", c->pts[k].x, c->pts[k].y) >= 0;
+        }
+        if (ok) ok = fprintf(f, "\n") >= 0;
     }
     if (ok && level->player_present) {
         ok = fprintf(f, "player %.3f %.3f %.4f\n", level->player_pos.x,
@@ -1941,6 +2208,44 @@ bool level_load(Level* level, const char* path, LevelError* err) {
                 (StairFlight){ from_floor, to_floor, from_mid != 0,
                                to_mid != 0, (StairFlightDir)dir, entry,
                                v2(ex, ey) };
+        } else if (strcmp(tag, "stair_connector") == 0) {
+            int low_floor = 0, high_floor = 0, pt_count = 0;
+            float width = 0.0f, switch_t = 0.5f;
+            if (version < 4) {
+                ok = fail_line(err, line_no,
+                               "stair_connector requires ink-level 4 or later");
+                break;
+            }
+            if (!read_int(&save, &low_floor) || !read_int(&save, &high_floor) ||
+                !read_float(&save, &width) || !read_float(&save, &switch_t) ||
+                !read_int(&save, &pt_count) || pt_count < 2 ||
+                pt_count > CONNECTOR_MAX_POINTS) {
+                ok = fail_line(err, line_no, "malformed stair_connector record");
+                break;
+            }
+            Vec2 pts[CONNECTOR_MAX_POINTS];
+            bool pts_ok = true;
+            for (int k = 0; k < pt_count; k++) {
+                if (!read_float(&save, &pts[k].x) ||
+                    !read_float(&save, &pts[k].y)) {
+                    pts_ok = false;
+                    break;
+                }
+            }
+            if (!pts_ok || next_token(&save)) {
+                ok = fail_line(err, line_no, "malformed stair_connector record");
+                break;
+            }
+            if (!level_connector_valid(low_floor, high_floor, pts, pt_count,
+                                       width, switch_t)) {
+                ok = fail_line(err, line_no, "bad stair_connector record");
+                break;
+            }
+            if (level_add_connector(&tmp, low_floor, high_floor, pts, pt_count,
+                                    width, switch_t) < 0) {
+                ok = fail_line(err, line_no, "too many stair connectors");
+                break;
+            }
         } else if (strcmp(tag, "player") == 0) {
             float x = 0, y = 0, heading = 0;
             if (!read_float(&save, &x) || !read_float(&save, &y) ||

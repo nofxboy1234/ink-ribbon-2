@@ -14,6 +14,10 @@
 #define LEVEL_MAX_STAIRS 64
 #define LEVEL_MAX_TELEPORTS 64
 #define LEVEL_MAX_STAIR_FLIGHTS 64
+#define LEVEL_MAX_CONNECTORS 64
+#define CONNECTOR_MAX_POINTS 8
+#define CONNECTOR_MIN_WIDTH 4.0f
+#define CONNECTOR_DEFAULT_WIDTH 16.0f
 #define LEVEL_MAX_FLOORS 3
 #define LEVEL_LABEL_LEN 64
 #define LEVEL_ONION_PATH_LEN 512
@@ -144,6 +148,22 @@ typedef struct {
     Vec2 exit;
 } StairFlight;
 
+/* A bidirectional floor-to-floor stair connector (3D off-mesh polyline).
+   Stored once on low_floor's Level so both floors always agree. pts[0] sits on
+   low_floor, pts[pt_count - 1] sits on high_floor, and interior points trace
+   mid-landings or switchbacks. switch_t in (0, 1) is the arc-length fraction
+   where the rendered floor switches between low_floor (< switch_t) and
+   high_floor (>= switch_t). */
+typedef struct {
+    int low_floor;
+    int high_floor;
+    Vec2 pts[CONNECTOR_MAX_POINTS];
+    int pt_count;
+    float width;
+    float switch_t;
+    bool locked;
+} StairConnector;
+
 /* Reference overlays belong to the floor document so saving and reopening a
    level restores the same skins. The image fit and transform are stored in
    world units; the path is the last field so it may contain spaces. */
@@ -184,6 +204,9 @@ typedef struct {
 
     StairFlight stair_flights[LEVEL_MAX_STAIR_FLIGHTS];
     int stair_flight_count;
+
+    StairConnector connectors[LEVEL_MAX_CONNECTORS];
+    int connector_count;
     /* At most one player marker. heading is radians, 0 = up (-y). */
     bool player_present;
     Vec2 player_pos;
@@ -345,6 +368,32 @@ int level_stair_flight_hit(const Level* level, int floor, bool mid, Vec2 from,
    arrival lock once the player has stepped clear of every trigger. */
 bool level_stair_flight_entry_at(const Level* level, Vec2 p);
 bool level_stair_flight_crossed(const StairFlight* flight, Vec2 from, Vec2 to);
+
+/* Bidirectional stair connector CRUD and polyline evaluation. */
+bool level_connector_valid(int low_floor, int high_floor, const Vec2* pts,
+                           int pt_count, float width, float switch_t);
+int level_add_connector(Level* level, int low_floor, int high_floor,
+                        const Vec2* pts, int pt_count, float width,
+                        float switch_t);
+bool level_set_connector(Level* level, int index, int low_floor,
+                         int high_floor, const Vec2* pts, int pt_count,
+                         float width, float switch_t);
+bool level_move_connector(Level* level, int index, Vec2 delta);
+bool level_move_connector_point(Level* level, int index, int pt_index,
+                                Vec2 pos);
+bool level_delete_connector(Level* level, int index);
+float connector_length(const StairConnector* c);
+Vec2 connector_point_at(const StairConnector* c, float t);
+float connector_project(const StairConnector* c, Vec2 p, float* out_dist);
+int connector_floor_at(const StairConnector* c, float t);
+/* Emits ordered polyline points from arc-length fraction t0 to t1 (works in
+   both directions). When the range crosses switch_t, emits the switch point
+   twice (once tagged with the departing floor, once with the arriving floor)
+   so floor-clipped drawing and runtime transitions meet seamlessly. */
+int connector_sample_range(const StairConnector* c, float t0, float t1,
+                           Vec2* out_pts, int* out_floors, float* out_t,
+                           int max);
+
 bool level_set_stairs(Level* level, int stairs_index, StairsDir dir, int steps);
 bool level_set_stairs_fade(Level* level, int stairs_index, StairFade fade,
                            float min_alpha, float max_alpha);

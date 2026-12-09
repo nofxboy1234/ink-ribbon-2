@@ -16,7 +16,7 @@ graph under arbitrary wall edits.
 ## Shape
 
 One pointer-free `Level` document of seven typed pools: shapes, walls, doors,
-labels, stairs, teleports, and stair flights. Every pool has a fixed capacity and a live count. A whole
+labels, stairs, teleports, legacy stair flights, and bidirectional stair connectors (`StairConnector`). Every pool has a fixed capacity and a live count. A whole
 document copy is a struct assignment, which makes snapshot undo and
 load-after-validate trivial.
 
@@ -129,148 +129,44 @@ stairwell, the main-hall flights, the library stair, and the east stair
 therefore share world rectangles across floors; the core tests assert those
 overlaps.
 
-A stair run is ordinary walkable geometry. Walking over its treads alone never
-changes floors. The top-right stairwell adds an explicit `StairFlight` layer on
-top of the tread rectangles: a directed segment with a `from` floor state, a
-`to` floor state, a handoff gate, a required travel direction, and an `exit`
-arrival point. Each record lives in the document that owns its `from` state. A
-`mid` flag represents the half landing between a floor and the one above it, and
-`Editor.player_mid` records that the marker is on that landing. The shipped
-levels no longer use a mid flag. They carry two Link pairs on the top-right
-stairwell, all on one shared gate: the 16 by 8 box across the top of the right
-run where the floor switcher sits. Pair A joins 1F and 2F, pair B joins 2F and
-3F. The upward records point south and the downward records point north. The
-1F record, the two 2F records, and the 3F record all share that gate box, so the
-2F document carries a southbound record up to 3F and a northbound record down
-to 1F. The old switchback records are gone, and the four half-landing presets
-stay for files that still carry them. The gate is a switcher, not a run-end
-box: `stair_flight_is_switcher` recognises a full-floor record whose entry
-centre sits on the top edge of a vertical run.
+A stair run is ordinary walkable geometry; walking over its treads alone never
+changes floors. Floor-to-floor travel is authored with bidirectional
+`StairConnector` records (serialized as `stair_connector <low_floor> <high_floor> <width> <switch_t> <pt_count> <x0> <y0> ...`
+inside `ink-level 4`). Each `StairConnector` represents one physical stair
+flight between `low_floor` and `high_floor` (`low_floor < high_floor`) and is
+stored once on `low_floor`'s `Level` so both floors always agree and there is
+never a mismatched half-pair. `pts[0]` sits on `low_floor`, `pts[pt_count - 1]`
+sits on `high_floor`, interior vertices (up to 8 points total) trace mid-landings
+or switchbacks, `width` defines the walkable corridor width, and `switch_t` in
+`(0, 1)` is the arc-length fraction along the polyline where the rendered floor
+switches (`t < switch_t` renders on `low_floor`; `t >= switch_t` renders on
+`high_floor`). Legacy `stair_flight` and `teleport` records continue to
+round-trip in `level.c` for backward compatibility, but the editor authors,
+renders, and routes exclusively over `StairConnector` records.
 
-The player can walk onto any tread, stop, turn around, or walk back out; only
-reaching the gate while moving in the record's direction changes the floor
-state. The direction check is what separates the two records on the shared 2F
-gate: a southbound step picks the record up to 3F and a northbound step picks
-the record down to 1F.
-An unplanned crossing keeps the player at the gate and builds the walk out on
-the new floor; a legacy standalone record still moves the player to its `exit`.
-A planned cross-floor route also keeps the player at the crossing point and
-walks the appended exit on the new floor, so the floor change never moves the
-sprite. The heading is kept. A handoff that moves the player starts the same
-smooth camera pan as C; a handoff that keeps the crossing point does not pan.
-The destination is chosen by the `from` state and the specific box, so a
-movement direction check rejects a sideways step or a walk out of the record. A
-crossing fires whenever the player's step crosses a gate line while moving in that record's
-direction; merely standing in the handoff box does not count. The walk's goal no
-longer gates it, so a Link line passed on the way to a target always switches
-the floor. An unplanned crossing keeps the player on
-the new floor and continues to the walk's existing destination when it is
-reachable there, instead of always walking out to the record exit. A click on the player's floor is a waypoint and follows the direct nav route;
-it never inserts the switchback approach, so a stair waypoint stays on its
-floor. An unplanned crossing with queued waypoints keeps the rest of the planned
-route when it still clears the new floor; otherwise it rebuilds through the
-remaining queue. Keeping the drawn route prevents a rebuilt alternative from
-crossing the line straight back and ping-ponging between floor states. The cross-floor target planner inserts the switchback approach: for an
-upward gate it walks the sibling run foot, the sibling top landing, and the
-gate run top; other records keep the single far-end approach. The route then
-appends the gate walk point on the new floor and routes the exit from there.
-The waypoint preview and the executed walk share `build_waypoint_path`, so they
-show the same line and both end in the final cell centre. Queued waypoints may
-sit on several floors: each single-floor leg is filtered and door-centred, a
-leg to another floor is planned as a complete cross-floor route, and the
-contiguous same-floor runs are rounded separately. The resulting points keep
-their floor tags, and `player_path_floors_exact` tells an unplanned Link
-handoff not to retag the remaining route. Markers draw and pop only on their own
-floor. A waypoint on a stair run shared by two floors is localized to the
-player's floor when the same coordinate is reachable on the player's side of the
-gate line, so the route uses the shared tread instead of crossing the Link just
-to stand on the identical world position. When the viewed floor
-is not the player's floor, `update_player_preview` instead plans through
-`plan_route_to` to the hovered cell and draws that Link chain from the player's
-own floor onward. The preview therefore shows the whole route to the hovered
-cell, using the shortest reachable stairwell, before the player commits to a
-click. A target placed on another floor keeps that preview when the cursor is
-not over an open cell, on either the target floor's view or the player's own
-floor view; only an active hover over an open cell replaces it. If a newly
-hovered cell cannot be routed, the last valid preview stays rather than
-clearing, so crossing walls or unreachable pockets does not make the line
-flicker away. A northbound
-crossing first clears the gate on the top landing and walks the sibling run
-down, so the descent turns over the switchback instead of cutting back through
-the divider. A southbound crossing walks straight down the gate run. A clear
-straight leg is preferred when the line is open, so the walk does not zigzag
-between cell centres. When the final target is on the stairwell itself (a tread
-or the mid landing), the last Link skips the exit walk and routes straight from
-the gate to the target. Each floor piece is filtered and door-centred, then rounded once; the joints
-between the pieces are rounded as well, so the route does not kink where it
-changes floor. If several windows overlap on a shared landing, the
-record whose run center is nearest the click wins. The first movement step after a handoff is locked out, so the step that starts
-on the gate line cannot fire the opposite record straight back; every later
-step can cross normally in either direction.
-Every floor's nav grid is built by `nav_build`, whose snapped 8-unit origin
-puts the cell centres on the same `8k + 4` world lattice on 1F, 2F, and 3F, so
-the stairwell lanes and gate points line up across floors without sharing a
-union origin. The chain is 1F to 2F on A, then 2F to 3F on B, and the reverse records
-return through 3F, 2F, and 1F. Each floor walks the same clockwise U on the way up: up
-the left run, across the top landing, down the right run, through the gate, then
-down the gate run to the next landing. The return walks the U counterclockwise,
-crosses the gate northbound, and ends at the 1F orange. The 1F plan walls the
-right run foot and the 3F plan walls the left run foot as ordinary walls, so the
-annotation's red blocker appears and disappears with the rendered floor while
-2F has neither wall.
+The shipped RE2 library levels carry two `StairConnector` records on the
+top-right switchback stairwell: one on 1F (`0 <-> 1`) and one on 2F (`1 <-> 2`),
+each with 4 polyline points `(324, -84) -> (324, -140) -> (340, -140) -> (340, -84)`,
+width `16`, and `switch_t = 0.65625` (placing the floor switch at `(340, -128)`
+at the top of the right run).
 
-A record's Dracula-green gate line, approach arrow, and `2F->3F` label belong to its
-`from_floor`, so `draw_stair_flights_level` draws them only when the drawn floor
-matches `from_floor`. The exit is the landing the walk stops on. It is not
-drawn as an arrival marker; the selected Link shows a small square handle on it
-so it stays draggable. The active floor and the onion floor use the same rule.
+`draw_connectors_for_floor` renders every `StairConnector` visible on the drawn
+floor (`low_floor == floor || high_floor == floor`): the floor's active half
+draws bright green with directional chevrons pointing `low -> high`, the other
+floor's half draws dimmed, and an amber diamond marks the `switch_t` point with
+a `<low><-><high>` label. Selecting a connector from either floor reveals
+draggable vertex handles for every `pts[k]` and makes the switch diamond
+draggable along the polyline (`[0.05, 0.95]`).
 
-The Link tool writes those records, and loaded files may still carry legacy
-half-landing records written by the removed Flight tool. One Link action joins
-two existing stair runs at chosen ends, one on each of two neighbouring floors,
-and writes two one-way `StairFlight` records, one into each floor's `Level`.
-`StairFlight` is reused unchanged: there is no link id, no group record, no new
-record type, and no save-version bump. The two records are the link. A pair
-authored on the top ends of the two right runs is a floor switcher; the runtime
-recognises it from the gate geometry, not from a new field.
-
-A run end is the centre of the run rectangle's end edge. For a vertical run the
-min end is `min.y` and the max end is `max.y`; for a horizontal run they are
-`min.x` and `max.x`. `link_run_end_at` requires the click inside the run
-rectangle inflated by `LINK_END_TOL` (16 world units) and within the same
-tolerance of the nearer end point, then derives the outward direction.
-
-Placement is two steps. The first click stores an Editor-owned `LinkDraft` with
-the floor, run rectangle, linked end point, and outward direction.
-Nothing enters a level. Because the draft is Editor state rather than level
-state, a floor switch keeps it, while Esc, a tool switch, play mode, New, and
-Open drop it. Before the first click, and again after a floor switch with the
-draft pending, `draw_link_hover` calls the same `link_run_end_at`, so the cyan
-box and diamond show the exact point the next click will use on the active
-floor. `draw_snap_indicator` has a `TOOL_LINK` case that puts the purple dot on
-that run end instead of the raw cursor, and the Link tool bypasses the
-both-snap-toggles-off early return because it does not use the grid. The second
-click builds both entry boxes from the run width and `LINK_ENTRY_DEPTH` (8 world
-units), calls `level_add_stair_flight` once per floor, and commits both floor
-histories. The first side uses the panel's direction; the second side always
-points outward from its run. Each record's `exit` is the other run's linked end,
-so the walk lands on the other side. Two runs joined at their top ends share
-world coordinates, so the resulting records form one shared gate; their exits
-still point at each other's gate and can be edited to the landings below.
-
-The inspector calls the records Links. It shows `Link <n> of <count>`, the
-Transition and Direction combos, entry position and size, exit position, floor
-pair, and **Switch to the other side** when a mate exists. `find_link_mate`
-scans every loaded floor for a record whose `from_floor` and `to_floor` are
-swapped and that either has its exit within `LINK_MATE_TOL` (1 world unit) of
-this entry box centre and its entry centre within the same tolerance of this
-exit (two runs joined end to end), or shares this entry box centre (the two
-directions of one floor switcher).
-The button calls `enter_floor` first when the mate lives elsewhere, then
-`sel_only(SEL_FLIGHT, mate)`. The four half-landing presets stay for old files,
-and `Floor to next floor` and `Floor to previous floor` let a fresh Link record
-match a preset instead of `Custom`. The inspector still edits the box, exit,
-transition, and direction. Deleting one side leaves the other on its floor.
+The Link tool (key `7`) builds a `StairConnector` in one polyline flow using an
+Editor-owned `LinkDraft`: click 1 sets the start point on the active floor,
+additional clicks on the same floor append interior corners, and switching
+floors and clicking the exit normalizes the polyline so `low_floor < high_floor`,
+stores it once on `low_floor`, commits `low_floor`'s history, and selects the
+new connector. `Backspace` removes the last draft point; `Esc`, a tool switch,
+play mode, New, or Open cancels the draft. The inspector edits Width, Switch %,
+Add/Remove corner, **Switch to <other floor>**, locking (`L`), and Delete from
+either connected floor.
 
 The player marker is owned by one floor (`Editor.player_floor`) and stored only
 in that floor's `Level`. Switching the viewed floor only swaps documents; it
@@ -324,57 +220,38 @@ one floor is edited. A geometry edit invalidates only that floor's entry, and
 undo, redo, New, and Open clear the cache.
 
 A cross-floor target and its route are `Editor` state. `CrossTarget` holds a
-present flag, a floor, and the clicked cell's centre. `CrossRoute` holds an active
-flag, an ordered `PlannedLink` list (`floor`, `index`, `exit_point`), and a
-cursor. The list holds up to four times `FLOOR_MAX` records, so indirect
-multi-stairwell chains fit. The existing `player_path` carries the points, and
-the parallel `player_path_floor` array tags each point with its floor. Nothing is
-written to a level, so the save format and every level record stay unchanged and
-a route never enters an undo snapshot.
+present flag, a floor, and the clicked position. `CrossRoute` tracks whether a
+cross-floor walk is active and how many floor transitions have completed.
+`player_path` carries the points, and the parallel `player_path_floor` and
+`player_path_conn` arrays tag each point with its owning floor and optional
+connector reference. Nothing is written to a level, so a route never enters an
+undo snapshot.
 
-The planner runs a shortest-path search over `(floor, Link)` states. The start
-state is the player's floor and cell; a Link record with `!from_mid &&
-!to_mid` from a loaded floor is one edge, and its destination state is that
-record's resolved exit on the destination floor. Each edge costs the A* walk
-length to the entry plus a small hop penalty and the destination walk-out;
-`nav_cells_connected` rejects a Link whose entry sits in a disconnected room
-before any path is searched, and the same test decides when the goal floor is
-reached. Reconstructing the predecessor chain gives the Link order in walk
-order. On the shipped single-stairwell set this picks the same two-Link chains
-as before, while a floor with two stairwells now uses whichever is genuinely
-reachable and shortest.
+Routing uses one unified off-mesh Dijkstra planner (`plan_unified_route_raw`)
+for single-floor, cross-floor, mid-stair, and multi-floor waypoint paths:
 
-For each chosen Link the planner routes from the player position or the
-previous resolved exit, through the Link's approach cells, then through the
-handoff box. The approach is progress-aware: a walk already on the top landing
-above the gate run skips the approach entirely, one above the sibling or inside
-the sibling run skips only the stages it has passed, and only a walk still on
-the floor below takes the full clockwise U. The single far-end approach for a
-non-switchback entry is skipped when the player already stands inside the host
-run on the approach side of the gate line. Gates, landings, and the record exit
-are resolved to open cells on the destination grid before the walk is routed to
-them, so no leg is snapped sideways after routing.
-
-The route is assembled as filtered, door-centred points per floor with a pin
-flag per point, and each contiguous same-floor piece is rounded exactly once by
-`nav_round_polyline_ex`. Door centres, gate walk-out points, resolved exits, and
-the final target are pinned; approach corners and the switchback `via` are left
-to round. `smooth_route_pieces` remaps every `exit_point` to the smoothed path
-and then rounds the joint where the source and destination pieces meet. Every
-arc keeps the destination floor tag and the exit index stays at the arc entry,
-so the walk never skips half a turn or jumps past the gate.
-
-`try_stair_transition` reads the planned Link at the cursor while a route is
-active. It matches the record against the player floor, the entry box, and the
-travel direction, and it ignores every other flight. It bypasses
-`stair_goal_allows` because the path goal is now on another floor. The handoff
-keeps the player at the crossing point and keeps the path, the path index, the
-waypoints, and `player_moving`; it advances the cursor and points the path
-index at the appended exit, so the next update walks from the crossing point to
-the exit on the new floor. The view switches through
-`enter_floor` and sets the player as the follow target, so the camera follows
-every handoff. When the last point is reached, `update_player` clears the
-active route and reports `Target reached`.
+- `resolve_endpoint_on_floor` classifies any start or target position on a floor
+  as either mid-stair on a `StairConnector`'s active half for that floor
+  (`t <= switch_t` on `low_floor`, `t >= switch_t` on `high_floor`, within
+  `width / 2`) or a walkable flat `NavGrid` cell.
+- The graph nodes are `START`, `GOAL`, and `(LOW(c), HIGH(c))` for every loaded
+  `StairConnector c`. Flat-floor edges use `nav_cells_connected` (O(1)) with
+  Euclidean lower-bound pruning before calling `nav_path_length`. Connector
+  edges traverse `c` in either direction (or any sub-range `[t0, t1]` for
+  mid-stair starts/goals) at cost `arc_length + hop_penalty`.
+- `connector_sample_range` emits the connector vertices along `[t0, t1]` and,
+  whenever `switch_t` is crossed, emits the exact switch point `S` twice: once
+  tagged with the departing floor and immediately again tagged with the arriving
+  floor. Both switch points are pinned; interior corners and connector endpoints
+  remain unpinned so `smooth_path_pieces` rounds each contiguous same-floor
+  piece once via `nav_round_polyline_ex` without kinks at the floor boundary.
+- Runtime playback in `update_player_step` is purely deterministic: whenever
+  `player_path_floor[player_path_index] != player_floor`, `apply_floor_handoff`
+  moves the player marker to the arriving floor at the exact switch coordinate
+  and heading (zero jump, zero snap, no tripwire boxes or ping-pong hold flags),
+  switches the view via `enter_floor`, and continues seamlessly along the next
+  floor's points. When the final point is reached, `update_player_step` clears
+  the active route and reports `Target reached`.
 
 `Space` pauses play mode. While paused the frame loop skips `update_player`,
 `update_stair_lock`, and `update_camera`, so the player, the cross-floor route,

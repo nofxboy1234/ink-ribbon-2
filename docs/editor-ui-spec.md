@@ -156,10 +156,9 @@ Show properties for the selected object, all edits through `level.*` and committ
 - Door: wall id, position slider over the host t range, width slider from `DOOR_MIN_WIDTH` to host length, Delete.
 - Label: single-line text input, size slider 8 to 48, position, Delete.
 - Stairs: direction buttons, step count slider `STAIR_MIN_STEPS` to `STAIR_MAX_STEPS`, Flip checkbox, falloff combo, faint and bright opacity sliders, size, position, Delete.
-- Link: record number, Transition combo, Direction combo, entry position and size, exit position, floor pair, **Switch to the other side** when the reverse record exists, a note that the player must cross the green line moving in the record's direction, and Delete. A record matching no preset shows `Custom`.
-- The Link inspector heading is `Link` and the count reads `Link <n> of <count>`. The Level counts show `Links <count>`. A multi-selection shows `Links <count>`. **Switch to the other side** finds the reverse record across every loaded floor and selects it, switching the active floor first when the mate lives elsewhere. The mate rule is `from_floor` and `to_floor` swapped and either the mate's exit within `LINK_MATE_TOL` (1 world unit) of this entry box centre with this exit within the same tolerance of the mate's entry box centre, or the same entry box centre on both records (the two directions of one floor switcher). The button is absent when no mate answers. There is no Teleport inspector, because the editor no longer selects teleport records.
+- Link: floor pair (`1F <-> 2F`), owner floor note, Width slider (`CONNECTOR_MIN_WIDTH` to 64), Switch % slider (`5%` to `95%`), **Add corner** / **Remove corner**, **Switch to <other floor>** (switches the view and keeps the connector selected), coordinates/length summary, and Delete. Links support locking (`L` / Lock selection checkbox) like other objects. There is no Teleport inspector, because the editor no longer selects teleport records.
 
-Above the object properties, show a Lock selection checkbox when anything is selected and no Link is selected. It is checked when every selected object is locked; ticking it locks all selected objects and unticking unlocks them. A Link has no locked field, so the checkbox is hidden whenever the selection contains a Link. If any selected object is locked, the properties and Delete are disabled; the checkbox stays enabled so the selection can be unlocked. When exactly one object is selected, show its properties. When more than one is selected, show the total, per-kind counts, a short hint, and Delete. When nothing is selected, show level counts and a short controls list. The Level counts list Walls, Shapes, Doors, Labels, Stairs, and Links. They no longer list Teleports.
+Above the object properties, show a Lock selection checkbox when anything is selected. It is checked when every selected object is locked; ticking it locks all selected objects and unticking unlocks them. If any selected object is locked, the properties and Delete are disabled; the checkbox stays enabled so the selection can be unlocked. When exactly one object is selected, show its properties. When more than one is selected, show the total, per-kind counts, a short hint, and Delete. When nothing is selected, show level counts and a short controls list. The Level counts list Walls, Shapes, Doors, Labels, Stairs, and Links (visible on the active floor). They no longer list Teleports.
 
 ## Player and play mode
 
@@ -182,46 +181,22 @@ At most one player record exists. The Player section at the bottom of the left p
 
 ## Link
 
-The Link tool joins two existing stair runs at chosen ends, one on each of two neighbouring floors. Key 7 selects it. It creates no new record type: one action writes two one-way `StairFlight` records, one into each floor's `Level`.
+The Link tool (key `7`) creates one bidirectional `StairConnector` polyline connecting two floors. One connector represents one physical stair flight (straight, L-turn, or U-switchback) and is stored once on `low_floor`'s `Level` so both floors always agree.
 
-### Run ends
+### Authoring flow
 
-A run end is the centre of the run rectangle's end edge. For a `STAIRS_V` run the min end is `min.y` (top) and the max end is `max.y` (bottom); for a `STAIRS_H` run the min end is `min.x` (left) and the max end is `max.x` (right). `link_run_end_at` searches the active floor's runs from newest to oldest. The click must lie inside the run rectangle inflated by `LINK_END_TOL` (16 world units) and within the same tolerance of the nearer end point. The outward direction is north or south for a vertical run and west or east for a horizontal one.
+1. Click on the starting floor to place the first point (snapped via the normal drawing snap chain).
+2. Click additional points on the same floor for interior landings or switchback corners (up to 8 points total). Press `Backspace` to undo the last point.
+3. Switch to the destination floor (tab or Up/Down arrow) and click the exit point. The editor normalizes the polyline so `low_floor < high_floor`, saves the single `StairConnector` on `low_floor` (default `switch_t = 0.5`, width from the left panel slider), selects it, and returns to Select unless Q-lock is on.
 
-### Two-step flow
+`Esc`, a tool switch, entering play mode, New, or Open cancels an in-progress draft.
 
-The first click stores an Editor-owned draft with the floor, run rectangle, linked end point, and outward direction. Nothing enters a level. The panel's Direction combo sets the first side's travel direction and defaults to the outward direction at the clicked end. The status reads `First end set; switch floors and click the other end`.
+### Visuals and editing
 
-Before the first click, and again after a floor switch with a draft pending, the editor draws the cyan entry box and diamond for the run end under the pointer. This is the exact point the next click will use. The marker tracks the pointer through `link_run_end_at`, so it never shows the raw cursor. While the draft is active on its own floor, the first end keeps its marker and no second-end marker draws.
-
-The draft survives a floor switch. `Esc`, a tool switch, entering play mode, New, and Open drop it. A second click on the same floor reports `The second end must be on another floor`; a non-adjacent floor reports `Link joins neighbouring floors only`. Both keep the draft. A second miss outside every run end keeps it as well.
-
-The second click finds a run end on the now active floor and adds both records:
-
-- On the first floor: `from_floor` A, `from_mid` false, `to_floor` B, `to_mid` false, `dir` from the panel, `entry` at A's end, and `exit` at B's linked end point.
-- On the active floor: the reverse, with `dir` set to B's outward direction, `entry` at B's end, and `exit` at A's linked end point.
-
-Both entry boxes are the run width across and `LINK_ENTRY_DEPTH` (8 world units) along, centred on the end so the box centre sits on the run boundary. `level_add_stair_flight` validates each record. The editor commits both floor histories, selects the active side, clears the draft, and reports `Links added`. Select still edits either record; the two records are one-way and deleting one leaves the other in place.
-
-The Link inspector calls the records Links. Its **Switch to the other side** button finds the reverse record across the loaded floors and selects it, calling `enter_floor` first when the mate lives on another floor. The mate rule is `from_floor` and `to_floor` swapped, the mate's exit within `LINK_MATE_TOL` (1 world unit) of this entry box centre, and this exit within the same tolerance of the mate's entry box centre. The button is absent when no mate answers. Clicking it on the selected reverse record returns to the forward side the same way.
-
-### Draw layers
-
-A record's green gate line, approach arrows, and floor label belong to its `from_floor`, so `draw_stair_flights_level` draws them only when the drawn floor equals `from_floor`. The exit is the landing the walk stops on; it is not drawn as an arrival marker. A selected Link draws no box handles or landing square. The active floor and the onion floor both use the rule.
-
-### Presets
-
-The Link inspector offers six transitions, the four half-landing presets kept for old files plus `Floor to next floor` `(F,0) -> (F+1,0)` and `Floor to previous floor` `(F,0) -> (F-1,0)`. Each side of a fresh Link pair matches one of the two full-floor presets, so a new record never shows `Custom`. A floor that does not allow a preset filters it out with `level_stair_flight_valid`.
-
-## Link records
-
-A Link is two one-way `StairFlight` records, one per floor. The shipped levels carry two pairs on the top-right stairwell, all on one shared switcher gate at `(328, -133.5)` to `(344, -125.5)` across the top of the right run. Pair A joins 1F and 2F, pair B joins 2F and 3F. The upward records point south and the downward records point north. The 1F record, the two 2F records, and the 3F record all share the gate box, so 2F carries a southbound record up to 3F and a northbound record down to 1F. The upward records exit at the right landing `(336, -82)` on the floor above; the downward records exit at the left landing `(320, -82)` on the floor below. The 3F player record stays in the shipped level; 1F and 2F carry none.
-
-The gate is the green floor-switcher line in the annotation. The chain is 1F to 2F on A, then 2F to 3F on B. Going up, the player enters on the current floor's landing, climbs the left run, crosses the top landing, and comes down the right run; crossing the gate southbound changes the floor, and the walk continues down the right run to the landing. Going down, the player enters at the right run foot, climbs it northbound through the gate, crosses the top landing, and comes down the left run to the lower landing. On 2F the player walks west or east across the bottom landing between the two run feet, so every floor traces the whole U. The rendered plan changes around the same stairwell. The 1F plan walls the right run foot and the 3F plan walls the left run foot; those ordinary walls are the annotation's red blocker, so it appears or disappears with the rendered floor and 2F has none.
-
-A record hands off whenever the player's `player_floor` and half-landing flag match its `from` state and the player's path crosses the green gate line while moving in the record's direction; standing in the box next to the line does not switch. On the shared 2F gate the direction decides: a southbound step picks the record up to 3F and a northbound step picks the record down to 1F. A target on another floor asks the cross-floor planner to take the switchback U to the gate; a click on the player's floor is a direct waypoint and never adds the approach. The cross-floor approach cells are internal path points, not numbered waypoints, so the hover preview and the executed walk match and end in the final cell centre. When two gates are close, the nearest green line wins. Clicking the middle of a run only walks onto the treads. An unplanned crossing keeps the player at the crossing point on the new floor and continues straight to the walk's existing destination when it is reachable, otherwise it walks out to the record exit; a legacy standalone record still moves the player to its exit. The planned source leg ends at the route's natural crossing of the gate line, and the new-floor gate point keeps that lateral position, so a straight path stays straight through the handoff. The heading is kept, and a handoff that moves the player starts the same smooth camera pan as `C`. The first movement step after a handoff is locked out, so the step that starts on the gate line cannot fire the opposite record straight back; every later step can cross normally in either direction.
-
-Legacy records that start or end on a half landing still load, draw, and play. The four half-landing presets describe them. The shipped levels no longer use a half landing. Teleport records load and save with the format, but the editor does not draw, select, edit, or play them.
+- `draw_connectors_for_floor` draws every `StairConnector` whose `low_floor` or `high_floor` matches the viewed floor: the active floor's half draws bright green with directional chevrons (`low -> high`), the other floor's half draws dimmed, and an amber diamond marks the `switch_t` floor-switch point with a `1F<->2F` label.
+- Select can pick, move, lock, or delete a `StairConnector` from either connected floor. Selecting it shows draggable vertex circles at every `pts[k]` and lets you drag the amber switch diamond directly along the polyline (`5%`–`95%`).
+- The shipped RE2 library levels carry two `StairConnector` records on the top-right switchback stairwell: `1F <-> 2F` on `re2-library-1f.lvl` and `2F <-> 3F` on `re2-library-2f.lvl`, each tracing `(324, -84) -> (324, -140) -> (340, -140) -> (340, -84)` with `width = 16` and `switch_t = 0.65625` (`(340, -128)`).
+- Legacy `stair_flight` and `teleport` records still load and save in `ink-level 4` for backward compatibility, but the editor does not select, edit, or route through them.
 
 ## Tool options in the left panel
 
