@@ -4061,6 +4061,13 @@ static void update_player_preview(Editor* e) {
             target_floor = e->cross_target.floor;
             goal_key = -2;
         } else {
+            /* The cursor is not over a walkable cell. Keep the last valid
+               preview instead of letting the route flicker away whenever the
+               pointer crosses a wall, a panel, or empty space. */
+            if (e->preview_cross && e->preview_count > 0 &&
+                e->preview_floor == e->floor_index) {
+                return;
+            }
             e->preview_count = 0;
             return;
         }
@@ -4077,6 +4084,12 @@ static void update_player_preview(Editor* e) {
         if (!plan_route_to(e, target_floor, target, links, &link_count,
                            e->preview_path, floors, &count) ||
             count <= 0) {
+            /* An unreachable cell should not erase a preview that already
+               works; keep the last valid one. */
+            if (e->preview_count > 0 &&
+                e->preview_floor == e->floor_index) {
+                return;
+            }
             e->preview_count = 0;
             return;
         }
@@ -4120,6 +4133,10 @@ static void update_player_preview(Editor* e) {
         if (!plan_route_to(e, e->cross_target.floor, target, links,
                            &link_count, e->preview_path, floors, &count) ||
             count <= 0) {
+            if (e->preview_count > 0 &&
+                e->preview_floor == e->floor_index) {
+                return;
+            }
             e->preview_count = 0;
             return;
         }
@@ -4144,6 +4161,12 @@ static void update_player_preview(Editor* e) {
         return;
     }
     if (e->player_waypoint_count == 0 && extra < 0) {
+        /* No hover target and nothing queued: keep the last valid preview so
+           moving over a wall or off the canvas does not make it vanish. */
+        if (!e->preview_cross && e->preview_count > 0 &&
+            e->preview_floor == e->floor_index) {
+            return;
+        }
         e->preview_count = 0;
         return;
     }
@@ -4156,6 +4179,10 @@ static void update_player_preview(Editor* e) {
     }
     int n = build_waypoint_path(e, extra, e->preview_path, NAV_MAX_PATH);
     if (n <= 0) {
+        /* Keep the last valid preview if this hover target is unreachable. */
+        if (e->preview_count > 0 && e->preview_floor == e->floor_index) {
+            return;
+        }
         e->preview_count = 0;
         return;
     }

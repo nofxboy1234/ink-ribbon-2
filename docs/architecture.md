@@ -182,7 +182,10 @@ own floor onward. The preview therefore shows the whole route to the hovered
 cell, using the shortest reachable stairwell, before the player commits to a
 click. A target placed on another floor keeps that preview when the cursor is
 not over an open cell, on either the target floor's view or the player's own
-floor view; only an active hover over an open cell replaces it. A northbound
+floor view; only an active hover over an open cell replaces it. If a newly
+hovered cell cannot be routed, the last valid preview stays rather than
+clearing, so crossing walls or unreachable pockets does not make the line
+flicker away. A northbound
 crossing first clears the gate on the top landing and walks the sibling run
 down, so the descent turns over the switchback instead of cutting back through
 the divider. A southbound crossing walks straight down the gate run. A clear
