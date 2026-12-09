@@ -175,7 +175,13 @@ upward gate it walks the sibling run foot, the sibling top landing, and the
 gate run top; other records keep the single far-end approach. The route then
 appends the gate walk point on the new floor and routes the exit from there.
 The waypoint preview and the executed walk share `build_waypoint_path`, so they
-show the same line and both end in the final cell centre. When the viewed floor
+show the same line and both end in the final cell centre. Queued waypoints may
+sit on several floors: each single-floor leg is filtered and door-centred, a
+leg to another floor is planned as a complete cross-floor route, and the
+contiguous same-floor runs are rounded separately. The resulting points keep
+their floor tags, and `player_path_floors_exact` tells an unplanned Link
+handoff not to retag the remaining route. Markers draw and pop only on their own
+floor. When the viewed floor
 is not the player's floor, `update_player_preview` instead plans through
 `plan_route_to` to the hovered cell and draws that Link chain from the player's
 own floor onward. The preview therefore shows the whole route to the hovered
