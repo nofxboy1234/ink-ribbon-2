@@ -4047,15 +4047,26 @@ static void update_player_preview(Editor* e) {
 
     if (!player_here) {
         /* On another floor's view, preview the whole chain from the player
-           through the nearest reachable Link to the hovered cell. */
-        if (extra < 0) {
+           through the nearest reachable Link to the hovered cell. When the
+           cursor is not over an open cell, keep showing the route to a target
+           that was already placed, so placing a cross-floor target does not
+           make the preview vanish. */
+        Vec2 target = v2(0.0f, 0.0f);
+        int target_floor = e->floor_index;
+        int goal_key = extra;
+        if (extra >= 0) {
+            target = nav_cell_center(&e->nav, extra);
+        } else if (e->cross_target.present) {
+            target = e->cross_target.pos;
+            target_floor = e->cross_target.floor;
+            goal_key = -2;
+        } else {
             e->preview_count = 0;
             return;
         }
-        Vec2 target = nav_cell_center(&e->nav, extra);
         if (e->preview_cross && e->preview_count > 0 &&
             e->preview_floor == e->floor_index &&
-            e->preview_goal == extra &&
+            e->preview_goal == goal_key &&
             v2_dist(e->preview_target, target) <= 0.01f) {
             return;
         }
@@ -4063,7 +4074,7 @@ static void update_player_preview(Editor* e) {
         int link_count = 0;
         int floors[NAV_MAX_PATH];
         int count = 0;
-        if (!plan_route_to(e, e->floor_index, target, links, &link_count,
+        if (!plan_route_to(e, target_floor, target, links, &link_count,
                            e->preview_path, floors, &count) ||
             count <= 0) {
             e->preview_count = 0;
@@ -4073,21 +4084,65 @@ static void update_player_preview(Editor* e) {
         for (int i = 0; i < count; i++) e->preview_floors[i] = floors[i];
         e->preview_cross = true;
         e->preview_floor = e->floor_index;
-        e->preview_goal = extra;
+        e->preview_goal = goal_key;
         e->preview_target = target;
         e->preview_start = -1;
         e->preview_wp_count = -1;
         if (trace_player_on()) {
             fprintf(stderr,
                     "PREVIEW_CROSS player_floor=%d view_floor=%d "
-                    "target=(%.3f,%.3f) points=%d links=%d end=(%.3f,%.3f)\n",
-                    e->player_floor, e->floor_index, target.x, target.y, count,
-                    link_count, e->preview_path[count - 1].x,
+                    "target_floor=%d target=(%.3f,%.3f) points=%d links=%d "
+                    "end=(%.3f,%.3f)\n",
+                    e->player_floor, e->floor_index, target_floor, target.x,
+                    target.y, count, link_count, e->preview_path[count - 1].x,
                     e->preview_path[count - 1].y);
         }
         return;
     }
 
+    /* On the player's own floor with the cursor away from an open cell, keep
+       previewing a cross-floor target that was already placed. Without this
+       the route to a target on another floor vanishes as soon as the player's
+       floor is viewed again. */
+    bool target_fallback = extra < 0 && e->cross_target.present &&
+                           e->cross_target.floor != e->player_floor;
+    if (target_fallback) {
+        Vec2 target = e->cross_target.pos;
+        if (e->preview_cross && e->preview_count > 0 &&
+            e->preview_floor == e->floor_index && e->preview_goal == -2 &&
+            v2_dist(e->preview_target, target) <= 0.01f) {
+            return;
+        }
+        PlannedLink links[FLOOR_MAX * 4];
+        int link_count = 0;
+        int floors[NAV_MAX_PATH];
+        int count = 0;
+        if (!plan_route_to(e, e->cross_target.floor, target, links,
+                           &link_count, e->preview_path, floors, &count) ||
+            count <= 0) {
+            e->preview_count = 0;
+            return;
+        }
+        e->preview_count = count;
+        for (int i = 0; i < count; i++) e->preview_floors[i] = floors[i];
+        e->preview_cross = true;
+        e->preview_floor = e->floor_index;
+        e->preview_goal = -2;
+        e->preview_target = target;
+        e->preview_start = -1;
+        e->preview_wp_count = -1;
+        if (trace_player_on()) {
+            fprintf(stderr,
+                    "PREVIEW_CROSS player_floor=%d view_floor=%d "
+                    "target_floor=%d target=(%.3f,%.3f) points=%d links=%d "
+                    "end=(%.3f,%.3f)\n",
+                    e->player_floor, e->floor_index, e->cross_target.floor,
+                    target.x, target.y, count, link_count,
+                    e->preview_path[count - 1].x,
+                    e->preview_path[count - 1].y);
+        }
+        return;
+    }
     if (e->player_waypoint_count == 0 && extra < 0) {
         e->preview_count = 0;
         return;
@@ -5250,7 +5305,8 @@ static void draw_player_path(const Editor* e) {
        its waypoint, so the segment feeding that square takes its colour. */
     int target[NAV_MAX_PATH + 2];
     int wp = 0;
-    int wp_total = cross_preview ? 0 : e->player_waypoint_count;
+    int wp_total =
+        (cross_preview || e->preview_cross) ? 0 : e->player_waypoint_count;
     for (int i = 0; i < draw_end; i++) {
         target[i] = wp < wp_total ? wp : -1;
         if (wp < wp_total) {
@@ -9151,8 +9207,14 @@ static void handle_shortcuts(Editor* e) {
         else if (igIsKeyPressedEx(ImGuiKey_Escape, false)) {
             clear_cross_target(e);
             e->player_moving = false;
+            e->player_pivot = false;
             e->player_path_count = 0;
+            e->player_path_index = 0;
+            e->stair_hold = false;
             clear_waypoints(e);
+            /* Clearing the walk also leaves the pause, otherwise canvas
+               clicks stay blocked with no route left to resume. */
+            e->paused = false;
             set_status(e, false, "Player stopped");
         } else if (igIsKeyPressedEx(ImGuiKey_F, false)) {
             e->fit_pending = true;

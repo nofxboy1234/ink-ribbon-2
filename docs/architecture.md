@@ -180,7 +180,9 @@ is not the player's floor, `update_player_preview` instead plans through
 `plan_route_to` to the hovered cell and draws that Link chain from the player's
 own floor onward. The preview therefore shows the whole route to the hovered
 cell, using the shortest reachable stairwell, before the player commits to a
-click. A northbound
+click. A target placed on another floor keeps that preview when the cursor is
+not over an open cell, on either the target floor's view or the player's own
+floor view; only an active hover over an open cell replaces it. A northbound
 crossing first clears the gate on the top landing and walks the sibling run
 down, so the descent turns over the switchback instead of cutting back through
 the divider. A southbound crossing walks straight down the gate run. A clear
@@ -366,7 +368,9 @@ active route, keeps the target marker, and reports `Target reached`.
 `update_stair_lock`, and `update_camera`, so the player, the cross-floor route,
 and the camera pan freeze; the path, path index, target, waypoints, and floor
 state are untouched, and canvas clicks are ignored. Pressing `Space` again
-resumes the same step; leaving play mode clears the pause.
+resumes the same step; leaving play mode clears the pause. `Esc` clears the
+active route, its target, and the queued waypoints, and also leaves the pause,
+so clicks can immediately place waypoints again.
 
 `draw_player_path` draws only the part of the remaining route that belongs to
 the viewed floor, using the per-point floor tags. A route from 3F to 2F
