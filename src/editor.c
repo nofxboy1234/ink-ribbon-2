@@ -487,10 +487,15 @@ struct Editor {
     bool camera_zoom_active;
     float camera_zoom_target;
     Vec2 preview_path[NAV_MAX_PATH];
+    int preview_floors[NAV_MAX_PATH];
     int preview_count;
     int preview_start;
     int preview_goal;
     int preview_wp_count;
+    /* Cross-floor hover preview: the viewed floor and its target cell. */
+    bool preview_cross;
+    int preview_floor;
+    Vec2 preview_target;
     sg_image player_image;
     sg_view player_view;
     sg_sampler player_sampler;
@@ -1855,6 +1860,17 @@ static void start_camera_pan_to_player(Editor* e) {
 }
 
 static void recenter_player_camera(Editor* e) {
+    if (e->player_floor < 0) {
+        set_status(e, true, "No player to center on");
+        return;
+    }
+    /* C always returns to the floor that owns the player, even when another
+       floor is currently viewed. */
+    if (e->floor_index != e->player_floor &&
+        !enter_floor(e, e->player_floor)) {
+        set_status(e, true, "No player to center on");
+        return;
+    }
     if (!e->level.player_present) {
         set_status(e, true, "No player to center on");
         return;
@@ -1862,6 +1878,14 @@ static void recenter_player_camera(Editor* e) {
     e->camera_zoom_target = ZOOM_100;
     e->camera_zoom_active = true;
     start_camera_pan_to_player(e);
+    if (e->paused) {
+        /* Pause freezes the camera animation, but an explicit C should still
+           land on the player at 100% immediately. */
+        e->camera.center = e->level.player_pos;
+        e->camera.zoom = ZOOM_100;
+        e->camera_zoom_active = false;
+        e->camera_pan_active = false;
+    }
     set_status(e, false, "Centering on player at 100%%");
 }
 
@@ -2945,10 +2969,10 @@ static void smooth_route_pieces(Editor* e, Vec2* points, int* floors,
    reach the same floor are both considered. Unreachable Links are skipped
    with an O(1) connected-component test, and edge cost is the A* walk length
    plus a small hop penalty and the destination walk-out. */
-static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
-                             Vec2* points, int* out_floors, int* out_count) {
+static bool plan_route_to(Editor* e, int target_floor, Vec2 target_pos,
+                          PlannedLink* links, int* out_link_count,
+                          Vec2* points, int* out_floors, int* out_count) {
     int start_floor = e->player_floor;
-    int target_floor = e->cross_target.floor;
     if (start_floor < 0 || target_floor < 0 || start_floor == target_floor) {
         return false;
     }
@@ -2960,17 +2984,17 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
         return false;
     }
     bool target_in_well =
-        stair_point_in_well(target_level, e->cross_target.pos);
+        stair_point_in_well(target_level, target_pos);
     Vec2 start = start_level->player_pos;
     int start_cell = nav_cell_at_world(start_nav, start);
     if (!nav_cell_is_open(start_nav, start_cell)) {
         start_cell = nav_nearest_open_cell_clear(start_nav, start, 3, 0);
     }
     if (start_cell < 0) return false;
-    int target_cell = nav_cell_at_world(target_nav, e->cross_target.pos);
+    int target_cell = nav_cell_at_world(target_nav, target_pos);
     if (!nav_cell_is_open(target_nav, target_cell)) {
         target_cell = nav_nearest_open_cell_clear(
-            target_nav, e->cross_target.pos, 3, 0);
+            target_nav, target_pos, 3, 0);
     }
     if (target_cell < 0) return false;
 
@@ -3300,7 +3324,7 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
                              target_floor, pts, floors, pinned, &count)) {
         return false;
     }
-    if (!append_pinned_point(e->cross_target.pos, target_floor, true, pts,
+    if (!append_pinned_point(target_pos, target_floor, true, pts,
                              floors, pinned, &count)) {
         return false;
     }
@@ -3314,6 +3338,13 @@ static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
     *out_link_count = chain_len;
     *out_count = count;
     return true;
+}
+
+/* Plan the route to the play-mode cross-floor target. */
+static bool plan_cross_route(Editor* e, PlannedLink* links, int* out_link_count,
+                             Vec2* points, int* out_floors, int* out_count) {
+    return plan_route_to(e, e->cross_target.floor, e->cross_target.pos, links,
+                         out_link_count, points, out_floors, out_count);
 }
 
 /* Starts the planned route from the player's own floor, so the sprite is
@@ -3997,22 +4028,73 @@ static void update_camera(Editor* e, float dt) {
 }
 
 static void update_player_preview(Editor* e) {
-    if (!e->play_mode || !e->nav_ready || !e->level.player_present ||
+    if (!e->play_mode || !e->nav_ready || e->player_floor < 0 ||
         e->player_moving) {
         e->preview_count = 0;
         return;
     }
+    const Level* owner = level_for_floor(e, e->player_floor);
+    if (!owner || !owner->player_present) {
+        e->preview_count = 0;
+        return;
+    }
+    bool player_here = e->player_floor == e->floor_index;
     int extra = -1;
     if (e->cursor_valid) {
         int cell = nav_cell_at_world(&e->nav, e->cursor_world);
         if (nav_cell_is_open(&e->nav, cell)) extra = cell;
     }
+
+    if (!player_here) {
+        /* On another floor's view, preview the whole chain from the player
+           through the nearest reachable Link to the hovered cell. */
+        if (extra < 0) {
+            e->preview_count = 0;
+            return;
+        }
+        Vec2 target = nav_cell_center(&e->nav, extra);
+        if (e->preview_cross && e->preview_count > 0 &&
+            e->preview_floor == e->floor_index &&
+            e->preview_goal == extra &&
+            v2_dist(e->preview_target, target) <= 0.01f) {
+            return;
+        }
+        PlannedLink links[FLOOR_MAX * 4];
+        int link_count = 0;
+        int floors[NAV_MAX_PATH];
+        int count = 0;
+        if (!plan_route_to(e, e->floor_index, target, links, &link_count,
+                           e->preview_path, floors, &count) ||
+            count <= 0) {
+            e->preview_count = 0;
+            return;
+        }
+        e->preview_count = count;
+        for (int i = 0; i < count; i++) e->preview_floors[i] = floors[i];
+        e->preview_cross = true;
+        e->preview_floor = e->floor_index;
+        e->preview_goal = extra;
+        e->preview_target = target;
+        e->preview_start = -1;
+        e->preview_wp_count = -1;
+        if (trace_player_on()) {
+            fprintf(stderr,
+                    "PREVIEW_CROSS player_floor=%d view_floor=%d "
+                    "target=(%.3f,%.3f) points=%d links=%d end=(%.3f,%.3f)\n",
+                    e->player_floor, e->floor_index, target.x, target.y, count,
+                    link_count, e->preview_path[count - 1].x,
+                    e->preview_path[count - 1].y);
+        }
+        return;
+    }
+
     if (e->player_waypoint_count == 0 && extra < 0) {
         e->preview_count = 0;
         return;
     }
     int start_cell = nav_cell_at_world(&e->nav, e->level.player_pos);
-    if (start_cell == e->preview_start && extra == e->preview_goal &&
+    if (!e->preview_cross && e->preview_floor == e->floor_index &&
+        start_cell == e->preview_start && extra == e->preview_goal &&
         e->player_waypoint_count == e->preview_wp_count &&
         e->preview_count > 0) {
         return;
@@ -4026,6 +4108,9 @@ static void update_player_preview(Editor* e) {
     e->preview_goal = extra;
     e->preview_wp_count = e->player_waypoint_count;
     e->preview_count = n;
+    for (int i = 0; i < n; i++) e->preview_floors[i] = e->floor_index;
+    e->preview_cross = false;
+    e->preview_floor = e->floor_index;
 }
 
 static Rect label_world_rect(const Editor* e, const Label* label) {
@@ -5101,8 +5186,8 @@ static void draw_waypoints(const Editor* e) {
 
 /* Screen points plus the floor each one belongs to. A floor change splits the
    polyline instead of bridging two documents. */
-static int append_draw_point(ImVec2* pts, Vec2* world, int count, ImVec2 p,
-                             Vec2 w, float min_px) {
+static int append_draw_point(ImVec2* pts, Vec2* world, int* floors, int count,
+                             ImVec2 p, Vec2 w, int floor, float min_px) {
     if (count > 0) {
         float dx = p.x - pts[count - 1].x;
         float dy = p.y - pts[count - 1].y;
@@ -5110,6 +5195,7 @@ static int append_draw_point(ImVec2* pts, Vec2* world, int count, ImVec2 p,
     }
     pts[count] = p;
     world[count] = w;
+    floors[count] = floor;
     return count + 1;
 }
 
@@ -5117,32 +5203,39 @@ static void draw_player_path(const Editor* e) {
     if (!e->play_mode) return;
     bool player_here = e->player_floor == e->floor_index;
     bool paused_elsewhere = e->paused && !player_here;
-    if (!player_here && !paused_elsewhere) return;
+    bool cross_preview = !player_here && !e->player_moving &&
+                         e->preview_cross && e->preview_count > 0;
+    if (!player_here && !paused_elsewhere && !cross_preview) return;
+    if (e->player_floor < 0) return;
     const Level* owner = player_here ? &e->level
                                      : &e->floor_levels[e->player_floor];
     if (!owner->player_present) return;
 
     ImVec2 pts[NAV_MAX_PATH + 2];
     Vec2 world[NAV_MAX_PATH + 2];
+    int point_floor[NAV_MAX_PATH + 2];
     int count = 0;
     const float min_px = 3.0f;
     if (e->player_moving && e->player_path_count > 0) {
-        count = append_draw_point(pts, world, count,
+        count = append_draw_point(pts, world, point_floor, count,
                                   world_to_screen(e, owner->player_pos),
-                                  owner->player_pos, min_px);
+                                  owner->player_pos, e->player_floor, min_px);
         for (int i = e->player_path_index; i < e->player_path_count; i++) {
-            count = append_draw_point(pts, world, count,
+            count = append_draw_point(pts, world, point_floor, count,
                                       world_to_screen(e, e->player_path[i]),
-                                      e->player_path[i], min_px);
+                                      e->player_path[i],
+                                      e->player_path_floor[i], min_px);
         }
-    } else if (!e->player_moving && e->preview_count > 0 && player_here) {
-        count = append_draw_point(pts, world, count,
-                                  world_to_screen(e, e->level.player_pos),
-                                  e->level.player_pos, min_px);
+    } else if (!e->player_moving && e->preview_count > 0 &&
+               (player_here || cross_preview)) {
+        count = append_draw_point(pts, world, point_floor, count,
+                                  world_to_screen(e, owner->player_pos),
+                                  owner->player_pos, e->player_floor, min_px);
         for (int i = 0; i < e->preview_count; i++) {
-            count = append_draw_point(pts, world, count,
+            count = append_draw_point(pts, world, point_floor, count,
                                       world_to_screen(e, e->preview_path[i]),
-                                      e->preview_path[i], min_px);
+                                      e->preview_path[i],
+                                      e->preview_floors[i], min_px);
         }
     }
     if (count < 2) return;
@@ -5157,9 +5250,10 @@ static void draw_player_path(const Editor* e) {
        its waypoint, so the segment feeding that square takes its colour. */
     int target[NAV_MAX_PATH + 2];
     int wp = 0;
+    int wp_total = cross_preview ? 0 : e->player_waypoint_count;
     for (int i = 0; i < draw_end; i++) {
-        target[i] = wp < e->player_waypoint_count ? wp : -1;
-        if (wp < e->player_waypoint_count) {
+        target[i] = wp < wp_total ? wp : -1;
+        if (wp < wp_total) {
             ImVec2 marker = world_to_screen(e, e->player_waypoints[wp]);
             if (screen_dist(pts[i], marker) <= 6.0f) wp++;
         }
@@ -5172,11 +5266,23 @@ static void draw_player_path(const Editor* e) {
        segment-at-a-time draw would push thousands of primitives a frame. */
     int start = 0;
     while (start < draw_end) {
+        /* Each floor owns its own piece of the route: the next floor down is
+           hidden from above, and a floor the route never reaches draws
+           nothing. */
+        if (point_floor[start] != e->floor_index) {
+            start++;
+            continue;
+        }
         int first_segment = start + 1;
-        if (first_segment >= draw_end) break;
+        if (first_segment >= draw_end ||
+            point_floor[first_segment] != e->floor_index) {
+            start++;
+            continue;
+        }
         int color_id = target[first_segment];
         int run_end = first_segment;
         while (run_end + 1 < draw_end &&
+               point_floor[run_end + 1] == e->floor_index &&
                target[run_end + 1] == color_id) {
             run_end++;
         }

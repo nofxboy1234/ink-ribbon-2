@@ -175,7 +175,12 @@ upward gate it walks the sibling run foot, the sibling top landing, and the
 gate run top; other records keep the single far-end approach. The route then
 appends the gate walk point on the new floor and routes the exit from there.
 The waypoint preview and the executed walk share `build_waypoint_path`, so they
-show the same line and both end in the final cell centre. A northbound
+show the same line and both end in the final cell centre. When the viewed floor
+is not the player's floor, `update_player_preview` instead plans through
+`plan_route_to` to the hovered cell and draws that Link chain from the player's
+own floor onward. The preview therefore shows the whole route to the hovered
+cell, using the shortest reachable stairwell, before the player commits to a
+click. A northbound
 crossing first clears the gate on the top landing and walks the sibling run
 down, so the descent turns over the switchback instead of cutting back through
 the divider. A southbound crossing walks straight down the gate run. A clear
@@ -360,19 +365,21 @@ active route, keeps the target marker, and reports `Target reached`.
 `Space` pauses play mode. While paused the frame loop skips `update_player`,
 `update_stair_lock`, and `update_camera`, so the player, the cross-floor route,
 and the camera pan freeze; the path, path index, target, waypoints, and floor
-state are untouched, and canvas clicks are ignored. `draw_player_path` draws the whole remaining route from the player through
-every floor, whatever floor is viewed; the line is not clipped at the viewed
-floor's blockers, so it continues down the stairs instead of stopping at a
-floor-mouth wall. Pressing `Space` again resumes the same step; leaving
-play mode clears the pause.
+state are untouched, and canvas clicks are ignored. Pressing `Space` again
+resumes the same step; leaving play mode clears the pause.
 
-The path is one world-space line drawn from the player onward, independent of
-the point floor tags. It is clipped by the active floor's nav grid, so a run
-mouth blocker ends the line on one floor and the same line continues after the
-state changes; the first blocked segment stops the draw instead of resuming
-later. The marker still belongs to the player's floor and draws only there. It
-is a distinct amber diamond so it cannot be read as a numbered waypoint or the
-green Link guide.
+`draw_player_path` draws only the part of the remaining route that belongs to
+the viewed floor, using the per-point floor tags. A route from 3F to 2F
+therefore stops at the gate on the 3F view, shows the whole 2F walk on the 2F
+view, and draws nothing on 1F. The cross-floor hover preview stores the same
+per-point floor tags, so previews obey the same rule. Within a floor the line is
+one world-space polyline; it does not bridge a floor change, because the next
+floor's piece is hidden until that floor is viewed. The marker still belongs to
+the player's floor and draws only there. It is a distinct amber diamond so it
+cannot be read as a numbered waypoint or the green Link guide.
+
+Pressing `C` returns to the floor that owns the player when another floor is
+viewed, pans to the player, and animates the camera to 100% zoom.
 
 `OnionSkin` in `Level` stores the image path, show flag, opacity, move offset,
 scale, frozen fit rectangle, checked floor index, and floor opacity. The editor
