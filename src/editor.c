@@ -2603,6 +2603,7 @@ static int stair_entry_goal_cell(const NavGrid* nav, const StairFlight* flight) 
     int y0 = (int)floorf((flight->entry.min.y - nav->origin.y) / nav->cell);
     int y1 = (int)floorf((flight->entry.max.y - nav->origin.y) / nav->cell);
     int best = -1;
+    Vec2 best_p = center;
     float best_along = -FLT_MAX;
     float best_lateral = FLT_MAX;
     for (int y = y0; y <= y1; y++) {
@@ -2615,10 +2616,19 @@ static int stair_entry_goal_cell(const NavGrid* nav, const StairFlight* flight) 
             Vec2 rel = v2_sub(p, center);
             float along = rel.x * dir.x + rel.y * dir.y;
             float lateral = fabsf(rel.x * dir.y - rel.y * dir.x);
+            bool along_tie = fabsf(along - best_along) <= 0.0001f;
+            bool lateral_tie = fabsf(lateral - best_lateral) <= 0.0001f;
+            /* On an exact lateral tie (the entry straddles two cell
+               columns), take the lane on the gate run's east side. The
+               source and destination otherwise choose opposite cells and
+               the route jogs sideways at the gate. */
+            bool east = along_tie && lateral_tie &&
+                        (fabsf(dir.x) < 0.5f ? p.x > best_p.x + 0.01f
+                                             : p.y > best_p.y + 0.01f);
             if (along > best_along + 0.0001f ||
-                (fabsf(along - best_along) <= 0.0001f &&
-                 lateral < best_lateral)) {
+                (along_tie && lateral < best_lateral - 0.0001f) || east) {
                 best = cell;
+                best_p = p;
                 best_along = along;
                 best_lateral = lateral;
             }
