@@ -288,7 +288,10 @@ from the floor that stores it to its `to_floor`. A breadth-first search from
 records are reversed into walk order. For each floor in that order the planner
 takes the floor's cached `NavGrid`, routes from the player position or the
 previous exit through the Link's approach points, then through the handoff
-box. For a south-facing entry at either end of a vertical run, the approach is
+box. The gate run's descent, the far-end approach, the gate walk point, and a
+gate-run exit all sit on the east lane of the right run, following the line
+marked on the plan; a reverse record whose exit lands on the sibling run keeps
+that run. For a south-facing entry at either end of a vertical run, the approach is
 the sibling run foot, the sibling top landing, and the entry run top landing,
 so the walk climbs one run and comes back down the other. Other entries keep
 the single far-end approach. `stair_far_end_approach` computes the run
