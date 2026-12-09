@@ -5497,16 +5497,16 @@ static void draw_player_path(const Editor* e) {
     int wp = 0;
     int wp_total = e->player_waypoint_count;
     for (int i = 0; i < draw_end; i++) {
-        /* Waypoints on other floors do not colour this floor's piece and must
-           not block the ones that do. */
-        while (wp < wp_total &&
-               e->player_waypoint_floors[wp] != point_floor[i]) {
-            wp++;
-        }
         target[i] = wp < wp_total ? wp : -1;
-        if (wp < wp_total) {
-            ImVec2 marker = world_to_screen(e, e->player_waypoints[wp]);
-            if (screen_dist(pts[i], marker) <= 6.0f) wp++;
+        /* Only advance when the walk reaches the waypoint on its own floor;
+           a waypoint ahead on another floor must keep colouring the leg that
+           leads to it, even while the earlier floor's points are scanned. */
+        if (wp < wp_total &&
+            e->player_waypoint_floors[wp] == point_floor[i] &&
+            v2_dist(world[i], e->player_waypoints[wp]) <= 2.5f) {
+            /* World units keep the leg boundary stable at every zoom; the
+               rounded joint stays within 1.8 units of its waypoint. */
+            wp++;
         }
     }
 
