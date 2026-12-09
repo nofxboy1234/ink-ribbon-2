@@ -45,17 +45,17 @@ one = records("levels/re2-library-1f.lvl")
 two = records("levels/re2-library-2f.lvl")
 three = records("levels/re2-library.lvl")
 want_one = [["stair_flight", "0", "0", "1", "0", "2",
-             "328.000", "-133.500", "344.000", "-125.500",
-             "336.000", "-82.000"]]
+             "328.000", "-132.000", "344.000", "-124.000",
+             "336.000", "-80.500"]]
 want_two = [["stair_flight", "1", "0", "0", "0", "0",
-             "328.000", "-133.500", "344.000", "-125.500",
-             "320.000", "-82.000"],
+             "328.000", "-132.000", "344.000", "-124.000",
+             "320.000", "-80.500"],
             ["stair_flight", "1", "0", "2", "0", "2",
-             "328.000", "-133.500", "344.000", "-125.500",
-             "336.000", "-82.000"]]
+             "328.000", "-132.000", "344.000", "-124.000",
+             "336.000", "-80.500"]]
 want_three = [["stair_flight", "2", "0", "1", "0", "0",
-               "328.000", "-133.500", "344.000", "-125.500",
-               "320.000", "-82.000"]]
+               "328.000", "-132.000", "344.000", "-124.000",
+               "320.000", "-80.500"]]
 for name, got, want in (("1F", one, want_one), ("2F", two, want_two),
                         ("3F", three, want_three)):
     if got != want:
@@ -75,7 +75,7 @@ for rows, floor in ((one, 0), (two, 1), (three, 2)):
         if int(row[1]) != floor or int(row[3]) == floor:
             print("a Link side is stored on the wrong floor:", row)
             raise SystemExit(1)
-gate = ["328.000", "-133.500", "344.000", "-125.500"]
+gate = ["328.000", "-132.000", "344.000", "-124.000"]
 down = [row for row in two if row[5] == "0" and row[6:10] == gate]
 up = [row for row in two if row[5] == "2" and row[6:10] == gate]
 if len(down) != 1 or len(up) != 1:
@@ -322,15 +322,15 @@ click 794 275        # select the 1F A forward record at the switcher gate
 shot "$out-inspector-a.png"
 expect_inspector "$out-inspector-a.png" "Link"
 expect_inspector "$out-inspector-a.png" "Link 1 of 1"
-expect_inspector "$out-inspector-a.png" "Entry 328.0, -133.5"
-expect_inspector "$out-inspector-a.png" "Exit 336.0, -82.0"
+expect_inspector "$out-inspector-a.png" "Entry 328.0, -132.0"
+expect_inspector "$out-inspector-a.png" "Exit 336.0, -80.5"
 expect_inspector "$out-inspector-a.png" "Switch to the other side"
 expect_no_inspector "$out-inspector-a.png" "Teleport"
 click 1060 277      # Switch to the other side
 shot "$out-inspector-b.png"
 expect_inspector "$out-inspector-b.png" "Link 1 of 2"
-expect_inspector "$out-inspector-b.png" "Entry 328.0, -133.5"
-expect_inspector "$out-inspector-b.png" "Exit 320.0, -82.0"
+expect_inspector "$out-inspector-b.png" "Entry 328.0, -132.0"
+expect_inspector "$out-inspector-b.png" "Exit 320.0, -80.5"
 expect_inspector "$out-inspector-b.png" "Floors 2F to 1F"
 echo "PASS the Link hover indicator and the Link inspector"
 

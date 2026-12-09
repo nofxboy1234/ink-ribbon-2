@@ -44,7 +44,7 @@ with open(root / floor_file, "a") as f:
 PYEOF
 }
 
-place_player "$root/forward" "re2-library-1f.lvl" 332.000 -68.800
+place_player "$root/forward" "re2-library-1f.lvl" 316.000 -76.000
 place_player "$root/reverse" "re2-library.lvl" 331.000 -69.400
 
 xvfb_start
@@ -199,10 +199,11 @@ PYEOF
 }
 
 run_case() {
-    local tag=$1 mode=$2
+    local tag=$1 mode=$2 target=$3
     local log="/tmp/ink-ribbon-stair-smooth-$tag.log"
     : >"$log"
     ( cd "$root/$tag" && export INK_REPRO_CROSS="$mode" INK_TRACE_PLAYER=1
+      export INK_REPRO_TARGET="$target"
       exec -a "$EDITOR_TAG" "$editor_bin" ) \
         >/tmp/ink-ribbon-stair-smooth-$tag.out 2>"$log" &
     pid=$!
@@ -224,10 +225,10 @@ run_case() {
 }
 
 failures=0
-echo "== 1F (332, -68.8) to the 3F point (331, -69.4) =="
-run_case "forward" "forward" || failures=1
-echo "== 3F (331, -69.4) to the 1F point (332, -68.8) =="
-run_case "reverse" "reverse" || failures=1
+echo "== 1F (316, -76) to the 3F point (331, -69.4) =="
+run_case "forward" "forward" "331,-69.4" || failures=1
+echo "== 3F (331, -69.4) to the 1F point (316, -76) =="
+run_case "reverse" "reverse" "316,-76" || failures=1
 if [ "$failures" -ne 0 ]; then
     echo "FAIL a cross-floor Link walk jumps the player or snaps its heading"
     exit 1

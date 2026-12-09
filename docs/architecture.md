@@ -182,15 +182,16 @@ the divider. A southbound crossing walks straight down the gate run. A clear
 straight leg is preferred when the line is open, so the walk does not zigzag
 between cell centres. When the final target is on the stairwell itself (a tread
 or the mid landing), the last Link skips the exit walk and routes straight from
-the gate to the target. After each floor piece is smoothed, the joints between
-the pieces are rounded as well, so the route does not kink where it changes
-floor. If several windows overlap on a shared landing, the
+the gate to the target. Each floor piece is filtered and door-centred, then rounded once; the joints
+between the pieces are rounded as well, so the route does not kink where it
+changes floor. If several windows overlap on a shared landing, the
 record whose run center is nearest the click wins. The first movement step after a handoff is locked out, so the step that starts
 on the gate line cannot fire the opposite record straight back; every later
 step can cross normally in either direction.
-Every floor's nav grid uses the same world-aligned 8-unit cell origin, so the
-stairwell lanes and gate points have the same world coordinates on 1F, 2F, and
-3F. The chain is 1F to 2F on A, then 2F to 3F on B, and the reverse records
+Every floor's nav grid is built by `nav_build`, whose snapped 8-unit origin
+puts the cell centres on the same `8k + 4` world lattice on 1F, 2F, and 3F, so
+the stairwell lanes and gate points line up across floors without sharing a
+union origin. The chain is 1F to 2F on A, then 2F to 3F on B, and the reverse records
 return through 3F, 2F, and 1F. Each floor walks the same clockwise U on the way up: up
 the left run, across the top landing, down the right run, through the gate, then
 down the gate run to the next landing. The return walks the U counterclockwise,
@@ -263,65 +264,86 @@ own the player sets a cross-floor target there instead of refusing the click;
 the camera fits the viewed floor instead of staying parked on the player
 elsewhere.
 
-Navigation uses the player as the walking seed. `nav_build` clears cells by the
-player radius, then floods from the player's cell across connected clear cells,
-so a room assembled from several open Line and Rectangle shapes is one navigable
-region even when no individual shape loop encloses it. This also covers rooms
-whose rectangle edges were replaced by line segments. With no player marker,
-the grid also floods clear cells from its border and opens anything the exterior
-cannot reach, in addition to closed shapes and geometric loops. That enclosed
-region is what lets the first placement click go inside a hybrid room built
-from several open line and rectangle shapes.
+Navigation uses the player as the walking seed. `nav_build_at` clears cells by
+the player radius using the per-build door centroids, then floods from the
+player's cell across connected clear cells, so a room assembled from several
+open Line and Rectangle shapes is one navigable region even when no individual
+shape loop encloses it. This also covers rooms whose rectangle edges were
+replaced by line segments. With no player marker, the grid precomputes each
+shape's loop polygon and bounding box once, then floods clear cells from its
+border and opens anything the exterior cannot reach, in addition to closed
+shapes and geometric loops. That enclosed region is what lets the first
+placement click go inside a hybrid room built from several open line and
+rectangle shapes.
+
+Each build stores the union of its solid wall spans and stair rails in
+`NavGrid.solid_segs`, with a completeness flag and a size cap. `nav_line_clear`
+first tests that list with a bounding-box early-out plus an exact crossing and
+distance check, then walks the grid with an exact 2D DDA that steps both axes
+through a cell corner instead of mistaking the touched corner cell for a
+blocked interior. When the list overflowed, the old per-wall scan is the
+fallback. `nav_segment_uncrossed` is the zero-clearance crossing-only cousin
+used by same-side snapping. After the link graph is built, one BFS pass labels
+`NavGrid.component[]`; `nav_cell_component` and `nav_cells_connected` make
+reachability an O(1) question for snapping, A*, and the cross-floor planner.
+`nav_nearest_open_cell_clear` ranks nearby open cells by component and by
+whether the line to them crosses a wall, so a blocked query never snaps into
+the room on the other side of a divider.
+
+Edges are built once per pair: each cardinal edge sets both facing bits, and a
+diagonal requires both of its cardinal halves plus a clear diagonal test. A*
+uses a generation counter for O(1) per-query initialisation and an indexed
+binary min-heap with decrease-key, so a lazy duplicate push can no longer
+overflow the heap. A component mismatch returns no path immediately.
+
+The grid is cached per floor. `cached_floor_nav` builds each loaded floor with
+the player marker cleared, so the result depends only on geometry; a tab switch
+or a handoff copies the finished grid. Every floor uses `nav_build`, which snaps
+its origin to a cell multiple: the cell centres are `8k + 4` on every floor, so
+cross-floor points line up without a shared union origin that could shift when
+one floor is edited. A geometry edit invalidates only that floor's entry, and
+undo, redo, New, and Open clear the cache.
 
 A cross-floor target and its route are `Editor` state. `CrossTarget` holds a
 present flag, a floor, and the clicked cell's centre. `CrossRoute` holds an active
 flag, an ordered `PlannedLink` list (`floor`, `index`, `exit_point`), and a
-cursor. The existing `player_path` carries the points, and the parallel
-`player_path_floor` array tags each point with its floor. Nothing is written to
-a level, so the save format and every level record stay unchanged and a route
-never enters an undo snapshot.
+cursor. The list holds up to four times `FLOOR_MAX` records, so indirect
+multi-stairwell chains fit. The existing `player_path` carries the points, and
+the parallel `player_path_floor` array tags each point with its floor. Nothing is
+written to a level, so the save format and every level record stay unchanged and
+a route never enters an undo snapshot.
 
-The planner builds the chain in two passes. It walks every loaded floor and
-takes each `stair_flight` record with `!from_mid && !to_mid` as a directed edge
-from the floor that stores it to its `to_floor`. A breadth-first search from
-`player_floor` to the target floor returns the fewest handoffs, and the chosen
-records are reversed into walk order. For each floor in that order the planner
-takes the floor's cached `NavGrid`, routes from the player position or the
-previous exit through the Link's approach points, then through the handoff
-box. The gate run's descent, the far-end approach, the gate walk point, and a
-gate-run exit all sit on the east lane of the right run, following the line
-marked on the plan; a reverse record whose exit lands on the sibling run keeps
-that run. For a south-facing entry at either end of a vertical run, the approach is
-the sibling run foot, the sibling top landing, and the entry run top landing,
-so the walk climbs one run and comes back down the other. Other entries keep
-the single far-end approach. `stair_far_end_approach` computes the run
-and the far-end point for both click routing and the planner. The route
-picks the open cell inside the entry box that lies furthest along the travel
-direction, so the final segment ends well inside the trigger instead of on its
-edge.
+The planner runs a shortest-path search over `(floor, Link)` states. The start
+state is the player's floor and cell; a Link record with `!from_mid &&
+!to_mid` from a loaded floor is one edge, and its destination state is that
+record's resolved exit on the destination floor. Each edge costs the A* walk
+length to the entry plus a small hop penalty and the destination walk-out;
+`nav_cells_connected` rejects a Link whose entry sits in a disconnected room
+before any path is searched, and the same test decides when the goal floor is
+reached. Reconstructing the predecessor chain gives the Link order in walk
+order. On the shipped single-stairwell set this picks the same two-Link chains
+as before, while a floor with two stairwells now uses whichever is genuinely
+reachable and shortest.
 
-After the handoff the planner builds the destination floor's grid again. A
-floor switcher appends `stair_switcher_walk_point` just past the gate on the
-run centre line and points the walk at it, so the crossing continues straight
-instead of veering to the nearest nav cell. A northbound crossing then goes
-through `stair_switchback_via` on the sibling run's top landing before the
-exit, which keeps the descent on the physical switchback; a southbound
-crossing walks straight down the gate run. A clear straight leg is preferred
-when `nav_line_clear` accepts it, otherwise the leg is routed. The record exit
-is appended with the destination floor tag and the next leg starts from it.
-The target point closes the list; a clear straight walk to it is preferred so
-the landing line stays exact. The walk ends in the centre of the target nav cell; the
-clicked pixel only selects that cell. After planning, `smooth_route_pieces` rounds each contiguous same-floor
-piece with `nav_smooth_polyline`, the same quadratic arcs a single-floor walk
-uses, and remaps every planned exit index, so a cross-floor route is one smooth
-curve per floor.
+For each chosen Link the planner routes from the player position or the
+previous resolved exit, through the Link's approach cells, then through the
+handoff box. The approach is progress-aware: a walk already on the top landing
+above the gate run skips the approach entirely, one above the sibling or inside
+the sibling run skips only the stages it has passed, and only a walk still on
+the floor below takes the full clockwise U. The single far-end approach for a
+non-switchback entry is skipped when the player already stands inside the host
+run on the approach side of the gate line. Gates, landings, and the record exit
+are resolved to open cells on the destination grid before the walk is routed to
+them, so no leg is snapped sideways after routing.
 
-Nav grids are cached per floor. A build walks every wall and span, and the walk
-used to rebuild the destination grid twice at each Link handoff, which caused a
-visible stall. `cached_floor_nav` builds each loaded floor once with the player
-marker cleared, so the result depends only on geometry; a tab switch or a
-handoff copies the finished grid. A geometry edit invalidates only that floor's
-entry, and undo, redo, New, and Open clear the cache.
+The route is assembled as filtered, door-centred points per floor with a pin
+flag per point, and each contiguous same-floor piece is rounded exactly once by
+`nav_round_polyline_ex`. Door centres, gate walk-out points, resolved exits, and
+the final target are pinned; approach corners and the switchback `via` are left
+to round. `smooth_route_pieces` remaps every `exit_point` to the smoothed path
+and then rounds the joint where the source and destination pieces meet. Every
+arc keeps the destination floor tag and the exit index stays at the arc entry,
+so the walk never skips half a turn or jumps past the gate.
 
 `try_stair_transition` reads the planned Link at the cursor while a route is
 active. It matches the record against the player floor, the entry box, and the
