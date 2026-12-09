@@ -2534,6 +2534,72 @@ static int nav_leg_points(const NavGrid* nav, int from_cell, int to_cell,
    is rounded once; regular corners get the wide arc, door centres stay exact,
    and each queued waypoint keeps a tight arc so its progress pop still fires.
    The same builder feeds the hover preview and the executed walk. */
+/* A waypoint placed on a stair run between two floors also exists at the
+   same world position on the player's floor. When that shared tread or landing
+   is on the player's side of the floor gate, walking to it on the current
+   floor is the intended route: descending just to stand on the same stair
+   coordinate would cross the gate for no reason. */
+static bool local_stair_target(Editor* e, int cur_floor, Vec2 cur_pos,
+                               int tfloor, Vec2 tpos, Vec2* out_pos) {
+    if (cur_floor < 0 || tfloor < 0 || cur_floor == tfloor) return false;
+    const NavGrid* nav = cached_floor_nav(e, cur_floor);
+    if (!nav) return false;
+    int from = nav_cell_at_world(nav, cur_pos);
+    if (!nav_cell_is_open(nav, from)) {
+        from = nav_nearest_open_cell_clear(nav, cur_pos, 3, 0);
+    }
+    if (from < 0) return false;
+    for (int side = 0; side < 2; side++) {
+        int floor = side == 0 ? cur_floor : tfloor;
+        Level* lv = level_for_floor(e, floor);
+        if (!lv) continue;
+        for (int i = 0; i < lv->stair_flight_count; i++) {
+            const StairFlight* f = &lv->stair_flights[i];
+            if (f->from_mid || f->to_mid) continue;
+            bool connects = side == 0
+                                ? (f->from_floor == cur_floor &&
+                                   f->to_floor == tfloor)
+                                : (f->from_floor == tfloor &&
+                                   f->to_floor == cur_floor);
+            if (!connects) continue;
+            Rect run = { { 0, 0 }, { 0, 0 } };
+            if (!stair_entry_host_run(lv, f, &run)) continue;
+            Rect padded = run;
+            padded.min.x -= 4.0f;
+            padded.min.y -= 4.0f;
+            padded.max.x += 4.0f;
+            padded.max.y += 4.0f;
+            if (!rect_contains(padded, tpos)) continue;
+            Vec2 dir = level_stair_flight_dir_vec(f->dir);
+            Vec2 line = stair_entry_center(f);
+            float start_along = v2_dot(v2_sub(cur_pos, line), dir);
+            float target_along = v2_dot(v2_sub(tpos, line), dir);
+            /* Both ends on the same side of the gate line. */
+            if (start_along * target_along <= 0.0f) continue;
+            int cell = nav_cell_at_world(nav, tpos);
+            if (!nav_cell_is_open(nav, cell)) {
+                cell = nav_nearest_open_cell_clear(nav, tpos, 2, 0);
+            }
+            if (cell < 0) continue;
+            int cells[NAV_MAX_PATH];
+            int n = nav_find_path(nav, from, cell, cells, NAV_MAX_PATH);
+            if (n <= 0) continue;
+            bool crosses = false;
+            for (int k = 1; k < n && !crosses; k++) {
+                if (level_stair_flight_crossed(
+                        f, nav_cell_center(nav, cells[k - 1]),
+                        nav_cell_center(nav, cells[k]))) {
+                    crosses = true;
+                }
+            }
+            if (crosses) continue;
+            if (out_pos) *out_pos = nav_cell_center(nav, cell);
+            return true;
+        }
+    }
+    return false;
+}
+
 static int build_waypoint_path(Editor* e, int extra, Vec2* out,
                                int* out_floors, int max, bool* out_exact) {
     int targets = e->player_waypoint_count + (extra >= 0 ? 1 : 0);
@@ -2561,6 +2627,14 @@ static int build_waypoint_path(Editor* e, int extra, Vec2* out,
         } else {
             tfloor = e->floor_index;
             tpos = nav_cell_center(&e->nav, extra);
+        }
+        if (tfloor != cur_floor) {
+            Vec2 local_pos;
+            if (local_stair_target(e, cur_floor, cur_pos, tfloor, tpos,
+                                   &local_pos)) {
+                tfloor = cur_floor;
+                tpos = local_pos;
+            }
         }
         if (tfloor != cur_floor) {
             exact = true;
@@ -2752,28 +2826,57 @@ static void cross_waypoint_click(Editor* e, Vec2 world, bool double_click) {
         e->player_path_count = 0;
         e->player_path_index = 0;
     }
+    clear_cross_route(e);
     Vec2 p = nav_cell_center(&e->nav, cell);
+    int store_floor = e->floor_index;
+    Vec2 store_pos = p;
+    const Level* owner = level_for_floor(e, e->player_floor);
+    Vec2 local_pos;
+    bool localized = false;
+    if (owner && owner->player_present) {
+        localized = local_stair_target(e, e->player_floor, owner->player_pos,
+                                       e->floor_index, p, &local_pos);
+    }
+    if (localized) {
+        /* The clicked stair coordinate is also reachable on the player's
+           floor on this side of the gate, so the waypoint belongs there. */
+        store_floor = e->player_floor;
+        store_pos = local_pos;
+    }
+    bool duplicate = false;
     if (e->player_waypoint_count > 0) {
         int last = e->player_waypoint_count - 1;
-        if (e->player_waypoint_floors[last] == e->floor_index &&
-            v2_dist(e->player_waypoints[last], p) < 0.01f) {
-            /* Same cell: keep the queue and just refresh the marker. */
-        } else if (!append_waypoint(e, e->floor_index, p)) {
-            return;
-        }
-    } else if (!append_waypoint(e, e->floor_index, p)) {
+        duplicate = e->player_waypoint_floors[last] == store_floor &&
+                    v2_dist(e->player_waypoints[last], store_pos) < 0.01f;
+    }
+    if (!duplicate && !append_waypoint(e, store_floor, store_pos)) {
         return;
     }
-    e->cross_target.present = true;
-    e->cross_target.floor = e->floor_index;
-    e->cross_target.pos = p;
-    if (trace_player_on()) {
-        fprintf(stderr, "TARGET floor=%d pos=(%.3f,%.3f)\n",
-                e->cross_target.floor, e->cross_target.pos.x,
-                e->cross_target.pos.y);
+    if (!localized) {
+        e->cross_target.present = true;
+        e->cross_target.floor = e->floor_index;
+        e->cross_target.pos = p;
+        if (trace_player_on()) {
+            fprintf(stderr, "TARGET floor=%d pos=(%.3f,%.3f)\n",
+                    e->cross_target.floor, e->cross_target.pos.x,
+                    e->cross_target.pos.y);
+        }
+    } else {
+        e->cross_target.present = false;
+        e->cross_target.floor = -1;
     }
     if (double_click) {
-        if (e->player_waypoint_count <= 1) {
+        bool single_cross = e->player_waypoint_count == 1 &&
+                            e->player_waypoint_floors[0] != e->player_floor;
+        if (single_cross && owner && owner->player_present) {
+            Vec2 ignored;
+            if (local_stair_target(e, e->player_floor, owner->player_pos,
+                                   e->player_waypoint_floors[0],
+                                   e->player_waypoints[0], &ignored)) {
+                single_cross = false;
+            }
+        }
+        if (single_cross) {
             if (!start_cross_route(e)) {
                 set_status(e, true, "No cross-floor route to that target");
             }
@@ -2782,8 +2885,15 @@ static void cross_waypoint_click(Editor* e, Vec2 world, bool double_click) {
         execute_waypoints(e);
         return;
     }
-    set_status(e, false, "Target set on %s; double-click to walk",
-               FLOOR_LABELS[e->floor_index]);
+    if (localized) {
+        set_status(e, false, "%d waypoint%s queued on %s; double-click to walk",
+                   e->player_waypoint_count,
+                   e->player_waypoint_count == 1 ? "" : "s",
+                   FLOOR_LABELS[e->player_floor]);
+    } else {
+        set_status(e, false, "Target set on %s; double-click to walk",
+                   FLOOR_LABELS[e->floor_index]);
+    }
 }
 
 static void player_click_play(Editor* e, Vec2 world, bool double_click) {

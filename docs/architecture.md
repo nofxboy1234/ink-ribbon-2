@@ -181,7 +181,10 @@ leg to another floor is planned as a complete cross-floor route, and the
 contiguous same-floor runs are rounded separately. The resulting points keep
 their floor tags, and `player_path_floors_exact` tells an unplanned Link
 handoff not to retag the remaining route. Markers draw and pop only on their own
-floor. When the viewed floor
+floor. A waypoint on a stair run shared by two floors is localized to the
+player's floor when the same coordinate is reachable on the player's side of the
+gate line, so the route uses the shared tread instead of crossing the Link just
+to stand on the identical world position. When the viewed floor
 is not the player's floor, `update_player_preview` instead plans through
 `plan_route_to` to the hovered cell and draws that Link chain from the player's
 own floor onward. The preview therefore shows the whole route to the hovered
