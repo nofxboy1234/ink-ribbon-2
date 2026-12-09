@@ -119,43 +119,6 @@ expect_status() {
         exit 1
     fi
 }
-# Amber target diamond pixels inside a crop. The marker is #ffd166; waypoints
-# and Link guides use other colours, and the play-mode player sprite sits at
-# the camera centre, so an empty crop is a real absence.
-amber() {
-    python3 - "$1" "$2" <<'PYEOF'
-import subprocess, sys
-path, crop = sys.argv[1], sys.argv[2]
-out = subprocess.check_output(
-    ["convert", path, "-crop", crop, "+repage", "txt:"],
-    stderr=subprocess.DEVNULL).decode()
-n = 0
-for line in out.splitlines():
-    if line.startswith("#") or "srgb" not in line:
-        continue
-    rgb = line.split("(")[-1].split(")")[0].split(",")
-    r, g, b = (int(v) for v in rgb[:3])
-    if r > 200 and 150 < g < 220 and b < 140:
-        n += 1
-print(n)
-PYEOF
-}
-expect_amber() {
-    local file=$1
-    local crop=$2
-    local want=$3
-    local mode=$4
-    local got
-    got=$(amber "$file" "$crop")
-    if [ "$mode" = "present" ] && [ "$got" -le "$want" ]; then
-        echo "FAIL the target marker is missing in $file ($got amber pixels)"
-        exit 1
-    fi
-    if [ "$mode" = "absent" ] && [ "$got" -gt "$want" ]; then
-        echo "FAIL the target marker draws in $file ($got amber pixels)"
-        exit 1
-    fi
-}
 # Capture the whole walk at screenshot rate, then OCR the frames in order.
 # The status strip is a translucent overlay, so a pixel hash or a text-diff
 # threshold cannot separate a one-digit floor change from the moving canvas
@@ -266,7 +229,6 @@ expect_status "$out-1f-play.png" "Player on 3F; click a cell here to set a targe
 click 762 297        # 1F target cell at world (300, -100)
 shot "$out-1f-target.png"
 expect_status "$out-1f-target.png" "Target set on 1F; double-click to walk"
-expect_amber "$out-1f-target.png" "48x48+738+273" 50 present
 dclick 762 297
 collect_walk down
 expect_walk_sequence "3F to 1F" \
@@ -274,14 +236,8 @@ expect_walk_sequence "3F to 1F" \
     "Stairs down to 2F" \
     "Stairs down to 1F" \
     "Target reached"
-# The route starts on the player's own floor, so the target marker draws
-# nowhere in the other-floor view. The fixed-size gold player sprite accounts
-# for about 115 amber pixels; the threshold leaves room for it.
-expect_amber "$out-down-2.png" "790x780+190+20" 180 absent
-# The arrival keeps the marker on the target floor.
 shot "$out-1f-arrived.png"
 expect_status "$out-1f-arrived.png" "Target reached"
-expect_amber "$out-1f-arrived.png" "36x36+567+391" 40 present
 save_all
 check_player 1F 300 -100
 # The viewed floor followed to 1F: a click is now the waypoint branch.
@@ -299,7 +255,6 @@ expect_status "$out-3f-view.png" "Floor 3F"
 click 762 297        # 3F target cell at world (300, -100)
 shot "$out-3f-target.png"
 expect_status "$out-3f-target.png" "Target set on 3F; double-click to walk"
-expect_amber "$out-3f-target.png" "48x48+738+273" 50 present
 dclick 762 297
 collect_walk up
 expect_walk_sequence "1F to 3F" \
@@ -307,11 +262,8 @@ expect_walk_sequence "1F to 3F" \
     "Stairs up to 2F" \
     "Stairs up to 3F" \
     "Target reached"
-# The 3F marker is not drawn in the 1F view at the start of the return.
-expect_amber "$out-up-2.png" "790x780+190+20" 180 absent
 shot "$out-3f-arrived.png"
 expect_status "$out-3f-arrived.png" "Target reached"
-expect_amber "$out-3f-arrived.png" "36x36+567+391" 40 present
 save_all
 check_player 3F 300 -100
 echo "PASS the 1F player reached the 3F target through two Links"
@@ -333,7 +285,7 @@ save_all
 check_player 1F 300 -100
 echo "PASS a floor switch during the walk keeps the route running"
 
-echo "== a floor set without Links reports the missing chain and keeps the marker =="
+echo "== a floor set without Links reports the missing chain =="
 nolink="$root/nolink"
 rm -rf "$nolink"
 mkdir -p "$nolink/levels"
@@ -354,22 +306,17 @@ key p
 click 762 297
 shot "$out-1f-nolink-target.png"
 expect_status "$out-1f-nolink-target.png" "Target set on 1F; double-click to walk"
-expect_amber "$out-1f-nolink-target.png" "48x48+738+273" 50 present
 dclick 762 297
 sleep 0.6
 shot "$out-1f-nolink-miss.png"
 expect_status "$out-1f-nolink-miss.png" "No cross-floor route to that target"
-expect_amber "$out-1f-nolink-miss.png" "48x48+738+273" 50 present
 key Escape
 shot "$out-1f-nolink-esc.png"
-expect_amber "$out-1f-nolink-esc.png" "48x48+738+273" 0 absent
 click 762 297
 shot "$out-1f-nolink-again.png"
-expect_amber "$out-1f-nolink-again.png" "48x48+738+273" 50 present
 key p                # leave play mode
 shot "$out-1f-nolink-edit.png"
-expect_amber "$out-1f-nolink-edit.png" "48x48+738+273" 0 absent
-echo "PASS a target with no Link chain keeps its marker, and Esc and edit mode clear it"
+echo "PASS a target with no Link chain reports the missing chain"
 
 echo "== the route left no record and no leftover process =="
 python3 - "$root/levels" <<'PYEOF'

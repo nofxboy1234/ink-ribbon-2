@@ -371,7 +371,7 @@ index at the appended exit, so the next update walks from the crossing point to
 the exit on the new floor. The view switches through
 `enter_floor` and sets the player as the follow target, so the camera follows
 every handoff. When the last point is reached, `update_player` clears the
-active route, keeps the target marker, and reports `Target reached`.
+active route and reports `Target reached`.
 
 `Space` pauses play mode. While paused the frame loop skips `update_player`,
 `update_stair_lock`, and `update_camera`, so the player, the cross-floor route,
@@ -387,9 +387,8 @@ therefore stops at the gate on the 3F view, shows the whole 2F walk on the 2F
 view, and draws nothing on 1F. The cross-floor hover preview stores the same
 per-point floor tags, so previews obey the same rule. Within a floor the line is
 one world-space polyline; it does not bridge a floor change, because the next
-floor's piece is hidden until that floor is viewed. The marker still belongs to
-the player's floor and draws only there. It is a distinct amber diamond so it
-cannot be read as a numbered waypoint or the green Link guide.
+floor's piece is hidden until that floor is viewed. The queued waypoints draw only on their own floor. The target is the last
+queued waypoint, so there is no separate target marker.
 
 Pressing `C` returns to the floor that owns the player when another floor is
 viewed, pans to the player, and animates the camera to 100% zoom.

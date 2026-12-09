@@ -5549,37 +5549,6 @@ static void draw_player_path(const Editor* e) {
     dl->Flags = flags;
 }
 
-/* A hollow amber diamond with a centre dot and a short label. Waypoints are
-   filled numbered squares and the Link guides are green gate lines,
-   so the destination reads as its own mark. */
-static void draw_cross_target(const Editor* e) {
-    if (!e->play_mode || !e->cross_target.present) return;
-    if (e->cross_target.floor != e->floor_index) return;
-    ImVec2 p = world_to_screen(e, e->cross_target.pos);
-    float r = 9.0f;
-    ImVec2 top = { p.x, p.y - r };
-    ImVec2 right = { p.x + r, p.y };
-    ImVec2 bottom = { p.x, p.y + r };
-    ImVec2 left = { p.x - r, p.y };
-    ImU32 dark = col32(0x1a1c20);
-    ImU32 col = col32(0xffd166);
-    ImDrawList* dl = igGetWindowDrawList();
-    ImDrawList_AddLineEx(dl, top, right, dark, 4.0f, 0);
-    ImDrawList_AddLineEx(dl, right, bottom, dark, 4.0f, 0);
-    ImDrawList_AddLineEx(dl, bottom, left, dark, 4.0f, 0);
-    ImDrawList_AddLineEx(dl, left, top, dark, 4.0f, 0);
-    ImDrawList_AddLineEx(dl, top, right, col, 2.0f, 0);
-    ImDrawList_AddLineEx(dl, right, bottom, col, 2.0f, 0);
-    ImDrawList_AddLineEx(dl, bottom, left, col, 2.0f, 0);
-    ImDrawList_AddLineEx(dl, left, top, col, 2.0f, 0);
-    ImDrawList_AddCircleFilled(dl, p, 2.5f, col, 0);
-    const char* label = "Target";
-    ImVec2 sz = ImFont_CalcTextSizeA(igGetFont(), 11.0f, FLT_MAX, 0.0f, label);
-    ImVec2 tp = { p.x - sz.x * 0.5f, p.y - r - sz.y - 3.0f };
-    ImDrawList_AddTextImFontPtrEx(dl, igGetFont(), 11.0f, tp, col, label, NULL,
-                                  0.0f, NULL);
-}
-
 static void draw_player(const Editor* e) {
     if (!e->level.player_present || !e->player_texture) return;
     if (e->player_floor >= 0 && e->player_floor != e->floor_index) return;
@@ -8026,7 +7995,6 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     draw_labels(e);
     draw_player_path(e);
     draw_waypoints(e);
-    draw_cross_target(e);
     draw_player(e);
     draw_snap_indicator(e);
 
