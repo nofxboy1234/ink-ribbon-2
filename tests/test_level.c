@@ -2992,10 +2992,6 @@ static void test_floors(void) {
     }
     for (int fi = 0; fi < 3; fi++) free(navs[fi]);
 
-    /* Decorative 2D stairs that sit on two floors still register. */
-    check(matching_stair(&f1, 0, &f2) >= 0 &&
-          matching_stair(&f1, 1, &f2) >= 0,
-          "1F decorative stairs register with 2F");
 }
 
 /* The shipped level set holds two Link pairs on the top-right floor switcher.
@@ -3357,6 +3353,30 @@ static void test_stairwells(void) {
 
 /* Shipped three-floor RE2 library stairwell network: one procedural stairwell
    on 1F (1F<->2F) and one on 2F (2F<->3F). */
+static int label_cell(const NavGrid* nav, const Level* level,
+                      const char* text) {
+    for (int i = 0; i < level->label_count; i++) {
+        if (strcmp(level->labels[i].text, text) != 0) continue;
+        int c = nav_cell_at_world(nav, level->labels[i].pos);
+        return nav_cell_is_open(nav, c) ? c : -1;
+    }
+    return -1;
+}
+
+static int uf_find(int* parent, int x) {
+    while (parent[x] != x) {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    return x;
+}
+
+static void uf_join(int* parent, int a, int b) {
+    a = uf_find(parent, a);
+    b = uf_find(parent, b);
+    if (a != b) parent[b] = a;
+}
+
 static void test_stairwell_network(void) {
     Level floors[3];
     check(load_floor("levels/re2-library-1f.lvl", &floors[0]),
@@ -3365,45 +3385,78 @@ static void test_stairwell_network(void) {
           "loads the 2F document");
     check(load_floor("levels/re2-library.lvl", &floors[2]),
           "loads the 3F document");
-    check(floors[0].stairwell_count == 1 &&
-              floors[1].stairwell_count == 1 &&
+    check(floors[0].stairs_count == 0 && floors[1].stairs_count == 0 &&
+              floors[2].stairs_count == 0,
+          "all legacy 2D stairs are upgraded to 3D stairwells");
+    check(floors[0].stairwell_count >= 6 && floors[1].stairwell_count >= 4 &&
               floors[2].stairwell_count == 0,
-          "the shipped floors hold one 1F<->2F and one 2F<->3F stairwell");
+          "the 1F/2F documents hold the full 10-stairwell network");
 
     NavGrid navs[3];
     for (int i = 0; i < 3; i++) {
         check(nav_build(&navs[i], &floors[i], NAV_CELL_SIZE, 3.2f),
               "floor nav grid builds");
+        int comps = 0;
+        uint16_t seen[4096] = { 0 };
+        for (int k = 0; k < navs[i].cols * navs[i].rows; k++) {
+            uint16_t c = navs[i].open[k] ? navs[i].component[k] : 0;
+            if (c && c < 4096 && !seen[c]) {
+                seen[c] = 1;
+                comps++;
+            }
+        }
+        check(comps == 1, "floor has exactly one walkable component");
     }
 
+    /* Every stairwell mouth is strictly on an open cell on both floors. */
     for (int f = 0; f < 2; f++) {
-        const Stairwell* sw = &floors[f].stairwells[0];
-        check(sw->low_floor == f && sw->high_floor == f + 1,
-              "shipped stairwell links floor f to f+1");
-        Vec3 lo = stairwell_mouth_point(sw, false, 4.0f);
-        Vec3 hi = stairwell_mouth_point(sw, true, 4.0f);
-        int lc = nav_cell_at_world(&navs[sw->low_floor], v3_xy(lo));
-        int hc = nav_cell_at_world(&navs[sw->high_floor], v3_xy(hi));
-        if (!nav_cell_is_open(&navs[sw->low_floor], lc)) {
-            lc = nav_nearest_open_cell_clear(&navs[sw->low_floor], v3_xy(lo),
-                                             3, 0);
+        for (int i = 0; i < floors[f].stairwell_count; i++) {
+            const Stairwell* sw = &floors[f].stairwells[i];
+            Vec3 lo = stairwell_mouth_point(sw, false, 4.0f);
+            Vec3 hi = stairwell_mouth_point(sw, true, 4.0f);
+            int lc = nav_cell_at_world(&navs[sw->low_floor], v3_xy(lo));
+            int hc = nav_cell_at_world(&navs[sw->high_floor], v3_xy(hi));
+            check(lc >= 0 && nav_cell_is_open(&navs[sw->low_floor], lc),
+                  "stairwell low mouth is an open cell");
+            check(hc >= 0 && nav_cell_is_open(&navs[sw->high_floor], hc),
+                  "stairwell high mouth is an open cell");
         }
-        if (!nav_cell_is_open(&navs[sw->high_floor], hc)) {
-            hc = nav_nearest_open_cell_clear(&navs[sw->high_floor], v3_xy(hi),
-                                             3, 0);
+    }
+
+    /* Multi-floor BFS via union-find over all floor components. */
+    int parent[3 * 4096];
+    for (int i = 0; i < 3 * 4096; i++) parent[i] = i;
+    for (int f = 0; f < 2; f++) {
+        for (int i = 0; i < floors[f].stairwell_count; i++) {
+            const Stairwell* sw = &floors[f].stairwells[i];
+            int lc = nav_cell_at_world(
+                &navs[sw->low_floor],
+                v3_xy(stairwell_mouth_point(sw, false, 4.0f)));
+            int hc = nav_cell_at_world(
+                &navs[sw->high_floor],
+                v3_xy(stairwell_mouth_point(sw, true, 4.0f)));
+            if (lc < 0 || hc < 0) continue;
+            uint16_t cl = nav_cell_component(&navs[sw->low_floor], lc);
+            uint16_t ch = nav_cell_component(&navs[sw->high_floor], hc);
+            if (cl && ch) {
+                uf_join(parent, sw->low_floor * 4096 + cl,
+                        sw->high_floor * 4096 + ch);
+            }
         }
-        check(lc >= 0 && nav_cell_is_open(&navs[sw->low_floor], lc),
-              "stairwell low mouth snaps to an open cell");
-        check(hc >= 0 && nav_cell_is_open(&navs[sw->high_floor], hc),
-              "stairwell high mouth snaps to an open cell");
-        Vec3 p;
-        float s = 0.0f;
-        int kind = -1, idx = -1;
-        float want = (float)f + 0.5f;
-        check(stairwell_query_point(sw, v2(328.0f, -140.0f), want, 0.55f, &p,
-                                    &s, &kind, &idx) &&
-                  nearf(p.z, want),
-              "shipped stairwell landing evaluates at the half floor");
+    }
+    int main_cell = label_cell(&navs[0], &floors[0], "Main Hall");
+    check(main_cell >= 0, "1F Main Hall has a walkable label cell");
+    int root = uf_find(parent, 0 * 4096 +
+                                 nav_cell_component(&navs[0], main_cell));
+    check(root > 0, "Main Hall component starts the global graph");
+    for (int f = 0; f < 3; f++) {
+        for (int i = 0; i < floors[f].label_count; i++) {
+            int c = label_cell(&navs[f], &floors[f], floors[f].labels[i].text);
+            if (c < 0) continue;
+            int cr = uf_find(parent, f * 4096 +
+                                         nav_cell_component(&navs[f], c));
+            check(cr == root, "every labeled room is globally reachable");
+        }
     }
 }
 

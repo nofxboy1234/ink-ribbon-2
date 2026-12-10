@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Generate the 1F and 2F reference floor plans.
 
+NOTE: the shipped ``levels/re2-library-*.lvl`` files are the source of truth for
+the completed map.  They additionally carry the 10 hand-placed 3D stairwells,
+full room labels, and connectivity doors.  Running this tracing helper without
+the corresponding ``stairwell`` data would overwrite those additions.
+
+
 The plans are traced in the reference screenshot's own pixel coordinates.
 Every floor uses the same world scale: a 3F reference pixel.  The measured
 registration against the 3F plan is
