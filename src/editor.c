@@ -10270,6 +10270,10 @@ static void map_world_line(const Editor* e, Vec2 a, Vec2 b, float width,
 
 static void map_floor(const Editor* e, const Level* lv, float alpha) {
     if (!lv || alpha <= 0.001f) return;
+    int hover_room = -1;
+    if (lv == &e->level && e->tool == TOOL_ROOM_COLOR && e->cursor_valid) {
+        hover_room = level_room_at(lv, e->cursor_world);
+    }
     for (int i = 0; i < lv->room_count; i++) {
         const RoomRegion* room = &lv->rooms[i];
         unsigned rgb = room->color == ROOM_COLOR_RED   ? 0x5c1619
@@ -10285,6 +10289,20 @@ static void map_floor(const Editor* e, const Level* lv, float alpha) {
             unsigned edge_rgb = room->color == ROOM_COLOR_RED ? 0x260709
                                 : room->color == ROOM_COLOR_BLUE ? 0x0d1c26
                                                                  : 0x040506;
+            if (i == hover_room) {
+                map_world_line(e, room->rects[k].min,
+                               v2(room->rects[k].max.x, room->rects[k].min.y),
+                               1.8f, map_col(0x5aa0c8, 0.9f));
+                map_world_line(e, v2(room->rects[k].max.x, room->rects[k].min.y),
+                               room->rects[k].max, 1.8f,
+                               map_col(0x5aa0c8, 0.9f));
+                map_world_line(e, room->rects[k].max,
+                               v2(room->rects[k].min.x, room->rects[k].max.y),
+                               1.8f, map_col(0x5aa0c8, 0.9f));
+                map_world_line(e, v2(room->rects[k].min.x, room->rects[k].max.y),
+                               room->rects[k].min, 1.8f,
+                               map_col(0x5aa0c8, 0.9f));
+            }
             for (int band = 0; band < 3; band++) {
                 float e0 = 3.0f * (float)band;
                 float e1 = e0 + 3.0f;
@@ -10328,6 +10346,11 @@ static void map_floor(const Editor* e, const Level* lv, float alpha) {
                        map_col(0x050506, alpha));
         map_world_line(e, a, b, fmaxf(3.0f, e->camera.zoom * 0.8f),
                        map_col(fill, alpha));
+        if (lv == &e->level && e->tool == TOOL_DOOR_COLOR && e->cursor_valid &&
+            nearest_door(e, e->cursor_world) == i) {
+            map_world_line(e, a, b, fmaxf(5.0f, e->camera.zoom * 1.4f),
+                           map_col(0x5aa0c8, 0.8f));
+        }
     }
     for (int s = 0; s < lv->stairs_count; s++) {
         const Stairs* st = &lv->stairs[s];
@@ -10431,6 +10454,10 @@ void editor_render_map(Editor* e) {
                           vis->origin.y + (r + 1) * vis->cell));
                 map_render_quad(p0.x, p0.y, p1.x, p1.y, mask, mask, mask,
                                 mask);
+                if (!e->play_mode) {
+                    unsigned hatch = map_col(0x1d242b, 0.42f);
+                    map_render_line(p0.x, p1.y, p1.x, p0.y, 1.0f, hatch);
+                }
             }
         }
     }
