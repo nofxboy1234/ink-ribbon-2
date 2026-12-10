@@ -1769,10 +1769,11 @@ bool stairwell_build_preset(StairwellPreset preset, Rect bounds,
     }
 
     if (preset == STAIRWELL_L_TURN) {
-        float w = fminf(landing_depth, fminf(L, W) * 0.45f);
-        if (w < STAIRWELL_MIN_WIDTH) w = STAIRWELL_MIN_WIDTH;
-        if (w > W - STAIRWELL_MIN_WIDTH) w = W - STAIRWELL_MIN_WIDTH;
-        if (w < STAIRWELL_MIN_WIDTH) return false;
+        /* Both flights run along one axis of the box, so the corner width
+           must leave a legal run on each side. */
+        float max_w = fminf(L - STAIRWELL_MIN_RUN, W - STAIRWELL_MIN_RUN);
+        if (max_w < STAIRWELL_MIN_WIDTH) return false;
+        float w = clampf(landing_depth, STAIRWELL_MIN_WIDTH, max_w);
         float mid = 0.5f * ((float)low_floor + (float)high_floor);
         StairClimbDir turned = turn_right ? (StairClimbDir)((dir + 1) % 4)
                                           : (StairClimbDir)((dir + 3) % 4);
@@ -1780,8 +1781,8 @@ bool stairwell_build_preset(StairwellPreset preset, Rect bounds,
         out->landing_count = 1;
         if (turn_right) {
             out->flights[0] = (StairwellFlight){
-                stairwell_local_rect(bounds, dir, 0.0f, L - w, 0.0f, W - w),
-                dir, steps, (float)low_floor, mid };
+                stairwell_local_rect(bounds, dir, 0.0f, L - w, 0.0f, w), dir,
+                steps, (float)low_floor, mid };
             out->landings[0] =
                 (StairwellLanding){ stairwell_local_rect(bounds, dir, L - w, L,
                                                          0.0f, w),
@@ -1791,7 +1792,7 @@ bool stairwell_build_preset(StairwellPreset preset, Rect bounds,
                 steps, mid, (float)high_floor };
         } else {
             out->flights[0] = (StairwellFlight){
-                stairwell_local_rect(bounds, dir, 0.0f, L - w, w, W), dir,
+                stairwell_local_rect(bounds, dir, 0.0f, L - w, W - w, W), dir,
                 steps, (float)low_floor, mid };
             out->landings[0] =
                 (StairwellLanding){ stairwell_local_rect(bounds, dir, L - w, L,
@@ -2235,19 +2236,24 @@ bool stairwell_query_point(const Stairwell* sw, Vec2 p, float ref_z,
 
     Vec3 cl[STAIRWELL_CENTERLINE_MAX];
     int cn = stairwell_centerline_3d(sw, cl, STAIRWELL_CENTERLINE_MAX);
-    float cum[STAIRWELL_CENTERLINE_MAX];
-    float total = centerline_lengths(cl, cn, cum, STAIRWELL_CENTERLINE_MAX);
     float s = 0.0f;
-    if (cn >= 2 && total > 1e-5f) {
-        float best_dist = FLT_MAX;
-        for (int i = 1; i < cn; i++) {
-            float seg = v3_dist_2d(cl[i - 1], cl[i]);
-            float t = point_segment_t(p, v3_xy(cl[i - 1]), v3_xy(cl[i]));
-            Vec3 on = v3_lerp(cl[i - 1], cl[i], t);
-            float d = v2_dist(p, v3_xy(on));
-            if (d < best_dist) {
-                best_dist = d;
-                s = (cum[i - 1] + t * seg) / total;
+    if (cn >= 2) {
+        float cum[STAIRWELL_CENTERLINE_MAX];
+        float total =
+            centerline_lengths(cl, cn, cum, STAIRWELL_CENTERLINE_MAX);
+        if (total > 1e-5f) {
+            Vec3 target = v3(p.x, p.y, best_z);
+            float best_dist = FLT_MAX;
+            for (int i = 1; i < cn; i++) {
+                float seg = v3_dist_2d(cl[i - 1], cl[i]);
+                float t = point_segment_t(p, v3_xy(cl[i - 1]),
+                                          v3_xy(cl[i]));
+                Vec3 on = v3_lerp(cl[i - 1], cl[i], t);
+                float d = v3_dist_scaled(target, on, STAIRWELL_STORY_HEIGHT);
+                if (d < best_dist) {
+                    best_dist = d;
+                    s = (cum[i - 1] + t * seg) / total;
+                }
             }
         }
     }

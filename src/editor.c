@@ -361,6 +361,9 @@ struct Editor {
     float player_z;
     int player_sw_ref;
     float player_sw_s;
+    /* Last whole floor announced by a stair milestone, or -1 while the
+       player is mid-stair and the next whole floor should announce. */
+    int player_announced_floor;
     bool view_manual_floor;
     Camera camera;
     Rect canvas;
@@ -511,6 +514,9 @@ static void clear_cross_target(Editor* e);
 static bool start_cross_route(Editor* e);
 static bool resolve_endpoint_3d(Editor* e, float view_z, Vec2 world,
                                 bool is_start, RouteEndpoint3D* out);
+static bool plan_route_between(Editor* e, RouteEndpoint3D start,
+                               RouteEndpoint3D goal, Vec2* points, float* zs,
+                               int* sws, int* out_count);
 static bool plan_route_to(Editor* e, RouteEndpoint3D start,
                           RouteEndpoint3D goal, Vec2* points, float* zs,
                           int* out_sw, int* out_count, int* out_transitions);
@@ -519,6 +525,11 @@ static int build_waypoint_path(Editor* e, bool has_extra, Vec3 extra_pos,
                                bool* out_cross);
 static void enforce_single_player(Editor* e, int keep_floor);
 static void floor_combo_items(char* out, size_t cap, int floor_count);
+static int sw_ref(int owner_floor, int idx);
+static bool sel_has(const Selection* s, SelKind kind, int index);
+static int sel_count_kind(const Selection* s, SelKind kind);
+static void stair_transition_message(char* out, size_t cap, int from_floor,
+                                     int to_floor);
 static Vec2 draw_snap_point(const Editor* e, Vec2 p);
 static Vec2 draw_snap_line_point(const Editor* e, Vec2 anchor, Vec2 cursor);
 static float screen_dist(ImVec2 a, ImVec2 b);
@@ -572,15 +583,59 @@ static Level* level_for_floor(Editor* e, int floor);
    nav_build snaps each floor's origin to a cell multiple, so every floor uses
    the same world cell centres while a smaller floor keeps a smaller, faster
    grid. */
+/* Rails for every stairwell flight that crosses the given floor elevation,
+   including flights owned by a stairwell stored on another floor's Level.
+   This is what keeps flat-floor A* from cutting sideways across an open-plan
+   upper flight. */
+static int stairwell_floor_rails(const Editor* e, int floor, Vec2 rails[][2],
+                                 int n, int max) {
+    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
+        const Level* lv = level_for_floor_const(e, f);
+        if (!lv) continue;
+        for (int i = 0; i < lv->stairwell_count; i++) {
+            const Stairwell* sw = &lv->stairwells[i];
+            if (sw->low_floor > floor || sw->high_floor < floor) continue;
+            for (int k = 0; k < sw->flight_count && n + 2 <= max; k++) {
+                const StairwellFlight* fl = &sw->flights[k];
+                if ((float)floor + 1e-3f < fl->z_low ||
+                    (float)floor - 1e-3f > fl->z_high) {
+                    continue;
+                }
+                Rect r = fl->rect;
+                if (stairwell_flight_is_horizontal(fl->dir)) {
+                    rails[n][0] = v2(r.min.x, r.min.y);
+                    rails[n][1] = v2(r.max.x, r.min.y);
+                    n++;
+                    rails[n][0] = v2(r.min.x, r.max.y);
+                    rails[n][1] = v2(r.max.x, r.max.y);
+                    n++;
+                } else {
+                    rails[n][0] = v2(r.min.x, r.min.y);
+                    rails[n][1] = v2(r.min.x, r.max.y);
+                    n++;
+                    rails[n][0] = v2(r.max.x, r.min.y);
+                    rails[n][1] = v2(r.max.x, r.max.y);
+                    n++;
+                }
+            }
+        }
+    }
+    return n;
+}
+
 static NavGrid* cached_floor_nav(Editor* e, int floor) {
     if (floor < 0 || floor >= FLOOR_MAX || floor >= e->floor_count) return NULL;
     Level* level = level_for_floor(e, floor);
     if (!level) return NULL;
     if (!e->floor_nav_valid[floor]) {
+        Vec2 extra[NAV_MAX_EXTRA_RAILS][2];
+        int extra_count = stairwell_floor_rails(e, floor, extra, 0,
+                                                NAV_MAX_EXTRA_RAILS);
         bool player_present = level->player_present;
         level->player_present = false;
-        bool ok = nav_build(&e->floor_nav[floor], level, NAV_CELL_SIZE,
-                            PLAYER_RADIUS);
+        bool ok = nav_build_with_rails(&e->floor_nav[floor], level,
+                                       NAV_CELL_SIZE, PLAYER_RADIUS, extra,
+                                       extra_count);
         level->player_present = player_present;
         e->floor_nav_valid[floor] = ok;
     }
@@ -606,6 +661,25 @@ static void invalidate_nav(Editor* e, int floor) {
     if (floor == e->floor_index) e->nav_ready = false;
 }
 
+/* A stairwell contributes rails to every floor it spans, even though the
+   record lives on its low floor. Invalidate the whole range after edits. */
+static void invalidate_stairwell_range(Editor* e, int low, int high) {
+    for (int f = low; f <= high && f < FLOOR_MAX; f++) {
+        if (f >= 0 && f < e->floor_count && e->floor_loaded[f]) {
+            invalidate_nav(e, f);
+        }
+    }
+}
+
+static void invalidate_floor_stairwell_nav(Editor* e, int floor) {
+    const Level* lv = level_for_floor_const(e, floor);
+    if (!lv) return;
+    for (int i = 0; i < lv->stairwell_count; i++) {
+        invalidate_stairwell_range(e, lv->stairwells[i].low_floor,
+                                   lv->stairwells[i].high_floor);
+    }
+}
+
 static void invalidate_all_nav(Editor* e) {
     for (int i = 0; i < FLOOR_MAX; i++) e->floor_nav_valid[i] = false;
     e->nav_ready = false;
@@ -613,6 +687,7 @@ static void invalidate_all_nav(Editor* e) {
 
 static void commit(Editor* e, const char* message) {
     invalidate_nav(e, e->floor_index);
+    invalidate_floor_stairwell_nav(e, e->floor_index);
     history_commit(&e->floor_history[e->floor_index], &e->level);
     if (message && message[0]) set_status(e, false, "%s", message);
 }
@@ -627,8 +702,38 @@ static void commit_floor(Editor* e, int floor, const char* message) {
         return;
     }
     invalidate_nav(e, floor);
+    invalidate_floor_stairwell_nav(e, floor);
     history_commit(&e->floor_history[floor], &e->floor_levels[floor]);
     if (message && message[0]) set_status(e, false, "%s", message);
+}
+
+/* Restore every loaded floor to its committed snapshot. A drag can mutate an
+   off-floor stairwell while another floor is viewed, so Esc and a tool switch
+   must roll back all of them, not just the active document. */
+static void restore_committed_floors(Editor* e) {
+    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
+        if (!e->floor_loaded[f]) continue;
+        if (f == e->floor_index) {
+            history_restore_current(&e->floor_history[f], &e->level);
+        } else {
+            history_restore_current(&e->floor_history[f],
+                                    &e->floor_levels[f]);
+        }
+        invalidate_nav(e, f);
+    }
+}
+
+static bool selection_touches_active_floor(const Editor* e) {
+    const Selection* s = &e->selection;
+    if (sel_count_kind(s, SEL_WALL) > 0 || sel_count_kind(s, SEL_DOOR) > 0 ||
+        sel_count_kind(s, SEL_LABEL) > 0 ||
+        sel_count_kind(s, SEL_STAIRS) > 0) {
+        return true;
+    }
+    for (int i = 0; i < e->level.stairwell_count; i++) {
+        if (sel_has(s, SEL_STAIRWELL, sw_ref(e->floor_index, i))) return true;
+    }
+    return false;
 }
 
 static int sw_ref(int owner_floor, int idx) {
@@ -732,6 +837,16 @@ static int floor_of_z(const Editor* e, float z) {
     if (floor < 0) floor = 0;
     if (floor > hi) floor = hi;
     return floor;
+}
+
+/* The elevation the canvas is actually showing. While the view follows the
+   player this is the continuous player_z, not the nearest whole floor. */
+static float current_view_z(const Editor* e) {
+    if (e->play_mode && !e->view_manual_floor && e->player_floor >= 0 &&
+        e->floor_index == e->player_floor) {
+        return e->player_z;
+    }
+    return (float)e->floor_index;
 }
 
 static bool file_exists(const char* path) {
@@ -1736,7 +1851,7 @@ static void switch_tool(Editor* e, Tool tool) {
     if (e->tool == tool) return;
     cancel_stair_draft(e);
     if (gesture_is_drag(e) && e->gesture.kind != GESTURE_MARQUEE) {
-        history_restore_current(&e->floor_history[e->floor_index], &e->level);
+        restore_committed_floors(e);
         sel_prune(e);
     }
     if (e->gesture.kind == GESTURE_CHAIN) discard_empty_chain_shape(e);
@@ -1865,6 +1980,33 @@ static void recenter_player_camera(Editor* e) {
     set_status(e, false, "Centering on player at 100%%");
 }
 
+/* Re-anchors milestone reporting at a new starting elevation. A player who
+   starts on a whole floor does not re-announce it; one who starts mid-stair
+   announces the next whole floor reached. */
+static void sync_announced_floor(Editor* e) {
+    float r = roundf(e->player_z);
+    e->player_announced_floor =
+        fabsf(e->player_z - r) <= 0.05f ? (int)r : -1;
+}
+
+/* Announce a whole-floor milestone only when the player actually reaches it,
+   not when the owned-floor index flips over at the half landing. */
+static void announce_stair_milestone(Editor* e, float prev_z, float z) {
+    float r = roundf(z);
+    if (fabsf(z - r) > 0.05f) return;
+    int whole = (int)r;
+    if (whole < 0 || whole >= e->floor_count) return;
+    if (whole == e->player_announced_floor) return;
+    char message[96];
+    if (z < prev_z) {
+        stair_transition_message(message, sizeof message, whole + 1, whole);
+    } else {
+        stair_transition_message(message, sizeof message, whole - 1, whole);
+    }
+    e->player_announced_floor = whole;
+    set_status(e, false, "%s", message);
+}
+
 /* Re-derives the stairwell reference and progress from the player's current
    position and elevation. */
 static void update_player_sw_state(Editor* e) {
@@ -1967,6 +2109,7 @@ static void set_play_mode(Editor* e, bool on) {
                 }
             }
             update_player_sw_state(e);
+            sync_announced_floor(e);
             /* Entering play mode keeps the current pan. The camera pans to
                the player only when a path starts or C is pressed. */
             e->follow_player = false;
@@ -2046,6 +2189,7 @@ static bool start_player_vec_path(Editor* e, const Vec2* pts, const float* zs,
     }
     e->player_moving = true;
     e->preview_count = 0;
+    sync_announced_floor(e);
     Vec2 first = e->player_path[e->player_path_index];
     int look = e->player_path_index;
     while (look + 1 < e->player_path_count &&
@@ -2169,6 +2313,40 @@ static bool resolve_endpoint_3d(Editor* e, float view_z, Vec2 world,
     return true;
 }
 
+/* True when the next queued point can actually be reached from the end of the
+   queue (or from the player when the queue is empty). */
+static bool waypoint_reachable(Editor* e, Vec3 p) {
+    const Level* owner = level_for_floor_const(e, e->player_floor);
+    if (!owner || !owner->player_present) return false;
+    Vec3 start_pos;
+    bool from_player = e->player_waypoint_count == 0;
+    if (from_player) {
+        start_pos = v3(owner->player_pos.x, owner->player_pos.y, e->player_z);
+    } else {
+        int last = e->player_waypoint_count - 1;
+        start_pos = v3(e->player_waypoints[last].x, e->player_waypoints[last].y,
+                       e->player_waypoint_z[last]);
+    }
+    RouteEndpoint3D start;
+    if (!resolve_endpoint_3d(e, start_pos.z, v3_xy(start_pos), from_player,
+                             &start)) {
+        return false;
+    }
+    start.pos.z = start_pos.z;
+    if (from_player) {
+        start.sw_ref = e->player_sw_ref;
+        start.sw_s = e->player_sw_s;
+    }
+    RouteEndpoint3D goal;
+    if (!resolve_endpoint_3d(e, p.z, v3_xy(p), false, &goal)) return false;
+    goal.pos.z = p.z;
+    Vec2 pts[NAV_MAX_PATH];
+    float zs[NAV_MAX_PATH];
+    int sws[NAV_MAX_PATH];
+    int n = 0;
+    return plan_route_between(e, start, goal, pts, zs, sws, &n) && n > 0;
+}
+
 static bool add_waypoint_pos(Editor* e, Vec3 p) {
     int floor = floor_of_z(e, p.z);
     if (e->player_waypoint_count > 0) {
@@ -2178,6 +2356,10 @@ static bool add_waypoint_pos(Editor* e, Vec3 p) {
             v2_dist(e->player_waypoints[last], v3_xy(p)) < 0.01f) {
             return true;
         }
+    }
+    if (!waypoint_reachable(e, p)) {
+        set_status(e, true, "No path to that point");
+        return false;
     }
     return append_waypoint(e, p);
 }
@@ -2266,7 +2448,7 @@ static bool append_filtered_leg(const NavGrid* nav, int from_cell, int to_cell,
 /* Round each contiguous flat-floor run of a route exactly once. Stairwell
    points already lie on a smooth 3D arc and stay verbatim. */
 static void smooth_route_3d(Editor* e, Vec3* points, int* sws,
-                            bool* pinned, int* count) {
+                            bool* pinned, const bool* tight, int* count) {
     Vec3 out[NAV_MAX_PATH];
     int out_sw[NAV_MAX_PATH];
     int new_count = 0;
@@ -2293,18 +2475,18 @@ static void smooth_route_3d(Editor* e, Vec3* points, int* sws,
         Vec2 in[NAV_MAX_PATH];
         Vec2 smoothed[NAV_MAX_PATH];
         bool pin[NAV_MAX_PATH];
+        bool tight_flag[NAV_MAX_PATH];
         for (int i = 0; i < len; i++) {
             in[i] = v3_xy(points[start + i]);
             pin[i] = pinned[start + i];
+            tight_flag[i] = tight ? tight[start + i] : false;
         }
-        /* A flat run that meets a stairwell mouth keeps both endpoints so the
-           smoothing arc never cuts into the stair. */
-        if (start > 0) pin[0] = true;
-        if (end + 1 < *count) pin[len - 1] = true;
+        /* Stairwell mouths carry their own pin flag from the raw route, so
+           the approach point in front of a mouth can still be rounded. */
         int m = 0;
         if (nav && len >= 3) {
-            m = nav_round_polyline_ex(nav, in, len, 10.0f, 0.0f, 0.0f, pin,
-                                      NULL, smoothed, NAV_MAX_PATH);
+            m = nav_round_polyline_ex(nav, in, len, 10.0f, 5.0f, 1.8f, pin,
+                                      tight_flag, smoothed, NAV_MAX_PATH);
             if (m < 2 || v2_dist(smoothed[0], in[0]) > 0.02f ||
                 v2_dist(smoothed[m - 1], in[len - 1]) > 0.02f) {
                 m = 0;
@@ -2364,6 +2546,18 @@ static float stairwell_range_3d(const Stairwell* sw, float s0, float s1) {
         len += v3_dist_scaled(pts[i - 1], pts[i], STAIRWELL_STORY_HEIGHT);
     }
     return len;
+}
+
+/* Project a flat point onto the mouth axis of a stairwell flight. The last
+   flat segment then lines up with the climb direction, so the flat-to-stair
+   joint has no hook or sideways overshoot. */
+static Vec3 stairwell_axis_point(const Stairwell* sw, bool high_end, Vec3 p) {
+    const StairwellFlight* fl =
+        high_end ? &sw->flights[sw->flight_count - 1] : &sw->flights[0];
+    Vec2 dir = stairwell_flight_dir_vec(fl->dir);
+    Vec3 mouth = stairwell_mouth_point(sw, high_end, 4.0f);
+    float t = v2_dot(v2_sub(v3_xy(p), v3_xy(mouth)), dir);
+    return v3(mouth.x + dir.x * t, mouth.y + dir.y * t, p.z);
 }
 
 typedef enum {
@@ -2613,12 +2807,46 @@ static bool plan_unified_route_3d_raw(Editor* e, RouteEndpoint3D start,
                     return false;
                 }
             }
-            if (!append_filtered_leg(nav, node_cell[u], node_cell[v],
-                                     (float)fl, raw_pts, raw_sw, raw_pinned,
-                                     &count)) {
+            int source_cell = node_cell[u];
+            int target_cell = node_cell[v];
+            if (u >= 2) {
+                int si = (u - 2) / 2;
+                bool high_end = ((u - 2) % 2) != 0;
+                Vec3 first = v3(nav_cell_center(nav, source_cell).x,
+                                nav_cell_center(nav, source_cell).y,
+                                (float)fl);
+                Vec3 aligned = stairwell_axis_point(stairs[si].sw, high_end,
+                                                    first);
+                if (v3_dist_2d(aligned, first) > 0.01f) {
+                    if (!append_route_point(aligned, -1, false, raw_pts,
+                                            raw_sw, raw_pinned, &count)) {
+                        return false;
+                    }
+                }
+            }
+            if (!append_filtered_leg(nav, source_cell, target_cell, (float)fl,
+                                     raw_pts, raw_sw, raw_pinned, &count)) {
                 return false;
             }
             if (v >= 2) {
+                int si = (v - 2) / 2;
+                bool high_end = ((v - 2) % 2) != 0;
+                Vec3 last = raw_pts[count - 1];
+                Vec3 aligned = stairwell_axis_point(stairs[si].sw, high_end,
+                                                    last);
+                if (v3_dist_2d(aligned, last) > 0.01f) {
+                    if (count > 1 &&
+                        nav_line_clear(nav, v3_xy(raw_pts[count - 2]),
+                                       v3_xy(aligned))) {
+                        raw_pts[count - 1] = aligned;
+                        raw_sw[count - 1] = -1;
+                        raw_pinned[count - 1] = false;
+                    } else if (!append_route_point(aligned, -1, false, raw_pts,
+                                                   raw_sw, raw_pinned,
+                                                   &count)) {
+                        return false;
+                    }
+                }
                 if (!append_route_point(node_pos[v], -1, true, raw_pts, raw_sw,
                                         raw_pinned, &count)) {
                     return false;
@@ -2689,7 +2917,7 @@ static bool plan_route_between(Editor* e, RouteEndpoint3D start,
         count <= 0) {
         return false;
     }
-    smooth_route_3d(e, raw, raw_sw, pinned, &count);
+    smooth_route_3d(e, raw, raw_sw, pinned, NULL, &count);
     for (int i = 0; i < count; i++) {
         points[i] = v3_xy(raw[i]);
         zs[i] = raw[i].z;
@@ -2715,7 +2943,9 @@ static bool plan_route_to(Editor* e, RouteEndpoint3D start,
     return true;
 }
 
-/* The route through every queued waypoint plus an optional hovered endpoint. */
+/* The route through every queued waypoint plus an optional hovered endpoint.
+   All legs are assembled into one raw polyline and smoothed once, so the joints
+   at intermediate waypoints keep a gentle arc instead of a per-leg kink. */
 static int build_waypoint_path(Editor* e, bool has_extra, Vec3 extra_pos,
                                Vec2* out, float* out_z, int* out_sw, int max,
                                bool* out_cross) {
@@ -2732,6 +2962,16 @@ static int build_waypoint_path(Editor* e, bool has_extra, Vec3 extra_pos,
     cur.sw_ref = e->player_sw_ref;
     cur.sw_s = e->player_sw_s;
 
+    Vec3 raw[NAV_MAX_PATH];
+    int raw_sw[NAV_MAX_PATH];
+    bool raw_pin[NAV_MAX_PATH];
+    bool raw_tight[NAV_MAX_PATH];
+    for (int i = 0; i < NAV_MAX_PATH; i++) {
+        raw_sw[i] = -1;
+        raw_pin[i] = false;
+        raw_tight[i] = false;
+    }
+
     int n = 0;
     bool cross = false;
     for (int i = 0; i < targets; i++) {
@@ -2747,38 +2987,66 @@ static int build_waypoint_path(Editor* e, bool has_extra, Vec3 extra_pos,
         next.pos.z = tpos.z;
         if (floor_of_z(e, next.pos.z) != floor_of_z(e, cur.pos.z)) cross = true;
 
-        Vec2 leg[NAV_MAX_PATH];
-        float leg_z[NAV_MAX_PATH];
+        Vec3 leg[NAV_MAX_PATH];
         int leg_sw[NAV_MAX_PATH];
+        bool leg_pin[NAV_MAX_PATH];
+        for (int k = 0; k < NAV_MAX_PATH; k++) {
+            leg_sw[k] = -1;
+            leg_pin[k] = false;
+        }
         int ln = 0;
-        if (!plan_route_between(e, cur, next, leg, leg_z, leg_sw, &ln) ||
+        if (!plan_unified_route_3d_raw(e, cur, next, leg, leg_sw, leg_pin,
+                                       &ln) ||
             ln <= 0) {
             return 0;
         }
+        /* A waypoint that is not the final target is a passing joint, not a
+           stop: unpin it and let the shared smoothing pass curve through it. */
+        bool intermediate = i + 1 < targets;
         for (int k = 0; k < ln && n < max; k++) {
-            if (n > 0 && fabsf(out_z[n - 1] - leg_z[k]) < 1e-4f &&
-                v2_dist(out[n - 1], leg[k]) < 0.01f) {
+            bool duplicate =
+                n > 0 && raw_sw[n - 1] == leg_sw[k] &&
+                fabsf(raw[n - 1].z - leg[k].z) < 1e-6f &&
+                v3_dist_2d(raw[n - 1], leg[k]) <= 0.01f;
+            if (duplicate) {
+                if (k == ln - 1 && intermediate) {
+                    raw_pin[n - 1] = false;
+                    raw_tight[n - 1] = true;
+                }
                 continue;
             }
-            out[n] = leg[k];
-            out_z[n] = leg_z[k];
-            out_sw[n] = leg_sw[k];
+            raw[n] = leg[k];
+            raw_sw[n] = leg_sw[k];
+            raw_pin[n] = leg_pin[k];
+            raw_tight[n] = false;
+            if (k == ln - 1 && intermediate) {
+                raw_pin[n] = false;
+                raw_tight[n] = true;
+            }
             n++;
         }
         for (int k = 1; k < ln; k++) {
-            if (floor_of_z(e, leg_z[k]) != floor_of_z(e, leg_z[k - 1])) {
+            if (floor_of_z(e, leg[k].z) != floor_of_z(e, leg[k - 1].z)) {
                 cross = true;
             }
         }
         cur = next;
+        if (n >= max) break;
     }
     if (n <= 0) return 0;
+    smooth_route_3d(e, raw, raw_sw, raw_pin, raw_tight, &n);
+    int outn = n < max ? n : max;
+    for (int i = 0; i < outn; i++) {
+        out[i] = v3_xy(raw[i]);
+        out_z[i] = raw[i].z;
+        out_sw[i] = raw_sw[i];
+    }
     if (out_cross) *out_cross = cross;
     if (trace_player_on()) {
         fprintf(stderr, "WAYPOINT_PATH targets=%d points=%d exact=%d\n",
-                targets, n, cross ? 1 : 0);
+                targets, outn, cross ? 1 : 0);
     }
-    return n;
+    return outn;
 }
 
 static void execute_waypoints(Editor* e) {
@@ -2803,6 +3071,15 @@ static void execute_waypoints(Editor* e) {
     }
     e->view_manual_floor = false;
     clear_cross_route(e);
+    int transitions = 0;
+    for (int i = 1; i < n; i++) {
+        if (floor_of_z(e, zs[i]) != floor_of_z(e, zs[i - 1])) transitions++;
+    }
+    if (cross && transitions > 0) {
+        e->cross_route.active = true;
+        e->cross_route.transition_count = transitions;
+        e->cross_route.transitions_done = 0;
+    }
     if (trace_player_on()) {
         fprintf(stderr, "GOAL floor=%d pos=(%.3f,%.3f) z=%.4f\n",
                 floor_of_z(e, zs[n - 1]), pts[n - 1].x, pts[n - 1].y,
@@ -2832,7 +3109,7 @@ static void cross_target_click(Editor* e, Vec2 world, bool double_click) {
         return;
     }
     RouteEndpoint3D ep;
-    if (!resolve_endpoint_3d(e, (float)e->floor_index, world, false, &ep)) {
+    if (!resolve_endpoint_3d(e, current_view_z(e), world, false, &ep)) {
         set_status(e, true, "Click a walkable nav cell");
         return;
     }
@@ -2874,7 +3151,7 @@ static void player_click_play(Editor* e, Vec2 world, bool double_click) {
         if (!owner || !owner->player_present) {
             ensure_nav(e);
             RouteEndpoint3D ep;
-            if (!resolve_endpoint_3d(e, (float)e->floor_index, world, false,
+            if (!resolve_endpoint_3d(e, current_view_z(e), world, false,
                                      &ep)) {
                 set_status(e, true, "Click a walkable nav cell");
                 return;
@@ -2890,6 +3167,7 @@ static void player_click_play(Editor* e, Vec2 world, bool double_click) {
             e->player_z = ep.pos.z;
             e->player_sw_ref = ep.sw_ref;
             e->player_sw_s = ep.sw_s;
+            sync_announced_floor(e);
             e->view_manual_floor = false;
             e->follow_player = true;
             e->camera.center = v3_xy(ep.pos);
@@ -2899,7 +3177,7 @@ static void player_click_play(Editor* e, Vec2 world, bool double_click) {
     }
     ensure_nav(e);
     RouteEndpoint3D ep;
-    if (!resolve_endpoint_3d(e, (float)e->floor_index, world, false, &ep)) {
+    if (!resolve_endpoint_3d(e, current_view_z(e), world, false, &ep)) {
         set_status(e, true, "Click a walkable nav cell");
         return;
     }
@@ -2909,26 +3187,49 @@ static void player_click_play(Editor* e, Vec2 world, bool double_click) {
         e->player_path_count = 0;
         clear_waypoints(e);
     }
-    e->cross_target.present = true;
-    e->cross_target.floor = floor_of_z(e, ep.pos.z);
-    e->cross_target.pos = v3_xy(ep.pos);
-    e->cross_target.z = ep.pos.z;
+    int target_floor = floor_of_z(e, ep.pos.z);
+    bool same_floor = target_floor == e->player_floor;
+    int last = e->player_waypoint_count - 1;
+    bool matches_last =
+        last >= 0 && e->player_waypoint_floors[last] == target_floor &&
+        fabsf(e->player_waypoint_z[last] - ep.pos.z) <= 0.01f &&
+        v2_dist(e->player_waypoints[last], v3_xy(ep.pos)) <= 0.01f;
+
+    if (same_floor) {
+        /* A same-floor click is a plain queued waypoint, not a target. */
+        clear_cross_target(e);
+    } else {
+        e->cross_target.present = true;
+        e->cross_target.floor = target_floor;
+        e->cross_target.pos = v3_xy(ep.pos);
+        e->cross_target.z = ep.pos.z;
+    }
     if (trace_player_on()) {
         fprintf(stderr, "TARGET floor=%d pos=(%.3f,%.3f) z=%.4f\n",
-                e->cross_target.floor, e->cross_target.pos.x,
-                e->cross_target.pos.y, e->cross_target.z);
+                target_floor, ep.pos.x, ep.pos.y, ep.pos.z);
     }
+
     if (double_click) {
-        int last = e->player_waypoint_count - 1;
-        if (last < 0 || e->player_waypoint_floors[last] != e->cross_target.floor ||
-            fabsf(e->player_waypoint_z[last] - ep.pos.z) > 0.01f ||
-            v2_dist(e->player_waypoints[last], v3_xy(ep.pos)) > 0.01f) {
-            if (!add_waypoint(e, ep.pos)) return;
+        /* A single cross-floor or mid-stair target uses the cross-route
+           start so it reports the stairwell chain and reaches the same
+           "Target reached" end state as a double-clicked floor-cell target. */
+        bool single_cross =
+            !same_floor &&
+            (e->player_waypoint_count == 0 ||
+             (e->player_waypoint_count == 1 && matches_last));
+        if (single_cross) {
+            if (!start_cross_route(e)) {
+                set_status(e, true, "No cross-floor route to that target");
+            }
+            return;
         }
+        if (!matches_last && !add_waypoint(e, ep.pos)) return;
         execute_waypoints(e);
         return;
     }
-    add_waypoint(e, ep.pos);
+    if (!add_waypoint(e, ep.pos) && !same_floor) {
+        clear_cross_target(e);
+    }
 }
 
 /* The editor keeps at most one player marker across the floor set. */
@@ -2944,7 +3245,7 @@ static void enforce_single_player(Editor* e, int keep_floor) {
 static void place_player_click(Editor* e, Vec2 world) {
     ensure_nav(e);
     RouteEndpoint3D ep;
-    if (!resolve_endpoint_3d(e, (float)e->floor_index, world, false, &ep)) {
+    if (!resolve_endpoint_3d(e, current_view_z(e), world, false, &ep)) {
         set_status(e, true, "Click a walkable nav cell");
         return;
     }
@@ -2960,6 +3261,7 @@ static void place_player_click(Editor* e, Vec2 world) {
     e->player_z = ep.pos.z;
     e->player_sw_ref = ep.sw_ref;
     e->player_sw_s = ep.sw_s;
+    sync_announced_floor(e);
     e->player_place_pending = false;
     e->follow_player = false;
     commit(e, "Player placed");
@@ -3035,7 +3337,12 @@ static bool sync_player_floor_owner(Editor* e, Vec2 pos, float heading) {
         e->follow_player = true;
     }
     char message[96];
-    stair_transition_message(message, sizeof message, old_floor, new_floor);
+    if (fabsf(e->player_z - roundf(e->player_z)) > 0.05f) {
+        snprintf(message, sizeof message, "Mid-landing %.1fF",
+                 e->player_z + 1.0f);
+    } else {
+        stair_transition_message(message, sizeof message, old_floor, new_floor);
+    }
     set_status(e, false, "%s", message);
     return true;
 }
@@ -3123,10 +3430,13 @@ static void update_waypoint_progress(Editor* e, Vec2 from, Vec2 to) {
 
 /* The cross-fade weights used by both rendering and the runtime trace. */
 static void crossfade_alphas(const Editor* e, float* out_lo, float* out_hi) {
-    bool crossfading = e->play_mode && !e->view_manual_floor &&
-                       e->player_floor >= 0 && e->floor_count > 1 &&
-                       e->level.player_present;
-    float view_z = crossfading ? e->player_z : (float)e->floor_index;
+    const Level* player_owner =
+        e->player_floor >= 0 ? level_for_floor_const(e, e->player_floor)
+                             : NULL;
+    float view_z = (float)e->floor_index;
+    if (player_owner && player_owner->player_present) {
+        view_z = current_view_z(e);
+    }
     int f_lo = (int)floorf(view_z);
     if (f_lo < 0) f_lo = 0;
     if (f_lo > e->floor_count - 1) f_lo = e->floor_count - 1;
@@ -3168,6 +3478,10 @@ static void update_player_step(Editor* e, float dt) {
     float heading = level->player_heading;
     float z = e->player_z;
     float remaining = PLAYER_SPEED * dt;
+    /* One turn budget per rendered frame, shared by every short path segment
+       consumed this frame, so a dense stairwell polyline cannot turn multiple
+       times faster than PLAYER_TURN_RATE. */
+    float turn_budget = e->player_pivot ? 0.0f : PLAYER_TURN_RATE * dt;
 
     while (e->player_path_index < e->player_path_count) {
         Vec2 next = e->player_path[e->player_path_index];
@@ -3186,18 +3500,22 @@ static void update_player_step(Editor* e, float dt) {
                        : v2(0.0f, 0.0f);
         float desired = flat_len > 1e-4f ? atan2f(dir.x, -dir.y) : heading;
         float err = angle_delta(heading, desired);
-        float turn = PLAYER_TURN_RATE * dt;
         if (e->player_pivot) {
+            float turn = PLAYER_TURN_RATE * dt;
             heading += clampf(err, -turn, turn);
             if (fabsf(err) <= turn) {
                 heading = desired;
                 e->player_pivot = false;
+                turn_budget = PLAYER_TURN_RATE * dt;
             }
             remaining = 0.0f;
             break;
         }
-        heading += clampf(err, -turn, turn);
+        float applied = clampf(err, -turn_budget, turn_budget);
+        heading += applied;
+        turn_budget -= fabsf(applied);
         Vec2 from = pos;
+        float prev_z = z;
         int seg_sw = e->player_path_sw[e->player_path_index];
         if (seg_len <= remaining) {
             pos = next;
@@ -3210,6 +3528,7 @@ static void update_player_step(Editor* e, float dt) {
             z = lerpf(z, next_z, t);
             remaining = 0.0f;
         }
+        announce_stair_milestone(e, prev_z, z);
         level->player_pos = pos;
         level->player_heading = heading;
         level->player_z = z;
@@ -3308,7 +3627,12 @@ static void cross_repro_frame(Editor* e) {
         set_play_mode(e, true);
         e->play_debug = true;
         if (e->floor_index != target_floor) enter_floor(e, target_floor);
-        cross_target_click(e, target, true);
+        const char* play_click = getenv("INK_REPRO_PLAY_CLICK");
+        if (play_click && play_click[0]) {
+            player_click_play(e, target, true);
+        } else {
+            cross_target_click(e, target, true);
+        }
         if (trace_player_on()) {
             fprintf(stderr,
                     "REPRO mode=%s target_floor=%d target=(%.3f,%.3f) "
@@ -3376,94 +3700,70 @@ static void update_player_preview(Editor* e) {
         return;
     }
     bool player_here = e->player_floor == e->floor_index;
-    bool has_extra = false;
-    Vec3 extra_pos = v3(0.0f, 0.0f, 0.0f);
-    int goal_key = -3;
+    float view_z = current_view_z(e);
+
+    bool has_hover = false;
+    Vec3 hover = v3(0.0f, 0.0f, 0.0f);
+    int hover_key = -3;
     if (e->cursor_valid) {
         RouteEndpoint3D ep;
-        if (resolve_endpoint_3d(e, (float)e->floor_index, e->cursor_world,
-                                false, &ep)) {
-            has_extra = true;
-            extra_pos = ep.pos;
-            goal_key = ep.nav_cell >= 0 ? ep.nav_cell : -4;
+        if (resolve_endpoint_3d(e, view_z, e->cursor_world, false, &ep)) {
+            has_hover = true;
+            hover = ep.pos;
+            hover_key = ep.nav_cell >= 0 ? ep.nav_cell : -4;
         }
     }
 
-    bool have_goal = has_extra || e->player_waypoint_count > 0;
-    RouteEndpoint3D goal;
-    Vec3 target3 = v3(0.0f, 0.0f, 0.0f);
-    if (!have_goal) {
-        /* No hover target and no queue: keep showing the route to a placed
-           target, or keep the last valid preview rather than clearing it
-           whenever the cursor crosses a wall. */
-        if (e->cross_target.present) {
-            target3 = v3(e->cross_target.pos.x, e->cross_target.pos.y,
-                         e->cross_target.z);
-            if (e->preview_count > 0 && e->preview_goal == -2 &&
-                v2_dist(e->preview_target, v3_xy(target3)) <= 0.01f &&
-                fabsf(e->preview_z[e->preview_count - 1] - target3.z) < 0.01f) {
-                return;
-            }
-            if (!resolve_endpoint_3d(e, target3.z, v3_xy(target3), false,
-                                     &goal)) {
-                e->preview_count = 0;
-                return;
-            }
-            goal.pos = target3;
-        } else {
-            if (e->preview_count > 0 && e->preview_floor == e->floor_index) {
-                return;
-            }
-            e->preview_count = 0;
-            return;
-        }
-    } else {
-        target3 = has_extra
-                      ? extra_pos
-                      : v3(e->player_waypoints[e->player_waypoint_count - 1].x,
-                           e->player_waypoints[e->player_waypoint_count - 1].y,
-                           e->player_waypoint_z[e->player_waypoint_count - 1]);
-        if (e->preview_count > 0 && e->preview_floor == e->floor_index &&
-            e->preview_goal == goal_key &&
-            e->preview_wp_count == e->player_waypoint_count &&
-            v2_dist(e->preview_target, v3_xy(target3)) <= 0.01f &&
-            fabsf(e->preview_z[e->preview_count - 1] - target3.z) < 0.01f) {
-            return;
-        }
-        if (!resolve_endpoint_3d(e, target3.z, v3_xy(target3), false, &goal)) {
-            if (e->preview_count > 0 && e->preview_floor == e->floor_index) {
-                return;
-            }
-            e->preview_count = 0;
-            return;
-        }
-        goal.pos = target3;
-    }
-
-    RouteEndpoint3D start;
-    if (!resolve_endpoint_3d(e, e->player_z, owner->player_pos, true, &start)) {
+    bool has_queue = e->player_waypoint_count > 0;
+    bool has_cross = e->cross_target.present;
+    if (!has_hover && !has_queue && !has_cross) {
+        /* No hover target, queue, or placed target: keep the last valid
+           preview rather than clearing it whenever the cursor crosses a
+           wall. */
+        if (e->preview_count > 0 && e->preview_floor == e->floor_index) return;
         e->preview_count = 0;
         return;
     }
-    start.pos.z = e->player_z;
-    start.sw_ref = e->player_sw_ref;
-    start.sw_s = e->player_sw_s;
+
+    bool use_extra = false;
+    Vec3 target3 = v3(0.0f, 0.0f, 0.0f);
+    int goal_key = -3;
+    if (has_hover) {
+        use_extra = true;
+        target3 = hover;
+        goal_key = hover_key;
+    } else if (has_queue) {
+        int last = e->player_waypoint_count - 1;
+        target3 = v3(e->player_waypoints[last].x, e->player_waypoints[last].y,
+                     e->player_waypoint_z[last]);
+        goal_key = -5;
+    } else {
+        use_extra = true;
+        target3 = v3(e->cross_target.pos.x, e->cross_target.pos.y,
+                     e->cross_target.z);
+        goal_key = -2;
+    }
+
+    if (e->preview_count > 0 && e->preview_floor == e->floor_index &&
+        e->preview_goal == goal_key &&
+        e->preview_wp_count == e->player_waypoint_count &&
+        v2_dist(e->preview_target, v3_xy(target3)) <= 0.01f &&
+        fabsf(e->preview_z[e->preview_count - 1] - target3.z) < 0.01f) {
+        return;
+    }
 
     Vec2 pts[NAV_MAX_PATH];
     float zs[NAV_MAX_PATH];
     int sws[NAV_MAX_PATH];
-    int count = 0;
-    if (!plan_route_between(e, start, goal, pts, zs, sws, &count) ||
-        count <= 0) {
+    bool cross = false;
+    int count = build_waypoint_path(e, use_extra, target3, pts, zs, sws,
+                                    NAV_MAX_PATH, &cross);
+    if (count <= 0) {
         if (e->preview_count > 0 && e->preview_floor == e->floor_index) {
             return;
         }
         e->preview_count = 0;
         return;
-    }
-    bool cross = false;
-    for (int i = 1; i < count; i++) {
-        if (floor_of_z(e, zs[i]) != floor_of_z(e, zs[i - 1])) cross = true;
     }
     e->preview_count = count;
     for (int i = 0; i < count; i++) {
@@ -3473,7 +3773,7 @@ static void update_player_preview(Editor* e) {
     }
     e->preview_cross = cross;
     e->preview_floor = e->floor_index;
-    e->preview_goal = have_goal ? goal_key : -2;
+    e->preview_goal = goal_key;
     e->preview_target = v3_xy(target3);
     e->preview_start = -1;
     e->preview_wp_count = e->player_waypoint_count;
@@ -3579,6 +3879,37 @@ static Hit hit_test(const Editor* e, Vec2 world) {
     return hit;
 }
 
+/* Every stairwell visible on the active floor whose box contains the point,
+   in the same order hit_test prefers (higher owner floor, newer record first).
+   Used to cycle through stacked stairwells that share one 2D footprint. */
+static int stairwell_refs_at(const Editor* e, Vec2 world, float tol, int* refs,
+                             int max) {
+    int n = 0;
+    for (int f = e->floor_count - 1; f >= 0; f--) {
+        const Level* lv = level_for_floor_const(e, f);
+        if (!lv) continue;
+        for (int i = lv->stairwell_count - 1; i >= 0 && n < max; i--) {
+            const Stairwell* sw = &lv->stairwells[i];
+            if (!stairwell_visible_on(sw, e->floor_index)) continue;
+            bool hit = false;
+            for (int k = 0; k < sw->flight_count && !hit; k++) {
+                Rect r = sw->flights[k].rect;
+                r.min.x -= tol; r.min.y -= tol;
+                r.max.x += tol; r.max.y += tol;
+                if (rect_contains(r, world)) hit = true;
+            }
+            for (int k = 0; k < sw->landing_count && !hit; k++) {
+                Rect r = sw->landings[k].rect;
+                r.min.x -= tol; r.min.y -= tol;
+                r.max.x += tol; r.max.y += tol;
+                if (rect_contains(r, world)) hit = true;
+            }
+            if (hit) refs[n++] = sw_ref(f, i);
+        }
+    }
+    return n;
+}
+
 /* Removes the selected doors, labels, stairs, and stairwells. Walls go only when
    asked, because a marked section owns the wall otherwise. */
 static void delete_selected_objects(Editor* e, bool with_walls, int* doors,
@@ -3610,8 +3941,11 @@ static void delete_selected_objects(Editor* e, bool with_walls, int* doors,
         if (!lv) continue;
         bool deleted_here = false;
         for (int i = lv->stairwell_count - 1; i >= 0; i--) {
-            if (s->stairwells[sw_ref(f, i)] &&
-                level_delete_stairwell(lv, i)) {
+            if (!s->stairwells[sw_ref(f, i)]) continue;
+            Stairwell doomed = lv->stairwells[i];
+            if (level_delete_stairwell(lv, i)) {
+                invalidate_stairwell_range(e, doomed.low_floor,
+                                           doomed.high_floor);
                 (*objects)++;
                 deleted_here = true;
             }
@@ -3693,6 +4027,8 @@ static void delete_selection(Editor* e) {
     bool have_objects = sel_count(&e->selection) > 0;
     bool have_sections = e->span_count > 0;
     if (!have_objects && !have_sections) return;
+    bool active_touched = have_sections ||
+                          selection_touches_active_floor(e);
 
     int doors = 0;
     int objects = 0;
@@ -3716,7 +4052,8 @@ static void delete_selection(Editor* e) {
             char msg[96];
             snprintf(msg, sizeof msg, "Deleted %d object%s; sections not cut",
                      deleted, deleted == 1 ? "" : "s");
-            commit(e, msg);
+            if (active_touched) commit(e, msg);
+            else set_status(e, false, "%s", msg);
         }
         sel_clear(e);
         cancel_gesture(e);
@@ -3742,14 +4079,16 @@ static void delete_selection(Editor* e) {
             snprintf(message + n, sizeof message - n,
                      "; %d could not be cut", failed);
         }
-        commit(e, message);
+        if (active_touched) commit(e, message);
+        else set_status(e, false, "%s", message);
         return;
     }
     if (doors + objects > 0) {
         int deleted = doors + objects;
         snprintf(message, sizeof message, "Deleted %d object%s", deleted,
                  deleted == 1 ? "" : "s");
-        commit(e, message);
+        if (active_touched) commit(e, message);
+        else set_status(e, false, "%s", message);
         return;
     }
     set_status(e, true, "Could not delete the selection");
@@ -3828,6 +4167,7 @@ static void reset_player_runtime(Editor* e) {
     e->player_sw_ref = -1;
     e->player_sw_s = 0.0f;
     e->player_z = 0.0f;
+    e->player_announced_floor = -1;
     e->view_manual_floor = false;
     clear_cross_target(e);
 }
@@ -4578,8 +4918,7 @@ static void draw_nav_hover(const Editor* e) {
 
 static void draw_waypoints(const Editor* e) {
     if (!e->play_mode || e->player_waypoint_count <= 0) return;
-    bool crossfading = !e->view_manual_floor && e->player_floor >= 0;
-    float view_z = crossfading ? e->player_z : (float)e->floor_index;
+    float view_z = current_view_z(e);
     ImDrawList* dl = igGetWindowDrawList();
     ImFont* font = igGetFont();
     for (int i = 0; i < e->player_waypoint_count; i++) {
@@ -4637,8 +4976,7 @@ static void draw_player_path(const Editor* e) {
     if (!e->play_mode || e->player_floor < 0) return;
     const Level* owner = level_for_floor_const(e, e->player_floor);
     if (!owner || !owner->player_present) return;
-    bool follow = !e->view_manual_floor;
-    float view_z = follow ? e->player_z : (float)e->floor_index;
+    float view_z = current_view_z(e);
 
     ImVec2 pts[NAV_MAX_PATH + 2];
     Vec2 world[NAV_MAX_PATH + 2];
@@ -4723,15 +5061,14 @@ static void draw_player_path(const Editor* e) {
 }
 
 static void draw_player(const Editor* e) {
-    if (!e->level.player_present || !e->player_texture) return;
-    if (e->player_floor >= 0 && e->player_floor != e->floor_index) return;
-    if (e->view_manual_floor &&
-        fabsf(e->player_z - (float)e->floor_index) >= 0.99f) {
-        return;
-    }
+    if (!e->player_texture) return;
+    const Level* owner =
+        e->player_floor >= 0 ? level_for_floor_const(e, e->player_floor) : NULL;
+    if (!owner || !owner->player_present) return;
+    if (fabsf(e->player_z - (float)e->floor_index) >= 0.99f) return;
     ImDrawList* dl = igGetWindowDrawList();
-    Vec2 pos = e->level.player_pos;
-    float heading = e->level.player_heading;
+    Vec2 pos = owner->player_pos;
+    float heading = owner->player_heading;
     Vec2 fwd = v2(sinf(heading), -cosf(heading));
     Vec2 right = v2(cosf(heading), sinf(heading));
     /* Keep the arrow the size it has at the maximum zoom. The world footprint
@@ -5228,8 +5565,14 @@ static int merge_overlapping_shapes(Editor* e, const Level* before) {
 
 static void finish_move(Editor* e) {
     if (e->gesture.moved) {
+        bool active_touched = selection_touches_active_floor(e);
+        for (int i = 0; i < e->level.wall_count && !active_touched; i++) {
+            if (e->gesture.walls[i]) active_touched = true;
+        }
         Level before;
-        bool have_before = history_current_copy(&e->floor_history[e->floor_index], &before);
+        bool have_before =
+            active_touched &&
+            history_current_copy(&e->floor_history[e->floor_index], &before);
         int left = 0;
         int moved = moved_objects(e, &left);
         char message[256];
@@ -5242,7 +5585,11 @@ static void finish_move(Editor* e) {
             snprintf(message, sizeof message, "Moved %d object%s",
                      moved, moved == 1 ? "" : "s");
         }
-        commit(e, message);
+        if (active_touched) {
+            commit(e, message);
+        } else {
+            set_status(e, false, "%s", message);
+        }
         for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
             if (f == e->floor_index || !e->floor_loaded[f]) continue;
             bool touched = false;
@@ -5255,7 +5602,8 @@ static void finish_move(Editor* e) {
             }
             if (touched) commit_floor(e, f, NULL);
         }
-        if (merge_overlapping_shapes(e, have_before ? &before : NULL) > 0) {
+        if (active_touched &&
+            merge_overlapping_shapes(e, have_before ? &before : NULL) > 0) {
             set_status(e, false, "Overlapping rectangles joined");
         }
     }
@@ -6251,10 +6599,10 @@ static void cancel_transient(Editor* e) {
         cancel_gesture(e);
         set_status(e, false, "Draft cancelled");
     } else if (gesture_is_drag(e)) {
-        bool restored = history_restore_current(&e->floor_history[e->floor_index], &e->level);
+        restore_committed_floors(e);
         sel_prune(e);
         cancel_gesture(e);
-        set_status(e, false, restored ? "Drag cancelled" : "Drag cancelled, no history");
+        set_status(e, false, "Drag cancelled");
     }
 }
 
@@ -6370,6 +6718,10 @@ static bool build_draft_stairwell(const Editor* e, const StairChainDraft* d,
 }
 
 static void begin_stairs_drag(Editor* e, Vec2 world, ImVec2 mouse) {
+    if (e->floor_count < 2) {
+        set_status(e, true, "3D stairwells need a multi-floor level set");
+        return;
+    }
     Gesture* g = &e->gesture;
     cancel_gesture(e);
     g->kind = GESTURE_STAIRWELL_DRAW;
@@ -6403,6 +6755,11 @@ static void commit_stairwell(Editor* e, const Stairwell* sw, int owner_floor,
 static void finish_stairs_drag(Editor* e, bool have_pointer) {
     Gesture* g = &e->gesture;
     if (g->kind != GESTURE_STAIRWELL_DRAW) return;
+    if (e->floor_count < 2) {
+        cancel_gesture(e);
+        set_status(e, true, "3D stairwells need a multi-floor level set");
+        return;
+    }
     if (have_pointer) {
         g->cur_world =
             draw_snap_point(e, screen_to_world(e, igGetIO()->MousePos));
@@ -6663,6 +7020,23 @@ static void begin_select(Editor* e, Vec2 world, ImVec2 mouse) {
     }
 
     hit = hit_test(e, world);
+    if (hit.kind == HIT_STAIRWELL && !shift && !ctrl) {
+        int refs[STAIRWELL_REF_MAX];
+        float tol = HIT_TOL_PX / (e->camera.zoom > 0.0001f ? e->camera.zoom
+                                                            : 1.0f);
+        int n = stairwell_refs_at(e, world, tol, refs, STAIRWELL_REF_MAX);
+        if (n > 1) {
+            int current = -1;
+            for (int k = 0; k < n; k++) {
+                if (refs[k] == e->selection.primary.index &&
+                    sel_has(&e->selection, SEL_STAIRWELL, refs[k])) {
+                    current = k;
+                    break;
+                }
+            }
+            if (current >= 0) hit.index = refs[(current + 1) % n];
+        }
+    }
     if (hit.kind == HIT_NONE) {
         /* A press just outside a stair box still grabs its edge, the way a wall
            line is grabbable from either side. */
@@ -7118,7 +7492,7 @@ static void draw_floor_selector(Editor* e, ImVec2 mouse, bool have_pointer) {
     ImFont* font = igGetFont();
     bool crossfading = e->play_mode && !e->view_manual_floor &&
                        e->player_floor >= 0;
-    float view_z = crossfading ? e->player_z : (float)e->floor_index;
+    float view_z = current_view_z(e);
     int f_lo = (int)floorf(view_z);
     if (f_lo < 0) f_lo = 0;
     if (f_lo > e->floor_count - 1) f_lo = e->floor_count - 1;
@@ -7212,7 +7586,7 @@ static void draw_floor_selector(Editor* e, ImVec2 mouse, bool have_pointer) {
 static void draw_play_floors_crossfade(Editor* e) {
     bool crossfading = e->play_mode && !e->view_manual_floor &&
                        e->player_floor >= 0 && e->floor_count > 1;
-    float view_z = crossfading ? e->player_z : (float)e->floor_index;
+    float view_z = current_view_z(e);
     int f_lo = (int)floorf(view_z);
     if (f_lo < 0) f_lo = 0;
     if (f_lo > e->floor_count - 1) f_lo = e->floor_count - 1;
@@ -7249,7 +7623,7 @@ static void draw_play_floors_crossfade(Editor* e) {
         for (int i = 0; i < lv->stairwell_count; i++) {
             const Stairwell* sw = &lv->stairwells[i];
             int ref = sw_ref(f, i);
-            bool active = !e->view_manual_floor && ref == e->player_sw_ref;
+            bool active = crossfading && ref == e->player_sw_ref;
             bool spans = sw->low_floor <= f_hi && sw->high_floor >= f_lo;
             if (!spans && !active) continue;
             float alpha = 1.0f;
@@ -7509,6 +7883,11 @@ static void draw_left_panel(Editor* e) {
             break;
         case TOOL_STAIRS: {
             igDummy((ImVec2){ 0.0f, 3.0f });
+            if (e->floor_count < 2) {
+                small_note("3D stairwells need a multi-floor level set. Open "
+                           "the three-floor RE2 library set to draw one.");
+                break;
+            }
             float full = igGetContentRegionAvail().x;
             float half = (full - 6.0f) * 0.5f;
             if (dir_button("Preset", !e->stair_chain_mode, half)) {
@@ -7973,24 +8352,29 @@ static void stairwell_change_floors(Editor* e, int ref, int new_low,
         set_status(e, true, "Floor %s has no level file", FLOOR_LABELS[new_low]);
         return;
     }
+    invalidate_stairwell_range(e, old_low, old_high);
+    invalidate_stairwell_range(e, new_low, new_high);
     if (new_low == owner_floor) {
         level_set_stairwell(owner, idx, &next);
         commit_floor(e, owner_floor, "Stairwell floors changed");
         return;
     }
-    level_delete_stairwell(owner, idx);
+    /* Add before delete: a full destination floor must not destroy the
+       record. */
     int nidx = level_add_stairwell(dest, &next);
     if (nidx < 0) {
-        set_status(e, true, "Could not move the stairwell");
+        set_status(e, true, "Destination floor has too many stairwells");
         return;
     }
+    dest->stairwells[nidx].locked = next.locked;
+    level_delete_stairwell(owner, idx);
     int old_ref = sw_ref(owner_floor, idx);
     int new_ref = sw_ref(new_low, nidx);
     if (e->player_sw_ref == old_ref) e->player_sw_ref = new_ref;
     sel_remove(e, SEL_STAIRWELL, old_ref);
     sel_only(e, SEL_STAIRWELL, new_ref);
     commit_floor(e, owner_floor, NULL);
-    if (new_low != owner_floor) commit_floor(e, new_low, "Stairwell moved");
+    commit_floor(e, new_low, "Stairwell moved");
 }
 
 static void inspector_stairwell(Editor* e, int ref) {
@@ -8091,9 +8475,21 @@ static void inspector_stairwell(Editor* e, int ref) {
         }
         float span = (float)(sw.high_floor - sw.low_floor);
         if (span <= 0.0f) span = 1.0f;
+        float lo = (landing_sel > 0 ? sw.landings[landing_sel - 1].z
+                                    : (float)sw.low_floor) +
+                   0.05f;
+        float hi = (landing_sel + 1 < sw.landing_count
+                        ? sw.landings[landing_sel + 1].z
+                        : (float)sw.high_floor) -
+                   0.05f;
+        if (hi < lo) hi = lo;
+        float rel_lo = clampf((lo - (float)sw.low_floor) / span, 0.0f, 1.0f);
+        float rel_hi = clampf((hi - (float)sw.low_floor) / span, 0.0f, 1.0f);
+        if (rel_hi < rel_lo) rel_hi = rel_lo;
         float rel = (sw.landings[landing_sel].z - (float)sw.low_floor) / span;
+        rel = clampf(rel, rel_lo, rel_hi);
         igSetNextItemWidth(128.0f);
-        if (igSliderFloatEx("Elevation", &rel, 0.1f, 0.9f, "%.2f", 0)) {
+        if (igSliderFloatEx("Elevation", &rel, rel_lo, rel_hi, "%.2f", 0)) {
             Stairwell next = sw;
             float z = (float)next.low_floor + rel * span;
             next.landings[landing_sel].z = z;
@@ -9172,6 +9568,7 @@ Editor* editor_create(const char* startup_path) {
     e->player_sw_ref = -1;
     e->player_sw_s = 0.0f;
     e->player_z = 0.0f;
+    e->player_announced_floor = -1;
     e->view_manual_floor = false;
     e->onion_floor = -1;
     e->onion_alpha = 0.25f;

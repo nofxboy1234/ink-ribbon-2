@@ -105,7 +105,8 @@ static int wall_solid_spans_doors(const NavDoor* doors, int door_count,
 
 /* Two side rails per legacy stair run, plus the two side rails of each 3D
    stairwell's entry flight. The open low and high ends stay walkable. */
-#define NAV_MAX_RAILS ((LEVEL_MAX_STAIRS + LEVEL_MAX_STAIRWELLS) * 2)
+#define NAV_MAX_RAILS \
+    ((LEVEL_MAX_STAIRS + LEVEL_MAX_STAIRWELLS) * 2 + NAV_MAX_EXTRA_RAILS)
 
 static int stair_rails(const Level* level, Vec2 seg[][2], int max) {
     int n = 0;
@@ -148,6 +149,17 @@ static int stair_rails(const Level* level, Vec2 seg[][2], int max) {
             seg[n][1] = v2(r.max.x, r.max.y);
             n++;
         }
+    }
+    return n;
+}
+
+/* Level rails plus the editor-supplied upper-floor rails. */
+static int all_stair_rails(const NavGrid* nav, Vec2 seg[][2], int max) {
+    int n = stair_rails(nav->level, seg, max);
+    for (int i = 0; i < nav->extra_rail_count && n < max; i++) {
+        seg[n][0] = nav->extra_rails[i][0];
+        seg[n][1] = nav->extra_rails[i][1];
+        n++;
     }
     return n;
 }
@@ -457,13 +469,20 @@ static inline Vec2 cell_center_xy(const NavGrid* nav, int x, int y) {
               nav->origin.y + (y + 0.5f) * nav->cell);
 }
 
-bool nav_build_at(NavGrid* nav, const Level* level, float cell, float radius,
-                  Vec2 origin) {
+static bool nav_build_internal(NavGrid* nav, const Level* level, float cell,
+                               float radius, Vec2 origin,
+                               const Vec2 extra_rails[][2],
+                               int extra_rail_count) {
     if (!nav || !level || cell < 1.0f) return false;
     memset(nav, 0, sizeof *nav);
     nav->cell = cell;
     nav->radius = radius;
     nav->level = level;
+    for (int i = 0; i < extra_rail_count && i < NAV_MAX_EXTRA_RAILS; i++) {
+        nav->extra_rails[i][0] = extra_rails[i][0];
+        nav->extra_rails[i][1] = extra_rails[i][1];
+        nav->extra_rail_count++;
+    }
     if (level->wall_count == 0 && level->stairs_count == 0 &&
         level->stairwell_count == 0) {
         return false;
@@ -521,7 +540,7 @@ bool nav_build_at(NavGrid* nav, const Level* level, float cell, float radius,
     }
 
     Vec2 rails[NAV_MAX_RAILS][2];
-    int rail_count = stair_rails(level, rails, NAV_MAX_RAILS);
+    int rail_count = all_stair_rails(nav, rails, NAV_MAX_RAILS);
 
     /* Copy the finished solid spans onto the grid once, so every later
        clearance test avoids rebuilding them. */
@@ -769,6 +788,11 @@ bool nav_build_at(NavGrid* nav, const Level* level, float cell, float radius,
     return true;
 }
 
+bool nav_build_at(NavGrid* nav, const Level* level, float cell, float radius,
+                  Vec2 origin) {
+    return nav_build_internal(nav, level, cell, radius, origin, NULL, 0);
+}
+
 bool nav_build(NavGrid* nav, const Level* level, float cell, float radius) {
     if (!nav || !level || cell < 1.0f) return false;
     Rect bounds = level_bounds(level);
@@ -776,6 +800,18 @@ bool nav_build(NavGrid* nav, const Level* level, float cell, float radius) {
     Vec2 origin = v2(floorf((bounds.min.x - pad) / cell) * cell,
                      floorf((bounds.min.y - pad) / cell) * cell);
     return nav_build_at(nav, level, cell, radius, origin);
+}
+
+bool nav_build_with_rails(NavGrid* nav, const Level* level, float cell,
+                          float radius, const Vec2 extra_rails[][2],
+                          int extra_rail_count) {
+    if (!nav || !level || cell < 1.0f) return false;
+    Rect bounds = level_bounds(level);
+    float pad = cell * 2.0f;
+    Vec2 origin = v2(floorf((bounds.min.x - pad) / cell) * cell,
+                     floorf((bounds.min.y - pad) / cell) * cell);
+    return nav_build_internal(nav, level, cell, radius, origin, extra_rails,
+                              extra_rail_count);
 }
 
 int nav_cell_at(const NavGrid* nav, Vec2 p) {
@@ -895,8 +931,11 @@ static int heap_pop(int* heap, float* heap_cost, int* heap_pos, int* count) {
    stair rail. Door openings use their real width (no radius padding), so a
    path can still pass through a doorway, but it may not graze a jamb or a
    wall endpoint. */
-static bool line_clear_full(const Level* level, const NavDoor* doors,
-                            int door_count, Vec2 a, Vec2 b, float radius) {
+static bool line_clear_full(const NavGrid* nav, Vec2 a, Vec2 b,
+                            float radius) {
+    const Level* level = nav->level;
+    const NavDoor* doors = nav->doors;
+    int door_count = nav->door_count;
     float minx = fminf(a.x, b.x) - radius;
     float maxx = fmaxf(a.x, b.x) + radius;
     float miny = fminf(a.y, b.y) - radius;
@@ -921,7 +960,7 @@ static bool line_clear_full(const Level* level, const NavDoor* doors,
         }
     }
     Vec2 rails[NAV_MAX_RAILS][2];
-    int rail_count = stair_rails(level, rails, NAV_MAX_RAILS);
+    int rail_count = all_stair_rails(nav, rails, NAV_MAX_RAILS);
     for (int i = 0; i < rail_count; i++) {
         if (segment_crosses(a, b, rails[i][0], rails[i][1])) return false;
         if (segment_distance(a, b, rails[i][0], rails[i][1]) <
@@ -953,8 +992,7 @@ static bool nav_line_clear_of_walls(const NavGrid* nav, Vec2 a, Vec2 b,
         return true;
     }
     if (!nav->level) return false;
-    return line_clear_full(nav->level, nav->doors, nav->door_count, a, b,
-                           radius);
+    return line_clear_full(nav, a, b, radius);
 }
 
 bool nav_segment_uncrossed(const NavGrid* nav, Vec2 a, Vec2 b) {
@@ -990,7 +1028,7 @@ bool nav_segment_uncrossed(const NavGrid* nav, Vec2 a, Vec2 b) {
         }
     }
     Vec2 rails[NAV_MAX_RAILS][2];
-    int rail_count = stair_rails(level, rails, NAV_MAX_RAILS);
+    int rail_count = all_stair_rails(nav, rails, NAV_MAX_RAILS);
     for (int i = 0; i < rail_count; i++) {
         if (segment_crosses(a, b, rails[i][0], rails[i][1])) return false;
     }

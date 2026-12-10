@@ -154,10 +154,50 @@ if max_head > head_limit + 0.002:
     print(f"FAIL {tag}: heading turned faster than the turn rate")
     raise SystemExit(1)
 
-if not any("Target reached" in s for s in statuses):
-    print(f"FAIL {tag}: the walk never reported Target reached")
-    print("\n".join(statuses[-8:]))
-    raise SystemExit(1)
+# Whole-floor milestones must not fire at the half landings, and a stop on
+# 1.5F must read as a mid-landing rather than "Stairs up to 2F".
+expected = {
+    "forward": ["Walking to 3F through 2 stairwells", "Mid-landing 1.5F",
+                "Stairs up to 2F", "Mid-landing 2.5F", "Stairs up to 3F",
+                "Target reached"],
+    "reverse": ["Walking to 1F through 2 stairwells", "Mid-landing 2.5F",
+                "Stairs down to 2F", "Mid-landing 1.5F", "Stairs down to 1F",
+                "Target reached"],
+    "landing_stop": ["Walking to 2F through 1 stairwell", "Mid-landing 1.5F",
+                     "Target reached"],
+    "mid_flight_stop": ["Walking to 1F through 0 stairwells",
+                        "Target reached"],
+    "interactive_forward": ["Walking to 3F through 2 stairwells",
+                            "Mid-landing 1.5F", "Stairs up to 2F",
+                            "Mid-landing 2.5F", "Stairs up to 3F",
+                            "Target reached"],
+    "landing_up": ["Walking to 3F through 1 stairwell", "Stairs up to 2F",
+                   "Mid-landing 2.5F", "Stairs up to 3F", "Target reached"],
+    "landing_down": ["Walking to 1F through 1 stairwell", "Mid-landing 1.5F",
+                     "Stairs down to 1F", "Target reached"],
+    "upper_landing_down": ["Walking to 1F through 2 stairwells",
+                           "Mid-landing 2.5F", "Stairs down to 2F",
+                           "Mid-landing 1.5F", "Stairs down to 1F",
+                           "Target reached"],
+}
+forbidden = {
+    "landing_stop": ["Stairs up to 2F"],
+    "landing_down": ["Stairs down to 2F"],
+}
+at = 0
+for needle in expected.get(tag, []):
+    while at < len(statuses) and needle not in statuses[at]:
+        at += 1
+    if at >= len(statuses):
+        print(f"FAIL {tag}: no status '{needle}' after index {at}")
+        print("\n".join(statuses))
+        raise SystemExit(1)
+    at += 1
+for needle in forbidden.get(tag, []):
+    if any(needle in s for s in statuses):
+        print(f"FAIL {tag}: premature status '{needle}'")
+        print("\n".join(statuses))
+        raise SystemExit(1)
 
 last = rows[-1]
 if int(last["floor"]) != want_floor:
@@ -190,9 +230,14 @@ run_case() {
     local log="/tmp/ink-ribbon-stair-smooth-$tag.log"
     prepare_case "$dir" "$start_file" "$sx" "$sy" "$sz"
     : >"$log"
+    local play_click=""
+    case "$tag" in
+        interactive_*) play_click=1 ;;
+    esac
     ( cd "$dir" && export INK_REPRO_CROSS="forward" INK_TRACE_PLAYER=1
       export INK_REPRO_TARGET="$tx,$ty"
       export INK_REPRO_TARGET_FLOOR="$tfloor"
+      export INK_REPRO_PLAY_CLICK="$play_click"
       exec -a "$EDITOR_TAG" "$editor_bin" ) \
         >/tmp/ink-ribbon-stair-smooth-$tag.out 2>"$log" &
     pid=$!
@@ -220,6 +265,9 @@ run_case "forward" "re2-library-1f.lvl" 316 -76 "" 296 -95.5 2 2.0 2 ||
 echo "== reverse: 3F (296, -95.5, 2.0) -> 1F (316, -76, 0.0) =="
 run_case "reverse" "re2-library.lvl" 296 -95.5 2.0 316 -76 0 0.0 0 ||
     failures=1
+echo "== interactive double-click: 1F (316, -76) -> 3F =="
+run_case "interactive_forward" "re2-library-1f.lvl" 316 -76 "" 296 -95.5 2 \
+    2.0 2 || failures=1
 echo "== mid-landing stop: 1F -> 1.5F landing (328, -140, 0.5) =="
 run_case "landing_stop" "re2-library-1f.lvl" 316 -76 "" 328 -140 0 0.5 1 ||
     failures=1

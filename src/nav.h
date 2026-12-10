@@ -9,6 +9,9 @@
 #define NAV_MAX_CELLS 20000
 #define NAV_MAX_PATH 4096
 #define NAV_MAX_SOLID_SEGS 1536
+/* Upper-floor rails supplied by the editor for stairwells stored on another
+   floor. Each stairwell can contribute two rails for every flight. */
+#define NAV_MAX_EXTRA_RAILS (LEVEL_MAX_STAIRWELLS * STAIRWELL_MAX_FLIGHTS * 2)
 
 typedef struct {
     Vec2 center;
@@ -37,6 +40,9 @@ typedef struct {
     NavSolidSeg solid_segs[NAV_MAX_SOLID_SEGS];
     int solid_seg_count;
     bool solid_segs_complete;
+    /* Rails for flights of stairwells owned by another floor's Level. */
+    Vec2 extra_rails[NAV_MAX_EXTRA_RAILS][2];
+    int extra_rail_count;
     bool open[NAV_MAX_CELLS];
     /* 0 = closed/unassigned; >= 1 identifies the connected walkable region. */
     uint16_t component[NAV_MAX_CELLS];
@@ -51,6 +57,11 @@ bool nav_build(NavGrid* nav, const Level* level, float cell, float radius);
    origin to a cell multiple, so the cell centres line up across floors. */
 bool nav_build_at(NavGrid* nav, const Level* level, float cell, float radius,
                   Vec2 origin);
+/* Same build with caller-supplied stairwell rails for flights that belong to
+   a stairwell stored on another floor. */
+bool nav_build_with_rails(NavGrid* nav, const Level* level, float cell,
+                          float radius, const Vec2 extra_rails[][2],
+                          int extra_rail_count);
 
 int nav_cell_at(const NavGrid* nav, Vec2 p);
 Vec2 nav_cell_center(const NavGrid* nav, int index);

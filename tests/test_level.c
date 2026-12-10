@@ -2865,6 +2865,43 @@ static void test_stairwells(void) {
     check(mirrored.flights[1].dir == STAIR_CLIMB_WEST,
           "mirror flips the cross-axis flight direction");
 
+    /* L-turn geometry must keep both flights at the requested width, even
+       on a non-square box, and the three parts may only share edges. */
+    for (int dir = 0; dir < 4; dir++) {
+        for (int right = 0; right <= 1; right++) {
+            Stairwell l;
+            check(stairwell_build_preset(
+                      STAIRWELL_L_TURN, square, (StairClimbDir)dir, right != 0,
+                      0, 1, 13, 16.0f, STAIR_FADE_SMOOTH, 0.0f, 0.68f, &l),
+                  "non-square L-turn builds for every direction and side");
+            if (l.flight_count != 2 || l.landing_count != 1) continue;
+            bool horizontal = stairwell_flight_is_horizontal(
+                l.flights[0].dir);
+            float cross =
+                horizontal
+                    ? l.flights[0].rect.max.y - l.flights[0].rect.min.y
+                    : l.flights[0].rect.max.x - l.flights[0].rect.min.x;
+            check(nearf(cross, 16.0f),
+                  "L-turn low flight keeps its requested width");
+            check(rect_overlap_area(l.flights[0].rect, l.landings[0].rect) ==
+                          0.0f &&
+                      rect_overlap_area(l.flights[1].rect, l.landings[0].rect) ==
+                          0.0f &&
+                      rect_overlap_area(l.flights[0].rect, l.flights[1].rect) ==
+                          0.0f,
+                  "L-turn flights and landing do not overlap");
+            check(rect_overlaps(l.flights[0].rect, l.landings[0].rect) &&
+                      rect_overlaps(l.flights[1].rect, l.landings[0].rect),
+                  "L-turn landing touches both flights");
+        }
+    }
+    Rect tiny = { { 0.0f, 0.0f }, { 12.0f, 12.0f } };
+    Stairwell tiny_l;
+    check(!stairwell_build_preset(STAIRWELL_L_TURN, tiny, STAIR_CLIMB_NORTH,
+                                  true, 0, 1, 13, 16.0f,
+                                  STAIR_FADE_SMOOTH, 0.0f, 0.68f, &tiny_l),
+          "L-turn rejects a box without a legal corner width");
+
     /* Point queries return exact elevations along the run. */
     Vec3 p;
     float s = 0.0f;
@@ -2893,6 +2930,14 @@ static void test_stairwells(void) {
                                 &s, &kind, &idx) &&
               nearf(p.z, 0.5f) && kind == 1 && idx == 0,
           "query on the mid landing returns z=0.5");
+    check(stairwell_query_point(&chain, v2(327.8f, -110.0f), 0.25f, 0.55f, &p,
+                                &s, &kind, &idx) &&
+              nearf(p.z, 0.25f) && kind == 0 && idx == 0 && s < 0.5f,
+          "divider query stays on the lower flight at z=0.25");
+    check(stairwell_query_point(&chain, v2(328.2f, -110.0f), 0.75f, 0.55f, &p,
+                                &s, &kind, &idx) &&
+              nearf(p.z, 0.75f) && kind == 0 && idx == 1 && s > 0.5f,
+          "divider query stays on the upper flight at z=0.75");
 
     /* Two stacked stairwells share a footprint but separate by ref_z. */
     Level stacked;
@@ -2953,6 +2998,38 @@ static void test_stairwells(void) {
     }
     check(chain_monotonic && nearf(loop[ln - 1].z, 1.0f),
           "two-flight chain sample rises to 2F without dropping");
+
+    /* Malformed stairwell records are rejected at load time. */
+    LevelError bad_err;
+    Level bad_level;
+    const char* bad_path = "/tmp/ink_test_stairwell_bad.lvl";
+    check(write_text_file(
+              bad_path,
+              "ink-level 3\n"
+              "stairwell 0 1 0 3 0.000 0.680 1 0 0 8 8 0 8 0 1\n") &&
+              !level_load(&bad_level, bad_path, &bad_err),
+          "stairwell requires ink-level 4");
+    check(write_text_file(
+              bad_path,
+              "ink-level 4\n"
+              "stairwell 0 1 0 3 0.000 0.680 1 "
+              "0 0 8 8 0 8 0\n") &&
+              !level_load(&bad_level, bad_path, &bad_err),
+          "truncated stairwell flight tokens are rejected");
+    check(write_text_file(
+              bad_path,
+              "ink-level 4\n"
+              "stairwell 0 1 2 3 0.000 0.680 2 "
+              "312 -128 328 -92 0 13 0 0.5 "
+              "328 -128 344 -92 2 13 0.5 1\n") &&
+              !level_load(&bad_level, bad_path, &bad_err),
+          "truncated stairwell landing tokens are rejected");
+    check(write_text_file(bad_path,
+                          "ink-level 4\n"
+                          "stairwell 0 1 0 3 0.000 0.680 9\n") &&
+              !level_load(&bad_level, bad_path, &bad_err),
+          "out-of-range stairwell flight_count is rejected");
+    remove(bad_path);
 
     /* CRUD and round-trip in ink-level 4. */
     Stairwell edited = sw;
