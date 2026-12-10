@@ -101,7 +101,9 @@ static void frame(void) {
     });
     if (editor) editor_frame(editor);
     simgui_flush();
+    if (editor) editor_render_map(editor);
     sg_begin_pass(&(sg_pass){ .action = pass_action, .swapchain = sglue_swapchain() });
+    if (editor) editor_draw_map(editor);
     simgui_draw();
     sg_end_pass();
     sg_commit();
