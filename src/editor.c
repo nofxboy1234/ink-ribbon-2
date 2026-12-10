@@ -113,6 +113,9 @@ typedef enum {
     TOOL_DOOR,
     TOOL_STAIRS,
     TOOL_LABEL,
+    TOOL_ROOM_COLOR,
+    TOOL_DOOR_COLOR,
+    TOOL_VISIBILITY,
     TOOL_COUNT,
 } Tool;
 
@@ -374,6 +377,13 @@ struct Editor {
     float display_h;
 
     Tool tool;
+    RoomColor room_brush;
+    DoorColor door_brush;
+    bool vis_show_cells;
+    int vis_brush;
+    int vis_mode; /* 0 brush, 1 room */
+    bool preview_hidden;
+    bool block_hidden_nav;
     Selection selection;
     Gesture gesture;
     /* The wall sections Select marked to cut. It sits beside the selection
@@ -494,6 +504,7 @@ struct Editor {
 
 static const char* TOOL_NAMES[TOOL_COUNT] = {
     "Select", "Line", "Rectangle", "Door", "Stairs", "Label",
+    "Room Color", "Door Color", "Visibility Cells",
 };
 
 static const char* TOOL_HINTS[TOOL_COUNT] = {
@@ -503,6 +514,9 @@ static const char* TOOL_HINTS[TOOL_COUNT] = {
     "hover a wall and click to place a door; drag its ends with Select to resize",
     "drag a stairwell box (Preset) or a flight at a time (Chain); Enter finishes a chain",
     "click to place a label, then type its text",
+    "click a room to set its color; right-click resets",
+    "click a door to set its color; right-click cycles",
+    "paint hidden/loaded cells; room mode applies a whole room",
 };
 static bool save_all_floors(Editor* e);
 static bool enter_floor(Editor* e, int index);
@@ -639,9 +653,9 @@ static NavGrid* cached_floor_nav(Editor* e, int floor) {
                                                 NAV_MAX_EXTRA_RAILS);
         bool player_present = level->player_present;
         level->player_present = false;
-        bool ok = nav_build_with_rails(&e->floor_nav[floor], level,
-                                       NAV_CELL_SIZE, PLAYER_RADIUS, extra,
-                                       extra_count);
+        bool ok = nav_build_with_rails_ex(
+            &e->floor_nav[floor], level, NAV_CELL_SIZE, PLAYER_RADIUS, extra,
+            extra_count, e->block_hidden_nav);
         level->player_present = player_present;
         e->floor_nav_valid[floor] = ok;
     }
@@ -1898,7 +1912,14 @@ static void q_lock_toggle(Editor* e) {
    the status strip. */
 static void auto_select_after_action(Editor* e) {
     if (q_lock_held(e)) return;
-    e->tool = TOOL_SELECT;
+    e->tool = TOOL_ROOM_COLOR;
+    e->room_brush = ROOM_COLOR_RED;
+    e->door_brush = DOOR_COLOR_WHITE;
+    e->vis_show_cells = false;
+    e->vis_brush = 1;
+    e->vis_mode = 0;
+    e->preview_hidden = false;
+    e->block_hidden_nav = false;
 }
 
 static void fit_camera(Editor* e) {
@@ -4489,7 +4510,11 @@ static void small_note(const char* text) {
 static bool tool_button(Editor* e, Tool tool) {
     bool active = e->tool == tool;
     char label[48];
-    snprintf(label, sizeof label, "%d  %s", (int)tool + 1, TOOL_NAMES[tool]);
+    int number = tool == TOOL_ROOM_COLOR   ? 1
+                 : tool == TOOL_DOOR_COLOR ? 2
+                 : tool == TOOL_VISIBILITY ? 3
+                                           : (int)tool + 1;
+    snprintf(label, sizeof label, "%d  %s", number, TOOL_NAMES[tool]);
     igPushStyleColorImVec4(ImGuiCol_Button, active ? v4c(0x2b3f50, 1.0f) : v4c(FRAME_BG, 1.0f));
     igPushStyleColorImVec4(ImGuiCol_ButtonHovered, active ? v4c(0x34506a, 1.0f) : v4c(0x24282e, 1.0f));
     igPushStyleColorImVec4(ImGuiCol_ButtonActive, active ? v4c(0x3b5c78, 1.0f) : v4c(0x2b3037, 1.0f));
@@ -7279,6 +7304,73 @@ static void begin_door_click(Editor* e, Vec2 world) {
     auto_select_after_action(e);
 }
 
+static int nearest_door(const Editor* e, Vec2 world) {
+    const Level* lv = &e->level;
+    int best = -1;
+    float best_d = 14.0f / fmaxf(e->camera.zoom, 0.05f);
+    for (int i = 0; i < lv->door_count; i++) {
+        Vec2 c = level_door_center(lv, &lv->doors[i]);
+        float d = v2_dist(c, world);
+        if (d < best_d) {
+            best_d = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+static void apply_room_color(Editor* e, Vec2 world, bool reset) {
+    int room = level_room_at(&e->level, world);
+    if (room < 0) {
+        set_status(e, true, "Click inside a room region");
+        return;
+    }
+    RoomColor color = reset ? ROOM_COLOR_NONE : e->room_brush;
+    if (!level_set_room_color(&e->level, room, color)) return;
+    commit(e, reset ? "Room color reset" : "Room color set");
+    set_status(e, false, "%s: %s", e->level.rooms[room].name,
+               color == ROOM_COLOR_RED   ? "Red"
+               : color == ROOM_COLOR_BLUE ? "Blue"
+                                          : "Default");
+}
+
+static void apply_door_color(Editor* e, Vec2 world, bool cycle) {
+    int door = nearest_door(e, world);
+    if (door < 0) {
+        set_status(e, true, "Click a door");
+        return;
+    }
+    DoorColor color = e->door_brush;
+    if (cycle) color = (DoorColor)((e->level.doors[door].color + 1) %
+                                   DOOR_COLOR_COUNT);
+    if (!level_set_door_color(&e->level, door, color)) return;
+    commit(e, "Door color set");
+    set_status(e, false, "Door color set");
+}
+
+static void apply_visibility(Editor* e, Vec2 world) {
+    if (!e->level.vis.initialized) {
+        set_status(e, true, "Visibility grid is not initialized");
+        return;
+    }
+    int changed = 0;
+    if (e->vis_mode == 1) {
+        int room = level_room_at(&e->level, world);
+        if (room >= 0) changed = level_vis_set_room(&e->level, room,
+                                                    e->vis_show_cells);
+    } else {
+        float half = VIS_CELL_SIZE * (float)e->vis_brush * 0.5f;
+        Rect r = { { world.x - half, world.y - half },
+                   { world.x + half, world.y + half } };
+        changed = level_vis_set_rect(&e->level, r, e->vis_show_cells);
+    }
+    if (changed > 0) {
+        commit(e, e->vis_show_cells ? "Cells shown" : "Cells hidden");
+        e->floor_nav_valid[e->floor_index] = false;
+        e->nav_ready = false;
+    }
+}
+
 static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
     ImGuiIO* io = igGetIO();
     if (e->modal != MODAL_NONE) return;
@@ -7397,6 +7489,11 @@ static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
     update_drag(e, true);
     update_shape_drag(e, have_pointer);
 
+    if (hovered && igIsMouseClicked(1) && !e->pan_active && !e->play_mode) {
+        if (e->tool == TOOL_ROOM_COLOR) apply_room_color(e, world, true);
+        else if (e->tool == TOOL_DOOR_COLOR) apply_door_color(e, world, true);
+        return;
+    }
     if (hovered && igIsMouseClicked(0) && !e->pan_active) {
         if (e->play_mode) {
             if (e->paused) {
@@ -7417,6 +7514,9 @@ static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
             case TOOL_DOOR: begin_door_click(e, world); break;
             case TOOL_STAIRS: begin_stairs_drag(e, world, io->MousePos); break;
             case TOOL_LABEL: begin_label_click(e, world); break;
+            case TOOL_ROOM_COLOR: apply_room_color(e, world, false); break;
+            case TOOL_DOOR_COLOR: apply_door_color(e, world, false); break;
+            case TOOL_VISIBILITY: apply_visibility(e, world); break;
             default: break;
         }
     }
@@ -7988,8 +8088,9 @@ static void draw_left_panel(Editor* e) {
     igPopStyleColorEx(1);
 
     heading("Tools");
-    for (int i = 0; i < TOOL_COUNT; i++) {
-        if (tool_button(e, (Tool)i)) switch_tool(e, (Tool)i);
+    Tool re2_tools[3] = { TOOL_ROOM_COLOR, TOOL_DOOR_COLOR, TOOL_VISIBILITY };
+    for (int i = 0; i < 3; i++) {
+        if (tool_button(e, re2_tools[i])) switch_tool(e, re2_tools[i]);
     }
 
     /* The Q lock row is always present so the panel does not jump while the
@@ -8163,11 +8264,101 @@ static void draw_left_panel(Editor* e) {
             }
             break;
         }
+        case TOOL_ROOM_COLOR: {
+            igDummy((ImVec2){ 0.0f, 3.0f });
+            float full = igGetContentRegionAvail().x;
+            if (dir_button("Default (Black)", e->room_brush == ROOM_COLOR_NONE,
+                           full)) {
+                e->room_brush = ROOM_COLOR_NONE;
+            }
+            if (dir_button("Red - Currently Searching",
+                           e->room_brush == ROOM_COLOR_RED, full)) {
+                e->room_brush = ROOM_COLOR_RED;
+            }
+            if (dir_button("Blue - Search Completed",
+                           e->room_brush == ROOM_COLOR_BLUE, full)) {
+                e->room_brush = ROOM_COLOR_BLUE;
+            }
+            small_note("Click a room to set its color; right-click resets.");
+            if (igButtonEx("Reset floor rooms", (ImVec2){ -FLT_MIN, 22.0f })) {
+                for (int i = 0; i < e->level.room_count; i++) {
+                    e->level.rooms[i].color = ROOM_COLOR_NONE;
+                }
+                commit(e, "Floor room colors reset");
+            }
+            break;
+        }
+        case TOOL_DOOR_COLOR: {
+            igDummy((ImVec2){ 0.0f, 3.0f });
+            float full = igGetContentRegionAvail().x;
+            if (dir_button("White (Default)", e->door_brush == DOOR_COLOR_WHITE,
+                           full)) {
+                e->door_brush = DOOR_COLOR_WHITE;
+            }
+            if (dir_button("Blue - Unlocked",
+                           e->door_brush == DOOR_COLOR_BLUE, full)) {
+                e->door_brush = DOOR_COLOR_BLUE;
+            }
+            if (dir_button("Red - Locked", e->door_brush == DOOR_COLOR_RED,
+                           full)) {
+                e->door_brush = DOOR_COLOR_RED;
+            }
+            small_note("Click a door to set its color; right-click cycles.");
+            if (igButtonEx("Reset floor doors", (ImVec2){ -FLT_MIN, 22.0f })) {
+                for (int i = 0; i < e->level.door_count; i++) {
+                    e->level.doors[i].color = DOOR_COLOR_WHITE;
+                }
+                commit(e, "Floor door colors reset");
+            }
+            break;
+        }
+        case TOOL_VISIBILITY: {
+            igDummy((ImVec2){ 0.0f, 3.0f });
+            if (igButtonEx(e->vis_show_cells ? "Show cells" : "Hide cells",
+                           (ImVec2){ -FLT_MIN, 22.0f })) {
+                e->vis_show_cells = !e->vis_show_cells;
+            }
+            int mode = e->vis_mode;
+            igSetNextItemWidth(104.0f);
+            if (igCombo("Mode##vis", &mode, "Brush\0Room\0")) e->vis_mode = mode;
+            if (e->vis_mode == 0) {
+                int brush = e->vis_brush;
+                igSetNextItemWidth(104.0f);
+                if (igCombo("Brush##vis", &brush, "1x1\03x3\05x5\09x9\0")) {
+                    e->vis_brush = brush + 1;
+                }
+            }
+            igCheckbox("Preview hidden in Edit", &e->preview_hidden);
+            if (igCheckbox("Block hidden nav (Play mode)",
+                           &e->block_hidden_nav)) {
+                for (int f = 0; f < FLOOR_MAX; f++) e->floor_nav_valid[f] = false;
+                e->nav_ready = false;
+            }
+            int visible = 0, total = 0;
+            level_vis_counts(&e->level, &visible, &total);
+            igTextDisabled("%d / %d cells visible", visible, total);
+            if (igButtonEx("Show all (floor)", (ImVec2){ -FLT_MIN, 22.0f })) {
+                level_vis_set_all(&e->level, true);
+                e->floor_nav_valid[e->floor_index] = false;
+                e->nav_ready = false;
+                commit(e, "All cells shown");
+            }
+            if (igButtonEx("Hide all (floor)", (ImVec2){ -FLT_MIN, 22.0f })) {
+                level_vis_set_all(&e->level, false);
+                e->floor_nav_valid[e->floor_index] = false;
+                e->nav_ready = false;
+                commit(e, "All cells hidden");
+            }
+            small_note("Click or drag to paint 8-unit visibility cells. "
+                       "Hidden cells are masked in Play mode.");
+            break;
+        }
         case TOOL_COUNT:
         default:
             break;
     }
     igDummy((ImVec2){ 0.0f, 8.0f });
+    if (0) {
     heading("Grid display");
     igSetNextItemWidth(84.0f);
     igSliderFloatEx("Opacity##grid", &e->grid_alpha, 0.0f, 1.0f, "%.2f", 0);
@@ -8260,6 +8451,7 @@ static void draw_left_panel(Editor* e) {
         small_note("Check a box left of a floor tab to overlay that floor.");
     }
     igDummy((ImVec2){ 0.0f, 8.0f });
+    }
     heading("Player");
     bool play = e->play_mode;
     if (igCheckbox("Play mode (P)", &play)) set_play_mode(e, play);
@@ -9512,11 +9704,17 @@ static void handle_shortcuts(Editor* e) {
         }
     }
 
-    for (int i = 0; i < TOOL_COUNT; i++) {
-        if (igIsKeyPressedEx(ImGuiKey_1 + i, false)) {
-            switch_tool(e, (Tool)i);
-            return;
-        }
+    if (igIsKeyPressedEx(ImGuiKey_1, false)) {
+        switch_tool(e, TOOL_ROOM_COLOR);
+        return;
+    }
+    if (igIsKeyPressedEx(ImGuiKey_2, false)) {
+        switch_tool(e, TOOL_DOOR_COLOR);
+        return;
+    }
+    if (igIsKeyPressedEx(ImGuiKey_3, false)) {
+        switch_tool(e, TOOL_VISIBILITY);
+        return;
     }
     if (igIsKeyPressedEx(ImGuiKey_F, false)) {
         e->fit_pending = true;
@@ -9737,7 +9935,14 @@ Editor* editor_create(const char* startup_path) {
     e->camera.center = v2(0.0f, 0.0f);
     e->camera.zoom = ZOOM_100;
     e->camera_zoom_active = false;
-    e->tool = TOOL_SELECT;
+    e->tool = TOOL_ROOM_COLOR;
+    e->room_brush = ROOM_COLOR_RED;
+    e->door_brush = DOOR_COLOR_WHITE;
+    e->vis_show_cells = false;
+    e->vis_brush = 1;
+    e->vis_mode = 0;
+    e->preview_hidden = false;
+    e->block_hidden_nav = false;
     e->selection.primary.kind = SEL_NONE;
     e->selection.primary.index = -1;
     e->grid_size = 8.0f;
@@ -10027,6 +10232,24 @@ void editor_render_map(Editor* e) {
             e->onion_floor != e->floor_index) {
             map_floor(e, level_for_floor_const(e, e->onion_floor),
                       e->onion_alpha);
+        }
+    }
+    if ((e->play_mode || e->preview_hidden) && e->level.vis.initialized) {
+        const VisGrid* vis = &e->level.vis;
+        float alpha = e->play_mode ? 1.0f : 0.55f;
+        unsigned mask = map_col(0x040506, alpha);
+        for (int r = 0; r < vis->rows; r++) {
+            for (int c = 0; c < vis->cols; c++) {
+                if (vis->visible[r * vis->cols + c]) continue;
+                ImVec2 p0 = world_to_screen(
+                    e, v2(vis->origin.x + c * vis->cell,
+                          vis->origin.y + r * vis->cell));
+                ImVec2 p1 = world_to_screen(
+                    e, v2(vis->origin.x + (c + 1) * vis->cell,
+                          vis->origin.y + (r + 1) * vis->cell));
+                map_render_quad(p0.x, p0.y, p1.x, p1.y, mask, mask, mask,
+                                mask);
+            }
         }
     }
     if (e->player_floor >= 0) {
