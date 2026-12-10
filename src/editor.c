@@ -4880,6 +4880,10 @@ static void draw_labels_level(const Editor* e, const Level* level,
     for (int i = 0; i < level->label_count; i++) {
         const Label* l = &level->labels[i];
         if (!l->text[0]) continue;
+        if ((e->play_mode || e->preview_hidden) &&
+            !level_vis_is_visible(level, l->pos)) {
+            continue;
+        }
         ImVec2 p = world_to_screen(e, l->pos);
         ImDrawList_AddTextImFontPtrEx(dl, igGetFont(), l->size * e->camera.zoom, p,
                                       col32a(LABEL_COL, alpha), l->text, NULL,
