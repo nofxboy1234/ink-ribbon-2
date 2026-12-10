@@ -4680,21 +4680,6 @@ static void stair_treads(const Editor* e, ImDrawList* dl, Rect r, StairsDir dir,
     }
 }
 
-static void draw_stairs_level(const Editor* e, const Level* level,
-                              float alpha_scale) {
-    ImDrawList* dl = igGetWindowDrawList();
-    for (int i = 0; i < level->stairs_count; i++) {
-        const Stairs* s = &level->stairs[i];
-        stair_treads(e, dl, level_stairs_rect(s), s->dir, s->steps, s->bottom,
-                     s->fade, s->min_alpha * alpha_scale,
-                     s->max_alpha * alpha_scale, STAIR_COL);
-    }
-}
-
-static EDITOR_UNUSED void draw_stairs(const Editor* e) {
-    draw_stairs_level(e, &e->level, 1.0f);
-}
-
 static void stairwell_flight_style(StairClimbDir dir, StairsDir* out_dir,
                                    bool* out_bottom) {
     switch (dir) {
@@ -4834,23 +4819,6 @@ static void draw_stairwell(const Editor* e, const Stairwell* sw,
 
 /* Draw every stairwell visible on `floor`. Edit mode draws all of them; play
    mode's cross-fade path passes a per-stairwell alpha instead. */
-static void draw_stairwells_for_floor(const Editor* e, int floor,
-                                      float alpha_scale, bool selected_ok) {
-    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-        const Level* lv = level_for_floor_const(e, f);
-        if (!lv) continue;
-        for (int i = 0; i < lv->stairwell_count; i++) {
-            const Stairwell* sw = &lv->stairwells[i];
-            if (!stairwell_visible_on(sw, floor)) continue;
-            int ref = sw_ref(f, i);
-            bool selected =
-                selected_ok && sel_has(&e->selection, SEL_STAIRWELL, ref);
-            bool guides = e->play_mode ? e->play_debug : true;
-            draw_stairwell(e, sw, alpha_scale, selected, guides);
-        }
-    }
-}
-
 static void draw_door_bar(ImDrawList* dl, const Editor* e, const Wall* wall,
                           Vec2 a, Vec2 b, ImU32 col, float extra) {
     ImVec2 pa = world_to_screen(e, a);
@@ -4877,98 +4845,8 @@ typedef struct {
     float a, b;
 } DoorSpan;
 
-static int wall_door_spans(const Level* level, const Wall* wall,
-                           DoorSpan* spans) {
-    float len = wall_length(wall);
-    if (len <= 0.0001f) return 0;
-    int n = 0;
-    for (int i = 0; i < level->door_count; i++) {
-        const Door* d = &level->doors[i];
-        if (d->wall != wall->id) continue;
-        float half = d->width / (2.0f * len);
-        float a = d->t - half;
-        float b = d->t + half;
-        if (a < 0.0f) a = 0.0f;
-        if (b > 1.0f) b = 1.0f;
-        if (b > a) {
-            spans[n].a = a;
-            spans[n].b = b;
-            n++;
-        }
-        if (n >= LEVEL_MAX_DOORS) break;
-    }
-    for (int i = 1; i < n; i++) {
-        DoorSpan key = spans[i];
-        int j = i - 1;
-        while (j >= 0 && spans[j].a > key.a) {
-            spans[j + 1] = spans[j];
-            j--;
-        }
-        spans[j + 1] = key;
-    }
-    return n;
-}
-
-static void draw_wall_segment(const Editor* e, ImDrawList* dl, const Wall* wall,
-                              float t0, float t1, ImU32 col, float thickness) {
-    if (t1 - t0 <= 0.00001f) return;
-    Vec2 a = segment_point(wall->a, wall->b, t0);
-    Vec2 b = segment_point(wall->a, wall->b, t1);
-    ImDrawList_AddLineEx(dl, world_to_screen(e, a), world_to_screen(e, b), col,
-                         thickness, 0);
-}
-
 /* Every wall draws at the same faint alpha. A closed shape has no brighter
    or filled state, so history and selection cannot change a line's weight. */
-static void draw_walls_level(const Editor* e, const Level* level,
-                             float alpha_scale) {
-    ImDrawList* dl = igGetWindowDrawList();
-    float wall_px = 2.0f;
-    bool nav_on = level == &e->level && !e->play_mode && e->show_nav_cells;
-    unsigned rgb = nav_on ? WALL_NAV_COL : WALL_COL;
-    unsigned alpha = (unsigned)(
-        WALL_ALPHA * alpha_scale * (nav_on ? 2.0f : 1.0f) + 0.5f);
-    ImU32 wall_col = col32a(rgb, alpha);
-    for (int i = 0; i < level->wall_count; i++) {
-        const Wall* w = &level->walls[i];
-        DoorSpan spans[LEVEL_MAX_DOORS];
-        int n = wall_door_spans(level, w, spans);
-        float cursor = 0.0f;
-        for (int k = 0; k < n; k++) {
-            if (spans[k].a > cursor) {
-                draw_wall_segment(e, dl, w, cursor, spans[k].a, wall_col, wall_px);
-            }
-            if (spans[k].b > cursor) cursor = spans[k].b;
-        }
-        if (cursor < 1.0f) {
-            draw_wall_segment(e, dl, w, cursor, 1.0f, wall_col, wall_px);
-        }
-    }
-}
-
-static EDITOR_UNUSED void draw_walls(const Editor* e) {
-    draw_walls_level(e, &e->level, 1.0f);
-}
-
-static void draw_doors_level(const Editor* e, const Level* level,
-                             float alpha_scale) {
-    ImDrawList* dl = igGetWindowDrawList();
-    unsigned alpha = (unsigned)(255.0f * alpha_scale + 0.5f);
-    for (int i = 0; i < level->door_count; i++) {
-        const Door* d = &level->doors[i];
-        if (d->hidden) continue;
-        const Wall* w = level_wall_by_id_const(level, d->wall);
-        if (!w) continue;
-        Vec2 a, b;
-        level_door_span(level, d, &a, &b);
-        draw_door_bar(dl, e, w, a, b, col32a(DOOR_WHITE_COL, alpha), 0.0f);
-    }
-}
-
-static EDITOR_UNUSED void draw_doors(const Editor* e) {
-    draw_doors_level(e, &e->level, 1.0f);
-}
-
 /* Every marked section draws over its wall in the accent colour at double the
    wall width, with a square cap at each end. The wall itself is untouched. */
 static void draw_spans(const Editor* e) {
@@ -5096,24 +4974,6 @@ static void draw_image_onion(const Editor* e) {
 
 /* A faint copy of the checked floor's linework, drawn under the active floor.
    The opacity slider scales every wall, tread, door, and label in the skin. */
-static EDITOR_UNUSED void draw_onion_skin(const Editor* e) {
-    if (e->play_mode || e->floor_count <= 1 || e->onion_floor < 0 ||
-        e->onion_floor >= e->floor_count ||
-        !e->floor_loaded[e->onion_floor]) {
-        return;
-    }
-    float alpha = clampf(e->onion_alpha, 0.0f, 1.0f);
-    if (alpha <= 0.0f) return;
-    const Level* level = e->onion_floor == e->floor_index
-                             ? &e->level
-                             : &e->floor_levels[e->onion_floor];
-    draw_stairs_level(e, level, alpha);
-    draw_stairwells_for_floor(e, e->onion_floor, alpha, false);
-    draw_walls_level(e, level, alpha);
-    draw_doors_level(e, level, alpha);
-    draw_labels_level(e, level, alpha);
-}
-
 /* Edit-mode nav-cell overlay, toggled with N. Open cells get a 50% cyan
    fill and cyan borders; solid cells stay empty. */
 static void draw_nav_cells(Editor* e) {
@@ -5299,37 +5159,6 @@ static void draw_player_path(const Editor* e) {
         start = run_end;
     }
     dl->Flags = flags;
-}
-
-static EDITOR_UNUSED void draw_player(const Editor* e) {
-    if (!e->player_texture) return;
-    const Level* owner =
-        e->player_floor >= 0 ? level_for_floor_const(e, e->player_floor) : NULL;
-    if (!owner || !owner->player_present) return;
-    if (fabsf(e->player_z - (float)e->floor_index) >= 0.99f) return;
-    ImDrawList* dl = igGetWindowDrawList();
-    Vec2 pos = owner->player_pos;
-    float heading = owner->player_heading;
-    Vec2 fwd = v2(sinf(heading), -cosf(heading));
-    Vec2 right = v2(cosf(heading), sinf(heading));
-    /* Keep the arrow the size it has at the maximum zoom. The world footprint
-       grows when zooming out; the on-screen marker stays legible. */
-    float half = PLAYER_SPRITE_WORLD * ZOOM_MAX * 0.5f;
-    ImVec2 c = world_to_screen(e, pos);
-    ImVec2 sf = { fwd.x, fwd.y };
-    ImVec2 sr = { right.x, right.y };
-    ImVec2 p[4] = {
-        { c.x + sf.x * half - sr.x * half, c.y + sf.y * half - sr.y * half },
-        { c.x + sf.x * half + sr.x * half, c.y + sf.y * half + sr.y * half },
-        { c.x - sf.x * half + sr.x * half, c.y - sf.y * half + sr.y * half },
-        { c.x - sf.x * half - sr.x * half, c.y - sf.y * half - sr.y * half },
-    };
-    ImTextureRef tex = { 0 };
-    tex._TexID = e->player_texture;
-    ImDrawList_AddImageQuadEx(dl, tex, p[0], p[1], p[2], p[3],
-                              (ImVec2){ 0, 0 }, (ImVec2){ 1, 0 },
-                              (ImVec2){ 1, 1 }, (ImVec2){ 0, 1 },
-                              IM_COL32_WHITE);
 }
 
 /* A small Dracula-purple dot marks where the active drawing tool will land
@@ -7825,64 +7654,6 @@ static void draw_floor_selector(Editor* e, ImVec2 mouse, bool have_pointer) {
 /* Play mode draws two adjacent floors at weights (1 - frac) and frac, so a
    walk up a stairwell cross-fades instead of popping. The stairwell under the
    player stays fully opaque on top. */
-static EDITOR_UNUSED void draw_play_floors_crossfade(Editor* e) {
-    bool crossfading = e->play_mode && !e->view_manual_floor &&
-                       e->player_floor >= 0 && e->floor_count > 1;
-    float view_z = current_view_z(e);
-    int f_lo = (int)floorf(view_z);
-    if (f_lo < 0) f_lo = 0;
-    if (f_lo > e->floor_count - 1) f_lo = e->floor_count - 1;
-    int f_hi = f_lo + 1;
-    if (f_hi > e->floor_count - 1) f_hi = e->floor_count - 1;
-    float frac = f_lo == f_hi ? 0.0f : clampf(view_z - (float)f_lo, 0.0f, 1.0f);
-    if (frac <= 0.001f) {
-        const Level* lv = level_for_floor_const(e, f_lo);
-        if (lv) {
-            draw_stairs_level(e, lv, 1.0f);
-            draw_walls_level(e, lv, 1.0f);
-            draw_doors_level(e, lv, 1.0f);
-            draw_labels_level(e, lv, 1.0f);
-        }
-    } else {
-        const Level* lo = level_for_floor_const(e, f_lo);
-        const Level* hi = level_for_floor_const(e, f_hi);
-        if (lo) {
-            draw_stairs_level(e, lo, 1.0f - frac);
-            draw_walls_level(e, lo, 1.0f - frac);
-            draw_doors_level(e, lo, 1.0f - frac);
-            draw_labels_level(e, lo, 1.0f - frac);
-        }
-        if (hi) {
-            draw_stairs_level(e, hi, frac);
-            draw_walls_level(e, hi, frac);
-            draw_doors_level(e, hi, frac);
-            draw_labels_level(e, hi, frac);
-        }
-    }
-    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-        const Level* lv = level_for_floor_const(e, f);
-        if (!lv) continue;
-        for (int i = 0; i < lv->stairwell_count; i++) {
-            const Stairwell* sw = &lv->stairwells[i];
-            int ref = sw_ref(f, i);
-            bool active = crossfading && ref == e->player_sw_ref;
-            bool spans = sw->low_floor <= f_hi && sw->high_floor >= f_lo;
-            if (!spans && !active) continue;
-            float alpha = 1.0f;
-            if (!active) {
-                float dist = 0.0f;
-                if (view_z < (float)sw->low_floor) {
-                    dist = (float)sw->low_floor - view_z;
-                } else if (view_z > (float)sw->high_floor) {
-                    dist = view_z - (float)sw->high_floor;
-                }
-                alpha = clampf(1.0f - dist, 0.0f, 1.0f);
-            }
-            draw_stairwell(e, sw, alpha, false, e->play_debug);
-        }
-    }
-}
-
 /* ---- 3D map view renderer --------------------------------------------- */
 
 #define ROUTE3D_MAX (NAV_MAX_PATH + 1)
