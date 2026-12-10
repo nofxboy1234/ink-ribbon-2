@@ -341,6 +341,73 @@ Rect level_bounds(const Level* level) {
     return r;
 }
 
+int level_wall_solid_spans_ex(const Level* level, WallId wall_id, float radius,
+                              bool include_hidden, float* t0, float* t1,
+                              int max) {
+    if (!level || !t0 || !t1 || max <= 0) return 0;
+    const Wall* wall = level_wall_by_id_const(level, wall_id);
+    if (!wall) return 0;
+    float len = wall_length(wall);
+    if (len <= 0.0001f) return 0;
+    float pad = radius / len;
+    float holes[LEVEL_MAX_DOORS * 2];
+    int hole_count = 0;
+    bool vertical = wall_is_vertical(wall);
+    for (int i = 0; i < level->door_count; i++) {
+        const Door* d = &level->doors[i];
+        if (d->hidden && !include_hidden) continue;
+        const Wall* host = level_wall_by_id_const(level, d->wall);
+        if (!host) continue;
+        if (wall_is_vertical(host) != vertical) continue;
+        Vec2 center = level_door_center(level, d);
+        float t = point_segment_t(center, wall->a, wall->b);
+        Vec2 on = segment_point(wall->a, wall->b, t);
+        if (v2_dist(center, on) > 0.5f) continue;
+        float half = d->width * 0.5f / len;
+        float a = clampf(t - half - pad, 0.0f, 1.0f);
+        float b = clampf(t + half + pad, 0.0f, 1.0f);
+        if (b <= a) continue;
+        holes[hole_count * 2] = a;
+        holes[hole_count * 2 + 1] = b;
+        hole_count++;
+    }
+    for (int i = 1; i < hole_count; i++) {
+        float a = holes[i * 2];
+        float b = holes[i * 2 + 1];
+        int j = i - 1;
+        while (j >= 0 && holes[j * 2] > a) {
+            holes[(j + 1) * 2] = holes[j * 2];
+            holes[(j + 1) * 2 + 1] = holes[j * 2 + 1];
+            j--;
+        }
+        holes[(j + 1) * 2] = a;
+        holes[(j + 1) * 2 + 1] = b;
+    }
+    int count = 0;
+    float start = 0.0f;
+    for (int i = 0; i < hole_count && count < max; i++) {
+        float a = holes[i * 2];
+        float b = holes[i * 2 + 1];
+        if (a > start + 0.0001f) {
+            t0[count] = start;
+            t1[count] = a;
+            count++;
+        }
+        if (b > start) start = b;
+    }
+    if (start < 1.0f - 0.0001f && count < max) {
+        t0[count] = start;
+        t1[count] = 1.0f;
+        count++;
+    }
+    return count;
+}
+
+int level_wall_solid_spans(const Level* level, WallId wall_id, float* t0,
+                           float* t1, int max) {
+    return level_wall_solid_spans_ex(level, wall_id, 0.0f, false, t0, t1, max);
+}
+
 int level_add_wall(Level* level, Vec2 a, Vec2 b) {
     if (level->wall_count >= LEVEL_MAX_WALLS) return -1;
     if (level->shape_count >= LEVEL_MAX_SHAPES) return -1;

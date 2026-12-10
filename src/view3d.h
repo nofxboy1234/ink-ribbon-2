@@ -30,6 +30,10 @@ typedef struct {
 } Camera3D;
 
 typedef struct {
+    float m[16]; /* column-major */
+} Mat4;
+
+typedef struct {
     Vec3 eye;
     Vec3 right;
     Vec3 up;
@@ -46,6 +50,12 @@ void view3d_reset_angles(Camera3D* cam);
 void view3d_fit_bounds(Camera3D* cam, Rect bounds_xy, float z_min, float z_max,
                        float canvas_w, float canvas_h);
 void view3d_basis(const Camera3D* cam, Rect canvas, View3DBasis* out);
+void view3d_perspective_mvp(const Camera3D* cam, Rect canvas, float near_z,
+                            float far_z, Mat4* out);
+void view3d_ortho_2d_mvp(Vec2 cam_center, float cam_zoom, Rect canvas,
+                         float z_min_world, float z_max_world, Mat4* out);
+bool view3d_mvp_project(const Mat4* mvp, Vec3 p_world, Rect canvas,
+                        Vec2* out_screen, float* out_ndc_z);
 void view3d_orbit(Camera3D* cam, float dx_px, float dy_px);
 void view3d_pan(Camera3D* cam, const View3DBasis* basis, float dx_px,
                 float dy_px);

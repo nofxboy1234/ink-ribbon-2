@@ -89,7 +89,9 @@ static void init(void) {
     editor = editor_create(startup_level[0] ? startup_level : "levels/re2-library.lvl");
 
     pass_action.colors[0].load_action = SG_LOADACTION_CLEAR;
-    pass_action.colors[0].clear_value = (sg_color){ 0.043f, 0.047f, 0.055f, 1.0f };
+    pass_action.colors[0].clear_value = (sg_color){ 0.016f, 0.016f, 0.016f, 1.0f };
+    pass_action.depth.load_action = SG_LOADACTION_CLEAR;
+    pass_action.depth.clear_value = 1.0f;
 }
 
 static void frame(void) {
@@ -101,7 +103,9 @@ static void frame(void) {
     });
     if (editor) editor_frame(editor);
     simgui_flush();
+    if (editor) editor_render_3d(editor);
     sg_begin_pass(&(sg_pass){ .action = pass_action, .swapchain = sglue_swapchain() });
+    if (editor) editor_draw_3d(editor);
     simgui_draw();
     sg_end_pass();
     sg_commit();

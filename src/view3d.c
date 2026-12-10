@@ -82,6 +82,88 @@ void view3d_basis(const Camera3D* cam, Rect canvas, View3DBasis* out) {
     out->up = v3(-sp * sy, -sp * cy, cp);
 }
 
+void view3d_perspective_mvp(const Camera3D* cam, Rect canvas, float near_z,
+                            float far_z, Mat4* out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    View3DBasis b;
+    view3d_basis(cam, canvas, &b);
+    float w = canvas.max.x - canvas.min.x;
+    float h = canvas.max.y - canvas.min.y;
+    if (w < 1.0f) w = 1.0f;
+    if (h < 1.0f) h = 1.0f;
+    if (near_z < 0.001f) near_z = 0.001f;
+    if (far_z <= near_z + 0.001f) far_z = near_z + 0.001f;
+    float sx = (2.0f * b.focal) / w;
+    float sy = (2.0f * b.focal) / h;
+    float A = (far_z + near_z) / (far_z - near_z);
+    float B = -(2.0f * far_z * near_z) / (far_z - near_z);
+    Vec3 f = b.forward;
+    Vec3 r = b.right;
+    Vec3 u = b.up;
+    out->m[0] = r.x * sx;
+    out->m[1] = u.x * sy;
+    out->m[2] = A * f.x;
+    out->m[3] = f.x;
+    out->m[4] = r.y * sx;
+    out->m[5] = u.y * sy;
+    out->m[6] = A * f.y;
+    out->m[7] = f.y;
+    out->m[8] = r.z * sx;
+    out->m[9] = u.z * sy;
+    out->m[10] = A * f.z;
+    out->m[11] = f.z;
+    out->m[12] = -v2_dot(v2(r.x, r.y), v2(b.eye.x, b.eye.y)) -
+                 r.z * b.eye.z;
+    out->m[12] *= sx;
+    out->m[13] = (-(u.x * b.eye.x + u.y * b.eye.y + u.z * b.eye.z)) * sy;
+    float fe = f.x * b.eye.x + f.y * b.eye.y + f.z * b.eye.z;
+    out->m[14] = -A * fe + B;
+    out->m[15] = -fe;
+}
+
+void view3d_ortho_2d_mvp(Vec2 cam_center, float cam_zoom, Rect canvas,
+                         float z_min_world, float z_max_world, Mat4* out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    float w = canvas.max.x - canvas.min.x;
+    float h = canvas.max.y - canvas.min.y;
+    if (w < 1.0f) w = 1.0f;
+    if (h < 1.0f) h = 1.0f;
+    if (cam_zoom < 0.0001f) cam_zoom = 0.0001f;
+    float half_w = (w * 0.5f) / cam_zoom;
+    float half_h = (h * 0.5f) / cam_zoom;
+    float range = z_max_world - z_min_world;
+    if (range < 0.0001f) range = 0.0001f;
+    out->m[0] = 1.0f / half_w;
+    out->m[5] = -1.0f / half_h;
+    out->m[10] = -2.0f / range;
+    out->m[12] = -cam_center.x / half_w;
+    out->m[13] = cam_center.y / half_h;
+    out->m[14] = 1.0f + 2.0f * z_min_world / range;
+    out->m[15] = 1.0f;
+}
+
+bool view3d_mvp_project(const Mat4* mvp, Vec3 p_world, Rect canvas,
+                        Vec2* out_screen, float* out_ndc_z) {
+    if (!mvp || !out_screen) return false;
+    const float* m = mvp->m;
+    float x = m[0] * p_world.x + m[4] * p_world.y + m[8] * p_world.z + m[12];
+    float y = m[1] * p_world.x + m[5] * p_world.y + m[9] * p_world.z + m[13];
+    float z = m[2] * p_world.x + m[6] * p_world.y + m[10] * p_world.z + m[14];
+    float w = m[3] * p_world.x + m[7] * p_world.y + m[11] * p_world.z + m[15];
+    if (w <= 0.00001f) return false;
+    x /= w;
+    y /= w;
+    z /= w;
+    float cw = canvas.max.x - canvas.min.x;
+    float ch = canvas.max.y - canvas.min.y;
+    out_screen->x = canvas.min.x + (x * 0.5f + 0.5f) * cw;
+    out_screen->y = canvas.min.y + (0.5f - y * 0.5f) * ch;
+    if (out_ndc_z) *out_ndc_z = z;
+    return true;
+}
+
 void view3d_orbit(Camera3D* cam, float dx_px, float dy_px) {
     if (!cam) return;
     cam->yaw -= dx_px * 0.007f;

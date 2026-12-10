@@ -223,6 +223,73 @@ static void test_view3d(void) {
                            NULL) == 0,
           "polygon fully behind the camera is rejected");
 
+    /* GPU MVP builders agree with the CPU projection paths. */
+    cam.target = v3(10.0f, -20.0f, 1.0f);
+    cam.distance = 320.0f;
+    cam.yaw = 0.7f;
+    cam.pitch = 0.8f;
+    Mat4 mvp;
+    view3d_perspective_mvp(&cam, canvas, VIEW3D_NEAR_Z, 4000.0f, &mvp);
+    view3d_basis(&cam, canvas, &b);
+    Vec3 probes[3] = { v3(30.0f, -10.0f, 0.5f), v3(-20.0f, 15.0f, 1.5f),
+                       v3(10.0f, -20.0f, 2.0f) };
+    bool mvp_ok = true;
+    for (int i = 0; i < 3; i++) {
+        Vec2 a, c;
+        Vec3 world = v3(probes[i].x, probes[i].y,
+                        probes[i].z * b.floor_spacing);
+        if (!view3d_project_point(&b, probes[i], &a, NULL) ||
+            !view3d_mvp_project(&mvp, world, canvas, &c, NULL) ||
+            v2_dist(a, c) > 0.1f) {
+            mvp_ok = false;
+        }
+    }
+    check(mvp_ok, "perspective MVP matches CPU projection");
+    Vec2 cam_center = v2(100.0f, -50.0f);
+    float zoom = 1.7f;
+    Mat4 omvp;
+    view3d_ortho_2d_mvp(cam_center, zoom, canvas, 0.0f,
+                        2.0f * VIEW3D_SPACING_DEFAULT, &omvp);
+    float cx = 0.5f * (canvas.min.x + canvas.max.x);
+    float cy = 0.5f * (canvas.min.y + canvas.max.y);
+    Vec2 os;
+    float ndc_low = 0.0f;
+    float ndc_high = 0.0f;
+    check(view3d_mvp_project(&omvp, v3(40.0f, -70.0f, 0.0f), canvas, &os,
+                             &ndc_low) &&
+              fabsf(os.x - (cx + (40.0f - cam_center.x) * zoom)) < 1e-3f &&
+              fabsf(os.y - (cy + (-70.0f - cam_center.y) * zoom)) < 1e-3f,
+          "orthographic 2D MVP matches world_to_screen");
+    check(view3d_mvp_project(&omvp, v3(40.0f, -70.0f, 2.0f *
+                                                      VIEW3D_SPACING_DEFAULT),
+                             canvas, &os, &ndc_high) &&
+              ndc_high < ndc_low,
+          "orthographic 2D MVP maps higher floors nearer");
+
+    /* Shared wall/door span splitting. */
+    Level span_level;
+    level_init(&span_level);
+    int wi = level_add_wall(&span_level, v2(0.0f, 0.0f), v2(100.0f, 0.0f));
+    check(wi >= 0, "span test wall added");
+    WallId wid = span_level.walls[wi].id;
+    float st0[8];
+    float st1[8];
+    check(level_wall_solid_spans(&span_level, wid, st0, st1, 8) == 1 &&
+              nearf(st0[0], 0.0f) && nearf(st1[0], 1.0f),
+          "undivided wall has one solid span");
+    check(level_add_door(&span_level, wid, 0.3f, 10.0f) >= 0 &&
+              level_add_door(&span_level, wid, 0.7f, 10.0f) >= 0,
+          "two doors added on the span wall");
+    int sc = level_wall_solid_spans(&span_level, wid, st0, st1, 8);
+    check(sc == 3 && nearf(st0[1], 0.35f) && nearf(st1[1], 0.65f),
+          "two doors split the wall into three spans");
+    span_level.doors[1].hidden = true;
+    check(level_wall_solid_spans(&span_level, wid, st0, st1, 8) == 2,
+          "hidden door is ignored by the visible wall splitter");
+    check(level_wall_solid_spans_ex(&span_level, wid, 0.0f, true, st0, st1,
+                                    8) == 3,
+          "hidden door still opens a nav span");
+
     /* Camera controls clamp and fit. */
     cam.target = v3(0.0f, 0.0f, 0.0f);
     cam.distance = 400.0f;

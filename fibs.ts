@@ -122,7 +122,7 @@ export function build(b: Builder): void {
 
     b.addTarget('editor', 'windowed-exe', (t) => {
         t.setDir('src');
-        t.addSources(['main.c', 'editor.c']);
+        t.addSources(['main.c', 'editor.c', 'render3d.c']);
         t.addDependencies(['sokol', 'imgui', 'ink-core']);
         cWarnings(t);
         if (b.isGcc() || b.isClang()) {

@@ -45,64 +45,6 @@ static float segment_distance(Vec2 a, Vec2 b, Vec2 c, Vec2 d) {
     return best;
 }
 
-/* Solid spans of one wall, with the already-resolved nav door list. A door
-   opens every collinear wall record it sits on; the vertical flag plus a
-   centre-on-the-wall test reproduces the old level lookups in O(doors). */
-static int wall_solid_spans_doors(const NavDoor* doors, int door_count,
-                                  const Wall* wall, float radius, float* t0,
-                                  float* t1, int max) {
-    float len = wall_length(wall);
-    if (len <= 0.0001f) return 0;
-    float pad = radius / len;
-    float holes[LEVEL_MAX_DOORS * 2];
-    int hole_count = 0;
-    bool vertical = wall_is_vertical(wall);
-    for (int i = 0; i < door_count; i++) {
-        const NavDoor* d = &doors[i];
-        if (d->vertical != vertical) continue;
-        float t = point_segment_t(d->center, wall->a, wall->b);
-        Vec2 on = segment_point(wall->a, wall->b, t);
-        if (v2_dist(d->center, on) > 0.5f) continue;
-        float half = d->half / len;
-        float a = clampf(t - half - pad, 0.0f, 1.0f);
-        float b = clampf(t + half + pad, 0.0f, 1.0f);
-        if (b <= a) continue;
-        holes[hole_count * 2] = a;
-        holes[hole_count * 2 + 1] = b;
-        hole_count++;
-    }
-    for (int i = 1; i < hole_count; i++) {
-        float a = holes[i * 2];
-        float b = holes[i * 2 + 1];
-        int j = i - 1;
-        while (j >= 0 && holes[j * 2] > a) {
-            holes[(j + 1) * 2] = holes[j * 2];
-            holes[(j + 1) * 2 + 1] = holes[j * 2 + 1];
-            j--;
-        }
-        holes[(j + 1) * 2] = a;
-        holes[(j + 1) * 2 + 1] = b;
-    }
-    int count = 0;
-    float start = 0.0f;
-    for (int i = 0; i < hole_count && count < max; i++) {
-        float a = holes[i * 2];
-        float b = holes[i * 2 + 1];
-        if (a > start + 0.0001f) {
-            t0[count] = start;
-            t1[count] = a;
-            count++;
-        }
-        if (b > start) start = b;
-    }
-    if (start < 1.0f - 0.0001f && count < max) {
-        t0[count] = start;
-        t1[count] = 1.0f;
-        count++;
-    }
-    return count;
-}
-
 /* Two side rails per legacy stair run, plus the two side rails of each 3D
    stairwell's entry flight. The open low and high ends stay walkable. */
 #define NAV_MAX_RAILS \
@@ -531,12 +473,12 @@ static bool nav_build_internal(NavGrid* nav, const Level* level, float cell,
             solid_spans[i].count = 0;
             continue;
         }
-        spans[i].count = wall_solid_spans_doors(
-            nav->doors, nav->door_count, &level->walls[i], radius, spans[i].t0,
-            spans[i].t1, NAV_SPANS_PER_WALL);
-        solid_spans[i].count = wall_solid_spans_doors(
-            nav->doors, nav->door_count, &level->walls[i], 0.0f,
-            solid_spans[i].t0, solid_spans[i].t1, NAV_SPANS_PER_WALL);
+        spans[i].count = level_wall_solid_spans_ex(
+            level, level->walls[i].id, radius, true, spans[i].t0, spans[i].t1,
+            NAV_SPANS_PER_WALL);
+        solid_spans[i].count = level_wall_solid_spans_ex(
+            level, level->walls[i].id, 0.0f, true, solid_spans[i].t0,
+            solid_spans[i].t1, NAV_SPANS_PER_WALL);
     }
 
     Vec2 rails[NAV_MAX_RAILS][2];
@@ -934,8 +876,6 @@ static int heap_pop(int* heap, float* heap_cost, int* heap_pos, int* count) {
 static bool line_clear_full(const NavGrid* nav, Vec2 a, Vec2 b,
                             float radius) {
     const Level* level = nav->level;
-    const NavDoor* doors = nav->doors;
-    int door_count = nav->door_count;
     float minx = fminf(a.x, b.x) - radius;
     float maxx = fmaxf(a.x, b.x) + radius;
     float miny = fminf(a.y, b.y) - radius;
@@ -950,8 +890,8 @@ static bool line_clear_full(const NavGrid* nav, Vec2 a, Vec2 b,
         float wy0 = fminf(w->a.y, w->b.y);
         float wy1 = fmaxf(w->a.y, w->b.y);
         if (wx1 < minx || wx0 > maxx || wy1 < miny || wy0 > maxy) continue;
-        int n = wall_solid_spans_doors(doors, door_count, w, 0.0f, t0, t1,
-                                       LEVEL_MAX_DOORS);
+        int n = level_wall_solid_spans_ex(level, w->id, 0.0f, true, t0, t1,
+                                          LEVEL_MAX_DOORS);
         for (int k = 0; k < n; k++) {
             Vec2 c = segment_point(w->a, w->b, t0[k]);
             Vec2 d = segment_point(w->a, w->b, t1[k]);
@@ -1019,8 +959,8 @@ bool nav_segment_uncrossed(const NavGrid* nav, Vec2 a, Vec2 b) {
     for (int i = 0; i < level->wall_count; i++) {
         const Wall* w = &level->walls[i];
         if (w->detail) continue;
-        int n = wall_solid_spans_doors(nav->doors, nav->door_count, w, 0.0f,
-                                       t0, t1, LEVEL_MAX_DOORS);
+        int n = level_wall_solid_spans_ex(level, w->id, 0.0f, true, t0, t1,
+                                          LEVEL_MAX_DOORS);
         for (int k = 0; k < n; k++) {
             Vec2 c = segment_point(w->a, w->b, t0[k]);
             Vec2 d = segment_point(w->a, w->b, t1[k]);
