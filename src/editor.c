@@ -2025,7 +2025,15 @@ static void announce_stair_milestone(Editor* e, float prev_z, float z) {
     if (whole < 0 || whole >= e->floor_count) return;
     if (whole == e->player_announced_floor) return;
     char message[96];
-    if (z < prev_z) {
+    if (e->player_sw_ref < 0) {
+        if (z < prev_z) {
+            snprintf(message, sizeof message, "Ladder down to %s",
+                     FLOOR_LABELS[whole]);
+        } else {
+            snprintf(message, sizeof message, "Ladder up to %s",
+                     FLOOR_LABELS[whole]);
+        }
+    } else if (z < prev_z) {
         stair_transition_message(message, sizeof message, whole + 1, whole);
     } else {
         stair_transition_message(message, sizeof message, whole - 1, whole);
@@ -3530,6 +3538,10 @@ static bool sync_player_floor_owner(Editor* e, Vec2 pos, float heading) {
             snprintf(message, sizeof message, "Descending to %s",
                      FLOOR_LABELS[new_floor]);
         }
+    } else if (e->player_sw_ref < 0) {
+        snprintf(message, sizeof message, "Ladder %s to %s",
+                 new_floor > old_floor ? "up" : "down",
+                 FLOOR_LABELS[new_floor]);
     } else {
         stair_transition_message(message, sizeof message, old_floor, new_floor);
     }

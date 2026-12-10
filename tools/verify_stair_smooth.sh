@@ -179,6 +179,8 @@ expected = {
                            "Mid-landing 2.5F", "Stairs down to 2F",
                            "Mid-landing 1.5F", "Stairs down to 1F",
                            "Target reached"],
+    "ladder_up": ["Ladder up to 3F", "Target reached"],
+    "ladder_down": ["Ladder down to 2F", "Target reached"],
 }
 forbidden = {
     "landing_stop": ["Stairs up to 2F"],
@@ -282,6 +284,12 @@ run_case "landing_down" "re2-library-1f.lvl" 328 -140 0.5 316 -76 0 0.0 0 ||
     failures=1
 echo "== upper landing down: 2.5F (328, -140, 1.5) -> 1F (316, -76, 0.0) =="
 run_case "upper_landing_down" "re2-library-2f.lvl" 328 -140 1.5 316 -76 0 0.0 0 ||
+    failures=1
+echo "== ladder up: 2F Library (-212, -60, 1.0) -> 3F Library (-280, 20, 2.0) =="
+run_case "ladder_up" "re2-library-2f.lvl" -212 -60 1.0 -280 20 2 2.0 2 ||
+    failures=1
+echo "== ladder down: 3F Library (-280, 20, 2.0) -> 2F Library (-212, -60, 1.0) =="
+run_case "ladder_down" "re2-library.lvl" -280 20 2.0 -212 -60 1 1.0 1 ||
     failures=1
 
 if [ "$failures" -ne 0 ]; then
