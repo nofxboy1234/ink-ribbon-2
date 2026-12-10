@@ -2533,6 +2533,14 @@ typedef struct {
     float length_3d;
 } RouteStair;
 
+typedef struct {
+    const Ladder* ladder;
+    int low_floor;
+    int high_floor;
+    int low_cell;
+    int high_cell;
+} RouteLadder;
+
 static float stairwell_length_3d(const Stairwell* sw) {
     Vec3 pts[STAIRWELL_CENTERLINE_MAX];
     int n = stairwell_centerline_3d(sw, pts, STAIRWELL_CENTERLINE_MAX);
@@ -2570,6 +2578,7 @@ typedef enum {
     ROUTE_EDGE_NONE = 0,
     ROUTE_EDGE_NAV,
     ROUTE_EDGE_SW,
+    ROUTE_EDGE_LADDER,
 } RouteEdgeKind;
 
 /* Shortest path over the flat-floor NavGrids plus the 3D stairwell graph.
@@ -2578,9 +2587,12 @@ static bool plan_unified_route_3d_raw(Editor* e, RouteEndpoint3D start,
                                      RouteEndpoint3D goal, Vec3* raw_pts,
                                      int* raw_sw, bool* raw_pinned,
                                      int* out_count) {
-    enum { GRAPH_MAX_NODES = 2 + 2 * (FLOOR_MAX * LEVEL_MAX_STAIRWELLS) };
+    enum { GRAPH_MAX_NODES = 2 + 2 * (FLOOR_MAX * LEVEL_MAX_STAIRWELLS) +
+                            2 * (FLOOR_MAX * LEVEL_MAX_LADDERS) };
     RouteStair stairs[FLOOR_MAX * LEVEL_MAX_STAIRWELLS];
     int stair_count = 0;
+    RouteLadder ladders[FLOOR_MAX * LEVEL_MAX_LADDERS];
+    int ladder_count = 0;
     for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
         const Level* lv = level_for_floor_const(e, f);
         if (!lv) continue;
@@ -2613,6 +2625,35 @@ static bool plan_unified_route_3d_raw(Editor* e, RouteEndpoint3D start,
         }
     }
 
+    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
+        const Level* lv = level_for_floor_const(e, f);
+        if (!lv) continue;
+        for (int i = 0; i < lv->ladder_count; i++) {
+            const Ladder* ld = &lv->ladders[i];
+            if (ld->low_floor < 0 || ld->high_floor >= e->floor_count ||
+                ld->high_floor >= FLOOR_MAX ||
+                !e->floor_loaded[ld->low_floor] ||
+                !e->floor_loaded[ld->high_floor]) {
+                continue;
+            }
+            if (ladder_count >= FLOOR_MAX * LEVEL_MAX_LADDERS) break;
+            RouteLadder* rl = &ladders[ladder_count++];
+            rl->ladder = ld;
+            rl->low_floor = ld->low_floor;
+            rl->high_floor = ld->high_floor;
+            const NavGrid* lnav = cached_floor_nav(e, ld->low_floor);
+            const NavGrid* hnav = cached_floor_nav(e, ld->high_floor);
+            rl->low_cell = lnav
+                               ? nav_nearest_open_cell_clear(
+                                     lnav, ld->entry_low, 3, 0)
+                               : -1;
+            rl->high_cell = hnav
+                                ? nav_nearest_open_cell_clear(
+                                      hnav, ld->entry_high, 3, 0)
+                                : -1;
+        }
+    }
+
     int start_si = -1;
     int goal_si = -1;
     for (int i = 0; i < stair_count; i++) {
@@ -2620,7 +2661,9 @@ static bool plan_unified_route_3d_raw(Editor* e, RouteEndpoint3D start,
         if (stairs[i].ref == goal.sw_ref) goal_si = i;
     }
 
-    int node_count = 2 + 2 * stair_count;
+    int stair_base = 2;
+    int ladder_base = stair_base + 2 * stair_count;
+    int node_count = ladder_base + 2 * ladder_count;
     int node_floor[GRAPH_MAX_NODES];
     Vec3 node_pos[GRAPH_MAX_NODES];
     int node_cell[GRAPH_MAX_NODES];
@@ -2647,6 +2690,20 @@ static bool plan_unified_route_3d_raw(Editor* e, RouteEndpoint3D start,
         node_floor[hi] = stairs[si].high_floor;
         node_pos[hi] = stairs[si].high_mouth;
         node_cell[hi] = stairs[si].high_cell;
+    }
+
+    for (int li = 0; li < ladder_count; li++) {
+        int lo = ladder_base + 2 * li;
+        int hi = lo + 1;
+        const RouteLadder* rl = &ladders[li];
+        node_floor[lo] = rl->low_floor;
+        node_pos[lo] = v3(rl->ladder->entry_low.x, rl->ladder->entry_low.y,
+                          (float)rl->low_floor);
+        node_cell[lo] = rl->low_cell;
+        node_floor[hi] = rl->high_floor;
+        node_pos[hi] = v3(rl->ladder->entry_high.x, rl->ladder->entry_high.y,
+                          (float)rl->high_floor);
+        node_cell[hi] = rl->high_cell;
     }
 
     for (int i = 0; i < node_count; i++) {
@@ -2712,7 +2769,7 @@ static bool plan_unified_route_3d_raw(Editor* e, RouteEndpoint3D start,
             continue;
         }
 
-        if (u >= 2) {
+        if (u >= 2 && u < ladder_base) {
             int si = (u - 2) / 2;
             bool is_low = ((u - 2) % 2) == 0;
             int opp = is_low ? u + 1 : u - 1;
@@ -2743,6 +2800,21 @@ static bool plan_unified_route_3d_raw(Editor* e, RouteEndpoint3D start,
                     prev_s1[1] = goal.sw_s;
                 }
             }
+        }
+
+        if (u >= ladder_base) {
+            int li = (u - ladder_base) / 2;
+            bool is_low = ((u - ladder_base) % 2) == 0;
+            int opp = is_low ? u + 1 : u - 1;
+            const RouteLadder* rl = &ladders[li];
+            float cost = dist[u] + STAIRWELL_STORY_HEIGHT * 1.15f + hop_penalty;
+            if (cost < dist[opp]) {
+                dist[opp] = cost;
+                prev[opp] = u;
+                prev_kind[opp] = ROUTE_EDGE_LADDER;
+                prev_si[opp] = li;
+            }
+            (void)rl;
         }
 
         int u_floor = node_floor[u];
@@ -2815,7 +2887,7 @@ static bool plan_unified_route_3d_raw(Editor* e, RouteEndpoint3D start,
             }
             int source_cell = node_cell[u];
             int target_cell = node_cell[v];
-            if (u >= 2) {
+            if (u >= 2 && u < ladder_base) {
                 int si = (u - 2) / 2;
                 bool high_end = ((u - 2) % 2) != 0;
                 Vec3 first = v3(nav_cell_center(nav, source_cell).x,
@@ -2837,7 +2909,7 @@ static bool plan_unified_route_3d_raw(Editor* e, RouteEndpoint3D start,
                                      raw_pts, raw_sw, raw_pinned, &count)) {
                 return false;
             }
-            if (v >= 2) {
+            if (v >= 2 && v < ladder_base) {
                 int si = (v - 2) / 2;
                 bool high_end = ((v - 2) % 2) != 0;
                 Vec3 last = raw_pts[count - 1];
@@ -2898,6 +2970,31 @@ static bool plan_unified_route_3d_raw(Editor* e, RouteEndpoint3D start,
                                         raw_pinned, &count)) {
                     return false;
                 }
+            }
+        } else if (prev_kind[v] == ROUTE_EDGE_LADDER) {
+            int li = prev_si[v];
+            if (li < 0 || li >= ladder_count) return false;
+            const RouteLadder* rl = &ladders[li];
+            Vec3 from = node_pos[u];
+            Vec3 to = node_pos[v];
+            float z_from = (float)node_floor[u];
+            float z_to = (float)node_floor[v];
+            Vec2 lpos = rl->ladder->pos;
+            if (count == 0 || v2_dist(v3_xy(raw_pts[count - 1]), v3_xy(from)) >
+                                  0.01f ||
+                fabsf(raw_pts[count - 1].z - from.z) > 0.01f) {
+                if (!append_route_point(from, -1, false, raw_pts, raw_sw,
+                                        raw_pinned, &count)) {
+                    return false;
+                }
+            }
+            if (!append_route_point(v3(lpos.x, lpos.y, z_from), -1, true,
+                                    raw_pts, raw_sw, raw_pinned, &count) ||
+                !append_route_point(v3(lpos.x, lpos.y, z_to), -1, true,
+                                    raw_pts, raw_sw, raw_pinned, &count) ||
+                !append_route_point(to, -1, true, raw_pts, raw_sw,
+                                    raw_pinned, &count)) {
+                return false;
             }
         }
         u = v;
