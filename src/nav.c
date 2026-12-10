@@ -103,8 +103,33 @@ static int wall_solid_spans_doors(const NavDoor* doors, int door_count,
     return count;
 }
 
+/* Two side rails per legacy stair run, plus the two side rails of each 3D
+   stairwell's entry flight. The open low and high ends stay walkable. */
+#define NAV_MAX_RAILS ((LEVEL_MAX_STAIRS + LEVEL_MAX_STAIRWELLS) * 2)
+
 static int stair_rails(const Level* level, Vec2 seg[][2], int max) {
     int n = 0;
+    for (int i = 0; i < level->stairwell_count && n + 2 <= max; i++) {
+        if (level->stairwells[i].flight_count <= 0) continue;
+        Rect r = level->stairwells[i].flights[0].rect;
+        bool horizontal = stairwell_flight_is_horizontal(
+            level->stairwells[i].flights[0].dir);
+        if (horizontal) {
+            seg[n][0] = v2(r.min.x, r.min.y);
+            seg[n][1] = v2(r.max.x, r.min.y);
+            n++;
+            seg[n][0] = v2(r.min.x, r.max.y);
+            seg[n][1] = v2(r.max.x, r.max.y);
+            n++;
+        } else {
+            seg[n][0] = v2(r.min.x, r.min.y);
+            seg[n][1] = v2(r.min.x, r.max.y);
+            n++;
+            seg[n][0] = v2(r.max.x, r.min.y);
+            seg[n][1] = v2(r.max.x, r.max.y);
+            n++;
+        }
+    }
     for (int i = 0; i < level->stairs_count && n + 2 <= max; i++) {
         const Stairs* st = &level->stairs[i];
         Rect r = level_stairs_rect(st);
@@ -439,7 +464,10 @@ bool nav_build_at(NavGrid* nav, const Level* level, float cell, float radius,
     nav->cell = cell;
     nav->radius = radius;
     nav->level = level;
-    if (level->wall_count == 0 && level->stairs_count == 0) return false;
+    if (level->wall_count == 0 && level->stairs_count == 0 &&
+        level->stairwell_count == 0) {
+        return false;
+    }
     Rect bounds = level_bounds(level);
     float pad = cell * 2.0f;
     nav->origin = origin;
@@ -492,8 +520,8 @@ bool nav_build_at(NavGrid* nav, const Level* level, float cell, float radius,
             solid_spans[i].t0, solid_spans[i].t1, NAV_SPANS_PER_WALL);
     }
 
-    Vec2 rails[LEVEL_MAX_STAIRS * 2][2];
-    int rail_count = stair_rails(level, rails, LEVEL_MAX_STAIRS * 2);
+    Vec2 rails[NAV_MAX_RAILS][2];
+    int rail_count = stair_rails(level, rails, NAV_MAX_RAILS);
 
     /* Copy the finished solid spans onto the grid once, so every later
        clearance test avoids rebuilding them. */
@@ -892,8 +920,8 @@ static bool line_clear_full(const Level* level, const NavDoor* doors,
             if (segment_distance(a, b, c, d) < radius - 0.001f) return false;
         }
     }
-    Vec2 rails[LEVEL_MAX_STAIRS * 2][2];
-    int rail_count = stair_rails(level, rails, LEVEL_MAX_STAIRS * 2);
+    Vec2 rails[NAV_MAX_RAILS][2];
+    int rail_count = stair_rails(level, rails, NAV_MAX_RAILS);
     for (int i = 0; i < rail_count; i++) {
         if (segment_crosses(a, b, rails[i][0], rails[i][1])) return false;
         if (segment_distance(a, b, rails[i][0], rails[i][1]) <
@@ -961,8 +989,8 @@ bool nav_segment_uncrossed(const NavGrid* nav, Vec2 a, Vec2 b) {
             if (segment_crosses(a, b, c, d)) return false;
         }
     }
-    Vec2 rails[LEVEL_MAX_STAIRS * 2][2];
-    int rail_count = stair_rails(level, rails, LEVEL_MAX_STAIRS * 2);
+    Vec2 rails[NAV_MAX_RAILS][2];
+    int rail_count = stair_rails(level, rails, NAV_MAX_RAILS);
     for (int i = 0; i < rail_count; i++) {
         if (segment_crosses(a, b, rails[i][0], rails[i][1])) return false;
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Walk the top-right stairwell Links with the real editor and check the shape
+# Walk the top-right 3D stairwells with the real editor and check the shape
 # of the player path. The forward run starts at the orange dot from the 1F
 # annotation and targets the East Storage cell from the 3F annotation; the
 # reverse run starts there and targets the orange. The editor starts the route
@@ -91,4 +91,4 @@ echo "== 1F orange to the 3F East Storage target =="
 run_case forward forward 296.0,-95.5
 echo "== 3F East Storage to the 1F orange =="
 run_case reverse reverse 319.3,-73.8
-echo "PASS the top-right Links carry the player around the clockwise loops"
+echo "PASS the top-right stairwells carry the player around the clockwise loops"

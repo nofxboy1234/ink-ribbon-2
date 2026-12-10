@@ -7,11 +7,24 @@ typedef struct {
     float x, y;
 } Vec2;
 
+/* A 2D map point plus a continuous floor elevation. Floors sit at whole
+   numbers (1F = 0, 2F = 1) and mid-landings at the halves between them. */
+typedef struct {
+    float x, y, z;
+} Vec3;
+
 typedef struct {
     Vec2 min, max;
 } Rect;
 
 Vec2 v2(float x, float y);
+Vec3 v3(float x, float y, float z);
+Vec2 v3_xy(Vec3 p);
+Vec3 v3_lerp(Vec3 a, Vec3 b, float t);
+float v3_dist_2d(Vec3 a, Vec3 b);
+/* Distance with the vertical axis scaled into world units. */
+float v3_dist_scaled(Vec3 a, Vec3 b, float z_scale);
+
 Vec2 v2_add(Vec2 a, Vec2 b);
 Vec2 v2_sub(Vec2 a, Vec2 b);
 Vec2 v2_scale(Vec2 a, float s);

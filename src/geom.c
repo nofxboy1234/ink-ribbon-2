@@ -9,6 +9,35 @@ Vec2 v2(float x, float y) {
     return (Vec2){ x, y };
 }
 
+Vec3 v3(float x, float y, float z) {
+    return (Vec3){ x, y, z };
+}
+
+Vec2 v3_xy(Vec3 p) {
+    return (Vec2){ p.x, p.y };
+}
+
+Vec3 v3_lerp(Vec3 a, Vec3 b, float t) {
+    return (Vec3){
+        lerpf(a.x, b.x, t),
+        lerpf(a.y, b.y, t),
+        lerpf(a.z, b.z, t),
+    };
+}
+
+float v3_dist_2d(Vec3 a, Vec3 b) {
+    float dx = b.x - a.x;
+    float dy = b.y - a.y;
+    return sqrtf(dx * dx + dy * dy);
+}
+
+float v3_dist_scaled(Vec3 a, Vec3 b, float z_scale) {
+    float dx = b.x - a.x;
+    float dy = b.y - a.y;
+    float dz = (b.z - a.z) * z_scale;
+    return sqrtf(dx * dx + dy * dy + dz * dz);
+}
+
 Vec2 v2_add(Vec2 a, Vec2 b) {
     return (Vec2){ a.x + b.x, a.y + b.y };
 }

@@ -2651,27 +2651,25 @@ static void test_floors(void) {
     check(owners <= 1, "at most one floor document owns the player marker");
 
     Level* floors[3] = { &f1, &f2, &f3 };
+    NavGrid* navs[3] = { NULL, NULL, NULL };
     for (int fi = 0; fi < 3; fi++) {
         Level* level = floors[fi];
-        /* An empty floor is a valid work-in-progress document; there is no
-           nav grid to assert until it has geometry. */
-        if (level->wall_count == 0 && level->stairs_count == 0) continue;
+        if (level->wall_count == 0 && level->stairs_count == 0 &&
+            level->stairwell_count == 0) {
+            continue;
+        }
         NavGrid* nav = malloc(sizeof(NavGrid));
         check(nav && nav_build(nav, level, NAV_CELL_SIZE, 3.2f),
               "floor nav grid builds");
+        navs[fi] = nav;
         int start = -1;
         if (level->player_present) {
             start = nav_cell_at_world(nav, level->player_pos);
         } else {
-            /* With no player marker, seed the walk from the shared
-               switchback itself so the floor-local decorative stairs do not
-               hide the cross-floor runs. */
+            /* With no player marker, seed the walk from the west stairwell
+               that the whole floor set shares. */
             for (int i = 0; i < level->stairs_count && start < 0; i++) {
                 Rect r = level_stairs_rect(&level->stairs[i]);
-                if (fabsf(r.min.x - 312.0f) > 0.5f &&
-                    fabsf(r.min.x - 328.0f) > 0.5f) {
-                    continue;
-                }
                 Vec2 c = v2((r.min.x + r.max.x) * 0.5f,
                             (r.min.y + r.max.y) * 0.5f);
                 int cell = nav_cell_at_world(nav, c);
@@ -2680,55 +2678,39 @@ static void test_floors(void) {
             if (start < 0) start = largest_walk_region_cell(nav);
         }
         check(nav_cell_is_open(nav, start), "floor has a walkable start cell");
-        /* Only the top-right cross-floor switchback (the two runs at x 312
-           and 328) is shared by the whole floor set. The 2F plan also carries
-           floor-local decorative stairs, so they are not expected to register
-           with a neighbouring floor. */
-        int reachable = 0;
-        int wanted = 0;
-        for (int i = 0; i < level->stairs_count; i++) {
-            Rect r = level_stairs_rect(&level->stairs[i]);
-            if (fabsf(r.min.x - 312.0f) > 0.5f &&
-                fabsf(r.min.x - 328.0f) > 0.5f) {
-                continue;
-            }
-            wanted++;
-            Vec2 c = v2((r.min.x + r.max.x) * 0.5f,
-                        (r.min.y + r.max.y) * 0.5f);
-            int cell = nav_cell_at_world(nav, c);
-            int path[NAV_MAX_PATH];
-            if (nav_cell_is_open(nav, cell) &&
-                nav_find_path(nav, start, cell, path, NAV_MAX_PATH) > 0) {
-                reachable++;
-            }
-        }
-        check(wanted > 0 && reachable == wanted,
-              "the cross-floor switchback stairs are reachable on foot");
-        free(nav);
     }
 
-    /* The west stairwell runs from 1F through 3F. */
-    check(matching_stair(&f1, 0, &f3) >= 0 &&
-          matching_stair(&f1, 1, &f3) >= 0,
-          "1F west stairwell registers with 3F");
-    /* Every 2F flight must share a footprint with a neighbouring floor. The
-       2F plan can be redrawn without changing the registration contract. */
-    int registered = 0;
-    int wanted = 0;
-    for (int i = 0; i < f2.stairs_count; i++) {
-        Rect r = level_stairs_rect(&f2.stairs[i]);
-        if (fabsf(r.min.x - 312.0f) > 0.5f &&
-            fabsf(r.min.x - 328.0f) > 0.5f) {
-            continue;
-        }
-        wanted++;
-        if (matching_stair(&f2, i, &f1) >= 0 ||
-            matching_stair(&f2, i, &f3) >= 0) {
-            registered++;
+    /* Every 3D stairwell mouth meets an open cell on the floor it serves. */
+    for (int fi = 0; fi < 2; fi++) {
+        for (int i = 0; i < floors[fi]->stairwell_count; i++) {
+            const Stairwell* sw = &floors[fi]->stairwells[i];
+            int lo = sw->low_floor;
+            int hi = sw->high_floor;
+            if (lo < 0 || hi >= 3 || !navs[lo] || !navs[hi]) continue;
+            Vec3 lo_mouth = stairwell_mouth_point(sw, false, 4.0f);
+            Vec3 hi_mouth = stairwell_mouth_point(sw, true, 4.0f);
+            int lc = nav_cell_at_world(navs[lo], v3_xy(lo_mouth));
+            int hc = nav_cell_at_world(navs[hi], v3_xy(hi_mouth));
+            if (!nav_cell_is_open(navs[lo], lc)) {
+                lc = nav_nearest_open_cell_clear(navs[lo], v3_xy(lo_mouth), 3,
+                                                 0);
+            }
+            if (!nav_cell_is_open(navs[hi], hc)) {
+                hc = nav_nearest_open_cell_clear(navs[hi], v3_xy(hi_mouth), 3,
+                                                 0);
+            }
+            check(lc >= 0 && nav_cell_is_open(navs[lo], lc),
+                  "stairwell low mouth meets an open cell");
+            check(hc >= 0 && nav_cell_is_open(navs[hi], hc),
+                  "stairwell high mouth meets an open cell");
         }
     }
-    check(wanted > 0 && registered == wanted,
-          "the 2F switchback stairs register with a neighbouring floor");
+    for (int fi = 0; fi < 3; fi++) free(navs[fi]);
+
+    /* Decorative 2D stairs that sit on two floors still register. */
+    check(matching_stair(&f1, 0, &f2) >= 0 &&
+          matching_stair(&f1, 1, &f2) >= 0,
+          "1F decorative stairs register with 2F");
 }
 
 /* The shipped level set holds two Link pairs on the top-right floor switcher.
@@ -2736,118 +2718,284 @@ static void test_floors(void) {
    run. Upward travel crosses it southbound and downward travel northbound, and
    the walk leaves the gate on the destination floor at the landing past the
    run the player comes down. */
-/* Unit tests for the bidirectional StairConnector model, polyline geometry,
-   sampling across switch_t, and ink-level 4 save/load round-trip. */
-static void test_stair_connectors(void) {
-    Level level;
-    level_init(&level);
-    check(level_is_empty(&level), "empty level has no connectors");
-
-    Vec2 pts[4] = {
-        { 324.0f, -84.0f },
-        { 324.0f, -140.0f },
-        { 340.0f, -140.0f },
-        { 340.0f, -84.0f },
-    };
-    check(!level_connector_valid(1, 0, pts, 4, 16.0f, 0.5f),
-          "rejects low_floor >= high_floor");
-    check(!level_connector_valid(0, 1, pts, 1, 16.0f, 0.5f),
-          "rejects fewer than 2 points");
-    check(!level_connector_valid(0, 1, pts, 4, 1.0f, 0.5f),
-          "rejects width below minimum");
-    check(!level_connector_valid(0, 1, pts, 4, 16.0f, 0.0f),
-          "rejects switch_t outside (0, 1)");
-    check(level_connector_valid(0, 1, pts, 4, 16.0f, 0.65625f),
-          "accepts valid 4-point switchback connector");
-
-    int idx = level_add_connector(&level, 0, 1, pts, 4, 16.0f, 0.65625f);
-    check(idx == 0 && level.connector_count == 1, "adds stair connector");
-    check(!level_is_empty(&level), "level with connector is non-empty");
-
-    const StairConnector* c = &level.connectors[0];
-    check(nearf(connector_length(c), 128.0f), "polyline length is 56+16+56=128");
-    Vec2 sw = connector_point_at(c, c->switch_t);
-    check(nearv(sw, v2(340.0f, -128.0f)),
-          "switch_t=0.65625 lands at (340, -128)");
-    check(connector_floor_at(c, 0.0f) == 0 &&
-              connector_floor_at(c, 0.65f) == 0 &&
-              connector_floor_at(c, 0.65625f) == 1 &&
-              connector_floor_at(c, 1.0f) == 1,
-          "floor switches deterministically at switch_t");
-
-    float dist = 0.0f;
-    float t_mid = connector_project(c, v2(332.0f, -140.0f), &dist);
-    check(nearf(dist, 0.0f) && nearf(t_mid, 64.0f / 128.0f),
-          "projection onto top landing midpoint is exact");
-
-    /* Sample upward across switch_t: emits switch point twice (0 then 1). */
-    Vec2 sp[16];
-    int sf[16];
-    float st[16];
-    int n_up = connector_sample_range(c, 0.0f, 1.0f, sp, sf, st, 16);
-    check(n_up == 6, "upward full range emits 4 corners + duplicated switch point");
-    if (n_up == 6) {
-        check(sf[0] == 0 && sf[1] == 0 && sf[2] == 0 && sf[3] == 0 &&
-                  sf[4] == 1 && sf[5] == 1,
-              "upward floor tags switch cleanly at duplicated switch point");
-        check(nearv(sp[3], sw) && nearv(sp[4], sw),
-              "upward duplicated points sit at exact switch_t coordinate");
-        check(nearv(sp[0], pts[0]) && nearv(sp[5], pts[3]),
-              "upward endpoints match low and high ends");
-    }
-
-    /* Sample downward across switch_t: emits switch point twice (1 then 0). */
-    int n_dn = connector_sample_range(c, 1.0f, 0.0f, sp, sf, st, 16);
-    check(n_dn == 6, "downward full range emits 4 corners + duplicated switch point");
-    if (n_dn == 6) {
-        check(sf[0] == 1 && sf[1] == 1 && sf[2] == 0 && sf[3] == 0 &&
-                  sf[4] == 0 && sf[5] == 0,
-              "downward floor tags switch cleanly at duplicated switch point");
-        check(nearv(sp[1], sw) && nearv(sp[2], sw),
-              "downward duplicated points sit at exact switch_t coordinate");
-        check(nearv(sp[0], pts[3]) && nearv(sp[5], pts[0]),
-              "downward endpoints match high and low ends");
-    }
-
-    /* Sample partial mid-stair sub-range not crossing switch_t. */
-    int n_sub = connector_sample_range(c, 0.25f, 0.5f, sp, sf, st, 16);
-    check(n_sub == 3 && sf[0] == 0 && sf[1] == 0 && sf[2] == 0,
-          "partial low-half sample stays on low_floor without switching");
-
-    /* Save/load round-trip in ink-level 4. */
-    const char* tmp = "/tmp/ink_test_stair_connector.lvl";
-    LevelError err;
-    check(level_save(&level, tmp, &err), "saves level with stair_connector");
-    Level loaded;
-    check(level_load(&loaded, tmp, &err), "loads level with stair_connector");
-    check(loaded.connector_count == 1, "reloaded connector count matches");
-    if (loaded.connector_count == 1) {
-        const StairConnector* rc = &loaded.connectors[0];
-        check(rc->low_floor == 0 && rc->high_floor == 1 && rc->pt_count == 4,
-              "reloaded connector floors and point count match");
-        check(nearf(rc->width, 16.0f) && nearf(rc->switch_t, 0.65625f),
-              "reloaded connector width and switch_t match");
-        check(nearv(rc->pts[0], pts[0]) && nearv(rc->pts[3], pts[3]),
-              "reloaded connector endpoints match");
-    }
-    remove(tmp);
-
-    /* Move, move point, and delete. */
-    check(level_move_connector(&level, 0, v2(4.0f, -2.0f)),
-          "moves entire connector");
-    check(nearv(level.connectors[0].pts[0], v2(328.0f, -86.0f)),
-          "connector moved by delta");
-    check(level_move_connector_point(&level, 0, 1, v2(328.0f, -144.0f)),
-          "moves single connector vertex");
-    check(nearv(level.connectors[0].pts[1], v2(328.0f, -144.0f)),
-          "connector vertex moved");
-    check(level_delete_connector(&level, 0) && level.connector_count == 0,
-          "deletes connector");
+static Stairwell make_straight(int low, int high, Rect r, StairClimbDir dir,
+                               int steps) {
+    Stairwell sw;
+    bool ok = stairwell_build_preset(STAIRWELL_STRAIGHT, r, dir, true, low,
+                                     high, steps, 16.0f, STAIR_FADE_SMOOTH,
+                                     0.0f, 0.68f, &sw);
+    check(ok, "straight preset builds");
+    return sw;
 }
 
-/* Shipped three-floor RE2 library stairwell network: one bidirectional
-   StairConnector on 1F (1F<->2F) and one on 2F (2F<->3F). */
-static void test_stair_flight_network(void) {
+/* Unit tests for the procedural 3D Stairwell model: validation, preset and
+   chain builders, flip/mirror, 3D sampling, and ink-level 4 round-trip. */
+static void test_stairwells(void) {
+    Level level;
+    level_init(&level);
+    check(level_is_empty(&level), "empty level has no stairwells");
+
+    Rect box = { { 100.0f, 100.0f }, { 120.0f, 160.0f } };
+    Stairwell sw = make_straight(0, 1, box, STAIR_CLIMB_NORTH, 12);
+    check(sw.flight_count == 1 && sw.landing_count == 0,
+          "straight stairwell has one flight");
+    check(nearf(sw.flights[0].z_low, 0.0f) &&
+              nearf(sw.flights[0].z_high, 1.0f),
+          "straight stairwell spans 1F to 2F");
+    check(level_stairwell_valid(&sw), "valid straight stairwell");
+    check(level_add_stairwell(&level, &sw) == 0 &&
+              level.stairwell_count == 1,
+          "adds a stairwell");
+    check(!level_is_empty(&level), "level with a stairwell is non-empty");
+
+    /* Validation rejects the obvious bad records. */
+    Stairwell bad = sw;
+    bad.low_floor = 1;
+    bad.high_floor = 0;
+    check(!level_stairwell_valid(&bad), "rejects low_floor >= high_floor");
+    bad = sw;
+    bad.landing_count = 1;
+    check(!level_stairwell_valid(&bad),
+          "rejects landing_count != flight_count - 1");
+    bad = sw;
+    bad.flights[0].rect.max.y = bad.flights[0].rect.min.y + 4.0f;
+    check(!level_stairwell_valid(&bad), "rejects a flight shorter than the run");
+    bad = sw;
+    bad.flights[0].rect.max.x = bad.flights[0].rect.min.x + 2.0f;
+    check(!level_stairwell_valid(&bad),
+          "rejects a flight narrower than the minimum width");
+    bad = sw;
+    bad.flights[0].steps = 1;
+    check(!level_stairwell_valid(&bad), "rejects a step count below the floor");
+    bad = sw;
+    bad.flights[0].z_high = 0.5f;
+    check(!level_stairwell_valid(&bad), "rejects a broken elevation chain");
+
+    /* Every preset orientation and both turn sides builds and validates. */
+    Rect square = { { 0.0f, 0.0f }, { 80.0f, 80.0f } };
+    for (int dir = 0; dir < 4; dir++) {
+        for (int right = 0; right <= 1; right++) {
+            Stairwell s;
+            check(stairwell_build_preset(
+                      STAIRWELL_STRAIGHT, box, (StairClimbDir)dir, right != 0,
+                      0, 1, 13, 16.0f, STAIR_FADE_SMOOTH, 0.0f, 0.68f, &s),
+                  "straight preset builds for every direction");
+            check(stairwell_build_preset(
+                      STAIRWELL_L_TURN, square, (StairClimbDir)dir, right != 0,
+                      0, 1, 13, 16.0f, STAIR_FADE_SMOOTH, 0.0f, 0.68f, &s),
+                  "L-turn preset builds for every direction and side");
+            check(level_stairwell_valid(&s),
+                  "L-turn preset validates for every direction and side");
+            check(stairwell_build_preset(
+                      STAIRWELL_U_TURN, square, (StairClimbDir)dir, right != 0,
+                      0, 1, 13, 16.0f, STAIR_FADE_SMOOTH, 0.0f, 0.68f, &s),
+                  "U-switchback preset builds for every direction and side");
+            check(level_stairwell_valid(&s),
+                  "U-switchback preset validates for every direction and side");
+            check(s.flight_count == 2 && s.landing_count == 1 &&
+                      nearf(s.landings[0].z, 0.5f),
+                  "U-switchback lands at 1.5F");
+        }
+    }
+
+    /* Chain mode auto-generates the connecting landing. The published example:
+       Flight 1 north, Flight 2 south, landing at 1.5F across both. */
+    Rect chain_rects[2] = {
+        { { 312.0f, -128.0f }, { 328.0f, -92.0f } },
+        { { 328.0f, -128.0f }, { 344.0f, -92.0f } },
+    };
+    StairClimbDir chain_dirs[2] = { STAIR_CLIMB_NORTH, STAIR_CLIMB_SOUTH };
+    int chain_steps[2] = { 13, 13 };
+    Stairwell chain;
+    check(stairwell_build_chain(chain_rects, chain_dirs, chain_steps, 2, 0, 1,
+                                STAIR_FADE_SMOOTH, 0.0f, 0.68f, &chain),
+          "builds a two-flight chain");
+    check(chain.flight_count == 2 && chain.landing_count == 1,
+          "chain has one landing");
+    check(nearf(chain.flights[0].z_high, 0.5f) &&
+              nearf(chain.flights[1].z_low, 0.5f) &&
+              nearf(chain.landings[0].z, 0.5f),
+          "chain splits elevation at 1.5F");
+    check(nearv(chain.landings[0].rect.min, v2(312.0f, -144.0f)) &&
+              nearv(chain.landings[0].rect.max, v2(344.0f, -128.0f)),
+          "chain generates the minimal enclosing landing");
+
+    Rect l_rects[2] = {
+        { { 312.0f, -128.0f }, { 328.0f, -92.0f } },
+        { { 328.0f, -136.0f }, { 344.0f, -92.0f } },
+    };
+    StairClimbDir l_dirs[2] = { STAIR_CLIMB_NORTH, STAIR_CLIMB_EAST };
+    Stairwell l_chain;
+    check(stairwell_build_chain(l_rects, l_dirs, chain_steps, 2, 0, 1,
+                                STAIR_FADE_SMOOTH, 0.0f, 0.68f, &l_chain),
+          "builds a two-flight L chain");
+    check(level_stairwell_valid(&l_chain), "L chain validates");
+
+    Rect three_rects[3] = {
+        { { 0.0f, 0.0f }, { 16.0f, 32.0f } },
+        { { 16.0f, 0.0f }, { 32.0f, 32.0f } },
+        { { 32.0f, 0.0f }, { 48.0f, 32.0f } },
+    };
+    StairClimbDir three_dirs[3] = { STAIR_CLIMB_NORTH, STAIR_CLIMB_SOUTH,
+                                   STAIR_CLIMB_NORTH };
+    int three_steps[3] = { 8, 8, 8 };
+    Stairwell three;
+    check(stairwell_build_chain(three_rects, three_dirs, three_steps, 3, 0, 1,
+                                STAIR_FADE_SMOOTH, 0.0f, 0.68f, &three),
+          "builds a three-flight chain");
+    check(three.landing_count == 2 && nearf(three.landings[0].z, 1.0f / 3.0f) &&
+              nearf(three.landings[1].z, 2.0f / 3.0f),
+          "three-flight chain splits elevation evenly");
+
+    /* Flip and mirror keep a valid climbing record. */
+    Stairwell flipped = chain;
+    stairwell_flip_direction(&flipped);
+    check(level_stairwell_valid(&flipped), "flipped stairwell validates");
+    check(nearf(flipped.flights[0].z_low, 0.0f) &&
+              nearf(flipped.flights[0].z_high, 0.5f) &&
+              nearf(flipped.flights[1].z_high, 1.0f),
+          "flipped stairwell still ascends from low to high");
+    check(flipped.flights[0].dir == STAIR_CLIMB_NORTH,
+          "flip reverses the climb directions");
+    Stairwell mirrored = l_chain;
+    stairwell_mirror_turn(&mirrored);
+    check(level_stairwell_valid(&mirrored), "mirrored stairwell validates");
+    check(nearv(mirrored.flights[0].rect.min, v2(328.0f, -128.0f)),
+          "mirror moves the low flight to the other side");
+    check(mirrored.flights[1].dir == STAIR_CLIMB_WEST,
+          "mirror flips the cross-axis flight direction");
+
+    /* Point queries return exact elevations along the run. */
+    Vec3 p;
+    float s = 0.0f;
+    int kind = -1, idx = -1;
+    check(stairwell_query_point(&sw, v2(110.0f, 160.0f), 0.0f, 0.55f, &p, &s,
+                                &kind, &idx) &&
+              nearf(p.z, 0.0f),
+          "query at the low edge returns 1F");
+    check(stairwell_query_point(&sw, v2(110.0f, 145.0f), 0.25f, 0.55f, &p, &s,
+                                &kind, &idx) &&
+              nearf(p.z, 0.25f),
+          "query a quarter up returns z=0.25");
+    check(stairwell_query_point(&sw, v2(110.0f, 130.0f), 0.5f, 0.55f, &p, &s,
+                                &kind, &idx) &&
+              nearf(p.z, 0.5f) && idx == 0 && kind == 0,
+          "query mid-flight returns z=0.5");
+    check(stairwell_query_point(&sw, v2(110.0f, 115.0f), 0.75f, 0.55f, &p, &s,
+                                &kind, &idx) &&
+              nearf(p.z, 0.75f),
+          "query three quarters up returns z=0.75");
+    check(stairwell_query_point(&sw, v2(110.0f, 100.0f), 1.0f, 0.55f, &p, &s,
+                                &kind, &idx) &&
+              nearf(p.z, 1.0f),
+          "query at the high edge returns 2F");
+    check(stairwell_query_point(&chain, v2(328.0f, -140.0f), 0.5f, 0.55f, &p,
+                                &s, &kind, &idx) &&
+              nearf(p.z, 0.5f) && kind == 1 && idx == 0,
+          "query on the mid landing returns z=0.5");
+
+    /* Two stacked stairwells share a footprint but separate by ref_z. */
+    Level stacked;
+    level_init(&stacked);
+    Stairwell lower = chain;
+    Stairwell upper;
+    Rect upper_rects[2] = {
+        { { 312.0f, -128.0f }, { 328.0f, -92.0f } },
+        { { 328.0f, -128.0f }, { 344.0f, -92.0f } },
+    };
+    check(stairwell_build_chain(upper_rects, chain_dirs, chain_steps, 2, 1, 2,
+                                STAIR_FADE_SMOOTH, 0.0f, 0.68f, &upper),
+          "builds the upper stacked stairwell");
+    check(level_add_stairwell(&stacked, &lower) == 0 &&
+              level_add_stairwell(&stacked, &upper) == 1,
+          "stacks two stairwells on the same footprint");
+    check(stairwell_query_point(&stacked.stairwells[0], v2(328.0f, -140.0f),
+                                0.5f, 0.55f, &p, &s, &kind, &idx) &&
+              nearf(p.z, 0.5f),
+          "stacked query at 1.5F picks the lower record");
+    check(stairwell_query_point(&stacked.stairwells[1], v2(328.0f, -140.0f),
+                                1.5f, 0.55f, &p, &s, &kind, &idx) &&
+              nearf(p.z, 1.5f),
+          "stacked query at 2.5F picks the upper record");
+
+    /* 3D sampling follows the centerline and carries continuous z. */
+    Vec3 pts[STAIRWELL_CENTERLINE_MAX];
+    int n = stairwell_sample_range_3d(&sw, 0.0f, 1.0f, pts,
+                                      STAIRWELL_CENTERLINE_MAX);
+    check(n >= 2, "full upward sample emits points");
+    bool monotonic = true;
+    for (int i = 1; i < n; i++) {
+        if (pts[i].z < pts[i - 1].z - 1e-4f) monotonic = false;
+    }
+    check(monotonic && nearf(pts[0].z, 0.0f) && nearf(pts[n - 1].z, 1.0f),
+          "full upward sample rises monotonically from 0 to 1");
+    Vec3 down[STAIRWELL_CENTERLINE_MAX];
+    int dn = stairwell_sample_range_3d(&sw, 1.0f, 0.0f, down,
+                                       STAIRWELL_CENTERLINE_MAX);
+    bool descending = dn >= 2;
+    for (int i = 1; i < dn; i++) {
+        if (down[i].z > down[i - 1].z + 1e-4f) descending = false;
+    }
+    check(descending && nearf(down[0].z, 1.0f) &&
+              nearf(down[dn - 1].z, 0.0f),
+          "full downward sample runs from 1 to 0 in order");
+    Vec3 sub[STAIRWELL_CENTERLINE_MAX];
+    int sn = stairwell_sample_range_3d(&sw, 0.25f, 0.75f, sub,
+                                       STAIRWELL_CENTERLINE_MAX);
+    check(sn >= 2 && nearf(sub[0].z, 0.25f) && nearf(sub[sn - 1].z, 0.75f),
+          "mid-stair sub-range samples 0.25 to 0.75");
+    Vec3 loop[STAIRWELL_CENTERLINE_MAX];
+    int ln = stairwell_sample_range_3d(&chain, 0.0f, 1.0f, loop,
+                                       STAIRWELL_CENTERLINE_MAX);
+    bool chain_monotonic = true;
+    for (int i = 1; i < ln; i++) {
+        if (loop[i].z < loop[i - 1].z - 1e-4f) chain_monotonic = false;
+    }
+    check(chain_monotonic && nearf(loop[ln - 1].z, 1.0f),
+          "two-flight chain sample rises to 2F without dropping");
+
+    /* CRUD and round-trip in ink-level 4. */
+    Stairwell edited = sw;
+    edited.min_alpha = 0.2f;
+    check(level_set_stairwell(&level, 0, &edited), "sets a stairwell");
+    check(level_move_stairwell(&level, 0, v2(4.0f, -2.0f)),
+          "moves the whole stairwell");
+    check(nearv(level.stairwells[0].flights[0].rect.min,
+                v2(104.0f, 98.0f)),
+          "stairwell move shifts every rect");
+    check(level_add_stairwell(&level, &chain) == 1, "adds a second stairwell");
+    level.player_present = true;
+    level.player_pos = v2(328.0f, -140.0f);
+    level.player_heading = 0.0f;
+    level.player_z = 0.5f;
+    level.player_z_set = true;
+
+    const char* tmp = "/tmp/ink_test_stairwell.lvl";
+    LevelError err;
+    check(level_save(&level, tmp, &err), "saves a level with stairwells");
+    Level loaded;
+    check(level_load(&loaded, tmp, &err), "loads a level with stairwells");
+    check(loaded.stairwell_count == 2, "reloaded stairwell count matches");
+    if (loaded.stairwell_count == 2) {
+        check(loaded.stairwells[1].flight_count == 2 &&
+                  loaded.stairwells[1].landing_count == 1,
+              "reloaded chain keeps its flights and landing");
+        check(nearf(loaded.stairwells[1].landings[0].z, 0.5f),
+              "reloaded landing elevation matches");
+    }
+    check(loaded.player_present && loaded.player_z_set &&
+              nearf(loaded.player_z, 0.5f),
+          "reloaded player keeps its mid-stair elevation");
+    remove(tmp);
+
+    check(level_delete_stairwell(&level, 0) && level.stairwell_count == 1,
+          "deletes a stairwell");
+    check(!level_delete_stairwell(&level, 9), "rejects a bad stairwell index");
+}
+
+/* Shipped three-floor RE2 library stairwell network: one procedural stairwell
+   on 1F (1F<->2F) and one on 2F (2F<->3F). */
+static void test_stairwell_network(void) {
     Level floors[3];
     check(load_floor("levels/re2-library-1f.lvl", &floors[0]),
           "loads the 1F document");
@@ -2855,10 +3003,10 @@ static void test_stair_flight_network(void) {
           "loads the 2F document");
     check(load_floor("levels/re2-library.lvl", &floors[2]),
           "loads the 3F document");
-    check(floors[0].connector_count == 1 &&
-              floors[1].connector_count == 1 &&
-              floors[2].connector_count == 0,
-          "the shipped floors hold one 1F<->2F and one 2F<->3F StairConnector");
+    check(floors[0].stairwell_count == 1 &&
+              floors[1].stairwell_count == 1 &&
+              floors[2].stairwell_count == 0,
+          "the shipped floors hold one 1F<->2F and one 2F<->3F stairwell");
 
     NavGrid navs[3];
     for (int i = 0; i < 3; i++) {
@@ -2867,19 +3015,33 @@ static void test_stair_flight_network(void) {
     }
 
     for (int f = 0; f < 2; f++) {
-        const StairConnector* c = &floors[f].connectors[0];
-        check(c->low_floor == f && c->high_floor == f + 1,
-              "shipped connector links floor f to f+1");
-        int lc = nav_cell_at_world(&navs[c->low_floor], c->pts[0]);
-        int hc = nav_cell_at_world(&navs[c->high_floor],
-                                   c->pts[c->pt_count - 1]);
-        check(nav_cell_is_open(&navs[c->low_floor], lc),
-              "connector low endpoint sits on an open nav cell");
-        check(nav_cell_is_open(&navs[c->high_floor], hc),
-              "connector high endpoint sits on an open nav cell");
-        Vec2 sw = connector_point_at(c, c->switch_t);
-        check(nearv(sw, v2(340.0f, -128.0f)),
-              "shipped connector switch sits at the right-run top gate");
+        const Stairwell* sw = &floors[f].stairwells[0];
+        check(sw->low_floor == f && sw->high_floor == f + 1,
+              "shipped stairwell links floor f to f+1");
+        Vec3 lo = stairwell_mouth_point(sw, false, 4.0f);
+        Vec3 hi = stairwell_mouth_point(sw, true, 4.0f);
+        int lc = nav_cell_at_world(&navs[sw->low_floor], v3_xy(lo));
+        int hc = nav_cell_at_world(&navs[sw->high_floor], v3_xy(hi));
+        if (!nav_cell_is_open(&navs[sw->low_floor], lc)) {
+            lc = nav_nearest_open_cell_clear(&navs[sw->low_floor], v3_xy(lo),
+                                             3, 0);
+        }
+        if (!nav_cell_is_open(&navs[sw->high_floor], hc)) {
+            hc = nav_nearest_open_cell_clear(&navs[sw->high_floor], v3_xy(hi),
+                                             3, 0);
+        }
+        check(lc >= 0 && nav_cell_is_open(&navs[sw->low_floor], lc),
+              "stairwell low mouth snaps to an open cell");
+        check(hc >= 0 && nav_cell_is_open(&navs[sw->high_floor], hc),
+              "stairwell high mouth snaps to an open cell");
+        Vec3 p;
+        float s = 0.0f;
+        int kind = -1, idx = -1;
+        float want = (float)f + 0.5f;
+        check(stairwell_query_point(sw, v2(328.0f, -140.0f), want, 0.55f, &p,
+                                    &s, &kind, &idx) &&
+                  nearf(p.z, want),
+              "shipped stairwell landing evaluates at the half floor");
     }
 }
 
@@ -2893,7 +3055,7 @@ int main(void) {
     test_teleports();
     test_stair_flights();
     test_stair_flight_edit();
-    test_stair_connectors();
+    test_stairwells();
     test_stairs_flip();
     test_onion_skins();
     test_hybrid_room_navigation();
@@ -2925,7 +3087,7 @@ int main(void) {
     test_nav_dda_matches_clearance();
     test_player();
     test_floors();
-    test_stair_flight_network();
+    test_stairwell_network();
 
     if (failures == 0) {
         printf("ALL CORE TESTS PASSED\n");

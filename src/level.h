@@ -14,10 +14,7 @@
 #define LEVEL_MAX_STAIRS 64
 #define LEVEL_MAX_TELEPORTS 64
 #define LEVEL_MAX_STAIR_FLIGHTS 64
-#define LEVEL_MAX_CONNECTORS 64
-#define CONNECTOR_MAX_POINTS 8
-#define CONNECTOR_MIN_WIDTH 4.0f
-#define CONNECTOR_DEFAULT_WIDTH 16.0f
+#define LEVEL_MAX_STAIRWELLS 32
 #define LEVEL_MAX_FLOORS 3
 #define LEVEL_LABEL_LEN 64
 #define LEVEL_ONION_PATH_LEN 512
@@ -148,21 +145,62 @@ typedef struct {
     Vec2 exit;
 } StairFlight;
 
-/* A bidirectional floor-to-floor stair connector (3D off-mesh polyline).
-   Stored once on low_floor's Level so both floors always agree. pts[0] sits on
-   low_floor, pts[pt_count - 1] sits on high_floor, and interior points trace
-   mid-landings or switchbacks. switch_t in (0, 1) is the arc-length fraction
-   where the rendered floor switches between low_floor (< switch_t) and
-   high_floor (>= switch_t). */
+/* A procedural 3D stairwell: one or more sloped flights joined by flat
+   intermediate landings, stored once on `low_floor`'s Level. A flight climbs
+   along `dir` from a low edge at z_low to a high edge at z_high; a landing sits
+   at the elevation between two flights. Floors are whole numbers, so a
+   two-flight dog-leg has its landing at the .5 between the floors. */
+#define STAIRWELL_MAX_FLIGHTS 4
+#define STAIRWELL_MAX_LANDINGS (STAIRWELL_MAX_FLIGHTS - 1)
+#define STAIRWELL_MIN_RUN 8.0f
+#define STAIRWELL_MIN_WIDTH 6.0f
+/* World height of one floor, used to weight the sloped run when the player
+   walks a flight in top-down projection. */
+#define STAIRWELL_STORY_HEIGHT 24.0f
+/* Corner arcs stay this far inside a landing rect. */
+#define STAIRWELL_PLAYER_RADIUS 3.2f
+#define STAIRWELL_CENTERLINE_MAX 128
+
+typedef enum {
+    STAIR_CLIMB_NORTH = 0, /* low at rect.max.y -> high at rect.min.y */
+    STAIR_CLIMB_EAST = 1,  /* low at rect.min.x -> high at rect.max.x */
+    STAIR_CLIMB_SOUTH = 2, /* low at rect.min.y -> high at rect.max.y */
+    STAIR_CLIMB_WEST = 3,  /* low at rect.max.x -> high at rect.min.x */
+} StairClimbDir;
+
+typedef enum {
+    STAIRWELL_STRAIGHT = 0,
+    STAIRWELL_L_TURN = 1,
+    STAIRWELL_U_TURN = 2,
+    STAIRWELL_CUSTOM = 3,
+} StairwellPreset;
+
+typedef struct {
+    Rect rect;
+    StairClimbDir dir;
+    int steps;
+    float z_low;
+    float z_high;
+} StairwellFlight;
+
+typedef struct {
+    Rect rect;
+    float z;
+} StairwellLanding;
+
 typedef struct {
     int low_floor;
     int high_floor;
-    Vec2 pts[CONNECTOR_MAX_POINTS];
-    int pt_count;
-    float width;
-    float switch_t;
+    StairwellPreset preset;
+    StairwellFlight flights[STAIRWELL_MAX_FLIGHTS];
+    int flight_count;
+    StairwellLanding landings[STAIRWELL_MAX_LANDINGS];
+    int landing_count; /* invariant: landing_count == flight_count - 1 */
+    StairFade fade;
+    float min_alpha;
+    float max_alpha;
     bool locked;
-} StairConnector;
+} Stairwell;
 
 /* Reference overlays belong to the floor document so saving and reopening a
    level restores the same skins. The image fit and transform are stored in
@@ -205,12 +243,17 @@ typedef struct {
     StairFlight stair_flights[LEVEL_MAX_STAIR_FLIGHTS];
     int stair_flight_count;
 
-    StairConnector connectors[LEVEL_MAX_CONNECTORS];
-    int connector_count;
-    /* At most one player marker. heading is radians, 0 = up (-y). */
+    Stairwell stairwells[LEVEL_MAX_STAIRWELLS];
+    int stairwell_count;
+
+    /* At most one player marker. heading is radians, 0 = up (-y). player_z is
+       the continuous elevation; player_z_set is false for a legacy three-field
+       record, so the editor derives z from the floor that owns the marker. */
     bool player_present;
     Vec2 player_pos;
     float player_heading;
+    float player_z;
+    bool player_z_set;
     OnionSkin onion;
 } Level;
 
@@ -369,30 +412,57 @@ int level_stair_flight_hit(const Level* level, int floor, bool mid, Vec2 from,
 bool level_stair_flight_entry_at(const Level* level, Vec2 p);
 bool level_stair_flight_crossed(const StairFlight* flight, Vec2 from, Vec2 to);
 
-/* Bidirectional stair connector CRUD and polyline evaluation. */
-bool level_connector_valid(int low_floor, int high_floor, const Vec2* pts,
-                           int pt_count, float width, float switch_t);
-int level_add_connector(Level* level, int low_floor, int high_floor,
-                        const Vec2* pts, int pt_count, float width,
-                        float switch_t);
-bool level_set_connector(Level* level, int index, int low_floor,
-                         int high_floor, const Vec2* pts, int pt_count,
-                         float width, float switch_t);
-bool level_move_connector(Level* level, int index, Vec2 delta);
-bool level_move_connector_point(Level* level, int index, int pt_index,
-                                Vec2 pos);
-bool level_delete_connector(Level* level, int index);
-float connector_length(const StairConnector* c);
-Vec2 connector_point_at(const StairConnector* c, float t);
-float connector_project(const StairConnector* c, Vec2 p, float* out_dist);
-int connector_floor_at(const StairConnector* c, float t);
-/* Emits ordered polyline points from arc-length fraction t0 to t1 (works in
-   both directions). When the range crosses switch_t, emits the switch point
-   twice (once tagged with the departing floor, once with the arriving floor)
-   so floor-clipped drawing and runtime transitions meet seamlessly. */
-int connector_sample_range(const StairConnector* c, float t0, float t1,
-                           Vec2* out_pts, int* out_floors, float* out_t,
-                           int max);
+/* Procedural 3D stairwell validation, CRUD, builders, and sampling. */
+bool level_stairwell_valid(const Stairwell* sw);
+int level_add_stairwell(Level* level, const Stairwell* sw);
+bool level_set_stairwell(Level* level, int index, const Stairwell* sw);
+bool level_move_stairwell(Level* level, int index, Vec2 delta);
+bool level_delete_stairwell(Level* level, int index);
+
+/* Builds a straight, L-turn, or U-switchback stairwell that fills `bounds`.
+   The L and U builders place the corner landing at the high end of `dir` and
+   use `turn_right` to choose the clockwise or counterclockwise side. */
+bool stairwell_build_preset(StairwellPreset preset, Rect bounds,
+                            StairClimbDir dir, bool turn_right,
+                            int low_floor, int high_floor,
+                            int steps_per_flight, float landing_depth,
+                            StairFade fade, float min_alpha, float max_alpha,
+                            Stairwell* out);
+/* Builds a stairwell from independent flight boxes and auto-generates a
+   connecting landing between each consecutive pair. Elevation splits evenly
+   across flights: z_k = low + (high - low) * k / flight_count. */
+bool stairwell_build_chain(const Rect* flight_rects,
+                           const StairClimbDir* flight_dirs,
+                           const int* flight_steps, int flight_count,
+                           int low_floor, int high_floor, StairFade fade,
+                           float min_alpha, float max_alpha, Stairwell* out);
+/* Reverses the climb: the same volume now ascends from the opposite end. */
+void stairwell_flip_direction(Stairwell* sw);
+/* Mirrors every rect across the stairwell's cross-axis centerline, turning a
+   clockwise switchback into a counterclockwise one. */
+void stairwell_mirror_turn(Stairwell* sw);
+
+Vec2 stairwell_flight_dir_vec(StairClimbDir dir);
+bool stairwell_flight_is_horizontal(StairClimbDir dir);
+Vec3 stairwell_flight_low_center(const StairwellFlight* fl);
+Vec3 stairwell_flight_high_center(const StairwellFlight* fl);
+/* Entry or exit mouth point, `outset` world units outside the stairwell. */
+Vec3 stairwell_mouth_point(const Stairwell* sw, bool high_end, float outset);
+float stairwell_flight_elevation(const StairwellFlight* fl, Vec2 p,
+                                 float* out_u);
+/* Finds the point of `sw` under p whose elevation is within z_tol of ref_z.
+   Writes the exact 3D position, the normalized arc-length parameter, and the
+   element kind (0 = flight, 1 = landing) and index. */
+bool stairwell_query_point(const Stairwell* sw, Vec2 p, float ref_z,
+                           float z_tol, Vec3* out_pos, float* out_s,
+                           int* out_elem_kind, int* out_elem_idx);
+/* Ordered 3D centerline from the low flight center to the high flight center,
+   with rounded corners on the intermediate landings. Returns the point count. */
+int stairwell_centerline_3d(const Stairwell* sw, Vec3* out_pts, int max);
+/* Emits 3D points along the centerline between normalized 2D arc-length
+   parameters s0 and s1 (either direction). */
+int stairwell_sample_range_3d(const Stairwell* sw, float s0, float s1,
+                              Vec3* out_pts, int max);
 
 bool level_set_stairs(Level* level, int stairs_index, StairsDir dir, int steps);
 bool level_set_stairs_fade(Level* level, int stairs_index, StairFade fade,

@@ -1,6 +1,7 @@
 #include "level.h"
 
 #include <errno.h>
+#include <float.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <math.h>
@@ -276,6 +277,8 @@ void level_init(Level* level) {
     memset(level, 0, sizeof *level);
     level->next_wall_id = 1;
     level->next_shape_id = 1;
+    level->player_z = 0.0f;
+    level->player_z_set = false;
     level->onion.floor_index = -1;
     level->onion.floor_alpha = 0.25f;
     level->onion.image_alpha = 0.35f;
@@ -287,7 +290,7 @@ bool level_is_empty(const Level* level) {
     return level->wall_count == 0 && level->door_count == 0 &&
            level->label_count == 0 && level->stairs_count == 0 &&
            level->teleport_count == 0 && level->stair_flight_count == 0 &&
-           level->connector_count == 0 && !level->player_present;
+           level->stairwell_count == 0 && !level->player_present;
 }
 
 Rect level_bounds(const Level* level) {
@@ -321,10 +324,15 @@ Rect level_bounds(const Level* level) {
         rect_grow(&r, &has, level->stair_flights[i].entry.max);
         rect_grow(&r, &has, level->stair_flights[i].exit);
     }
-    for (int i = 0; i < level->connector_count; i++) {
-        const StairConnector* c = &level->connectors[i];
-        for (int k = 0; k < c->pt_count; k++) {
-            rect_grow(&r, &has, c->pts[k]);
+    for (int i = 0; i < level->stairwell_count; i++) {
+        const Stairwell* sw = &level->stairwells[i];
+        for (int k = 0; k < sw->flight_count; k++) {
+            rect_grow(&r, &has, sw->flights[k].rect.min);
+            rect_grow(&r, &has, sw->flights[k].rect.max);
+        }
+        for (int k = 0; k < sw->landing_count; k++) {
+            rect_grow(&r, &has, sw->landings[k].rect.min);
+            rect_grow(&r, &has, sw->landings[k].rect.max);
         }
     }
     if (level->player_present) {
@@ -1474,253 +1482,817 @@ bool level_stair_flight_entry_at(const Level* level, Vec2 p) {
     return false;
 }
 
-bool level_connector_valid(int low_floor, int high_floor, const Vec2* pts,
-                           int pt_count, float width, float switch_t) {
-    if (low_floor < 0 || low_floor >= LEVEL_MAX_FLOORS) return false;
-    if (high_floor < 0 || high_floor >= LEVEL_MAX_FLOORS) return false;
-    if (low_floor >= high_floor) return false;
-    if (!pts || pt_count < 2 || pt_count > CONNECTOR_MAX_POINTS) return false;
-    if (!isfinite(width) || width < CONNECTOR_MIN_WIDTH) return false;
-    if (!isfinite(switch_t) || switch_t < 0.05f || switch_t > 0.95f) {
-        return false;
-    }
-    float total = 0.0f;
-    for (int i = 0; i < pt_count; i++) {
-        if (!isfinite(pts[i].x) || !isfinite(pts[i].y)) return false;
-        if (i > 0) total += v2_dist(pts[i - 1], pts[i]);
-    }
-    return total >= 4.0f;
+/* ---- 3D stairwells --------------------------------------------------- */
+
+static bool stairwell_rect_ok(Rect r) {
+    return isfinite(r.min.x) && isfinite(r.min.y) && isfinite(r.max.x) &&
+           isfinite(r.max.y) && r.max.x >= r.min.x && r.max.y >= r.min.y;
 }
 
-int level_add_connector(Level* level, int low_floor, int high_floor,
-                        const Vec2* pts, int pt_count, float width,
-                        float switch_t) {
-    if (!level || level->connector_count >= LEVEL_MAX_CONNECTORS) return -1;
-    if (!level_connector_valid(low_floor, high_floor, pts, pt_count, width,
-                               switch_t)) {
-        return -1;
+static float rect_width(Rect r) {
+    return r.max.x - r.min.x;
+}
+
+static float rect_height(Rect r) {
+    return r.max.y - r.min.y;
+}
+
+Vec2 stairwell_flight_dir_vec(StairClimbDir dir) {
+    switch (dir) {
+        case STAIR_CLIMB_NORTH: return v2(0.0f, -1.0f);
+        case STAIR_CLIMB_EAST: return v2(1.0f, 0.0f);
+        case STAIR_CLIMB_SOUTH: return v2(0.0f, 1.0f);
+        case STAIR_CLIMB_WEST:
+        default: return v2(-1.0f, 0.0f);
     }
-    int idx = level->connector_count++;
-    StairConnector* c = &level->connectors[idx];
-    memset(c, 0, sizeof *c);
-    c->low_floor = low_floor;
-    c->high_floor = high_floor;
-    c->pt_count = pt_count;
-    for (int i = 0; i < pt_count; i++) c->pts[i] = pts[i];
-    c->width = width;
-    c->switch_t = switch_t;
-    c->locked = false;
+}
+
+bool stairwell_flight_is_horizontal(StairClimbDir dir) {
+    return dir == STAIR_CLIMB_EAST || dir == STAIR_CLIMB_WEST;
+}
+
+Vec3 stairwell_flight_low_center(const StairwellFlight* fl) {
+    Rect r = fl->rect;
+    if (stairwell_flight_is_horizontal(fl->dir)) {
+        float y = (r.min.y + r.max.y) * 0.5f;
+        float x = fl->dir == STAIR_CLIMB_EAST ? r.min.x : r.max.x;
+        return v3(x, y, fl->z_low);
+    }
+    float x = (r.min.x + r.max.x) * 0.5f;
+    float y = fl->dir == STAIR_CLIMB_NORTH ? r.max.y : r.min.y;
+    return v3(x, y, fl->z_low);
+}
+
+Vec3 stairwell_flight_high_center(const StairwellFlight* fl) {
+    Rect r = fl->rect;
+    if (stairwell_flight_is_horizontal(fl->dir)) {
+        float y = (r.min.y + r.max.y) * 0.5f;
+        float x = fl->dir == STAIR_CLIMB_EAST ? r.max.x : r.min.x;
+        return v3(x, y, fl->z_high);
+    }
+    float x = (r.min.x + r.max.x) * 0.5f;
+    float y = fl->dir == STAIR_CLIMB_NORTH ? r.min.y : r.max.y;
+    return v3(x, y, fl->z_high);
+}
+
+float stairwell_flight_elevation(const StairwellFlight* fl, Vec2 p,
+                                 float* out_u) {
+    Rect r = fl->rect;
+    float u = 0.0f;
+    if (stairwell_flight_is_horizontal(fl->dir)) {
+        float run = r.max.x - r.min.x;
+        if (run > 1e-5f) {
+            u = fl->dir == STAIR_CLIMB_EAST ? (p.x - r.min.x) / run
+                                           : (r.max.x - p.x) / run;
+        }
+    } else {
+        float run = r.max.y - r.min.y;
+        if (run > 1e-5f) {
+            u = fl->dir == STAIR_CLIMB_NORTH ? (r.max.y - p.y) / run
+                                            : (p.y - r.min.y) / run;
+        }
+    }
+    u = clampf(u, 0.0f, 1.0f);
+    if (out_u) *out_u = u;
+    return fl->z_low + u * (fl->z_high - fl->z_low);
+}
+
+Vec3 stairwell_mouth_point(const Stairwell* sw, bool high_end, float outset) {
+    if (!sw || sw->flight_count <= 0) return v3(0.0f, 0.0f, 0.0f);
+    const StairwellFlight* fl =
+        high_end ? &sw->flights[sw->flight_count - 1] : &sw->flights[0];
+    Vec3 center = high_end ? stairwell_flight_high_center(fl)
+                           : stairwell_flight_low_center(fl);
+    Vec2 dir = stairwell_flight_dir_vec(fl->dir);
+    float sign = high_end ? 1.0f : -1.0f;
+    center.x += dir.x * outset * sign;
+    center.y += dir.y * outset * sign;
+    return center;
+}
+
+bool level_stairwell_valid(const Stairwell* sw) {
+    if (!sw) return false;
+    if (sw->low_floor < 0 || sw->low_floor >= LEVEL_MAX_FLOORS) return false;
+    if (sw->high_floor < 0 || sw->high_floor >= LEVEL_MAX_FLOORS) return false;
+    if (sw->low_floor >= sw->high_floor) return false;
+    if (sw->flight_count < 1 || sw->flight_count > STAIRWELL_MAX_FLIGHTS) {
+        return false;
+    }
+    if (sw->landing_count != sw->flight_count - 1) return false;
+    if (sw->landing_count < 0 || sw->landing_count > STAIRWELL_MAX_LANDINGS) {
+        return false;
+    }
+    if (sw->preset < STAIRWELL_STRAIGHT || sw->preset > STAIRWELL_CUSTOM) {
+        return false;
+    }
+    if (sw->fade < 0 || sw->fade >= STAIR_FADE_COUNT) return false;
+    if (!isfinite(sw->min_alpha) || !isfinite(sw->max_alpha) ||
+        sw->min_alpha < 0.0f || sw->min_alpha > 1.0f ||
+        sw->max_alpha < 0.0f || sw->max_alpha > 1.0f ||
+        sw->min_alpha > sw->max_alpha) {
+        return false;
+    }
+    for (int k = 0; k < sw->flight_count; k++) {
+        const StairwellFlight* fl = &sw->flights[k];
+        if (!stairwell_rect_ok(fl->rect)) return false;
+        if (fl->dir < STAIR_CLIMB_NORTH || fl->dir > STAIR_CLIMB_WEST) {
+            return false;
+        }
+        if (fl->steps < STAIR_MIN_STEPS || fl->steps > STAIR_MAX_STEPS) {
+            return false;
+        }
+        bool horizontal = stairwell_flight_is_horizontal(fl->dir);
+        float cross = horizontal ? rect_height(fl->rect) : rect_width(fl->rect);
+        float run = horizontal ? rect_width(fl->rect) : rect_height(fl->rect);
+        if (cross < STAIRWELL_MIN_WIDTH - 1e-3f) return false;
+        if (run < STAIRWELL_MIN_RUN - 1e-3f) return false;
+        if (!isfinite(fl->z_low) || !isfinite(fl->z_high)) return false;
+        if (!(fl->z_low < fl->z_high)) return false;
+    }
+    for (int k = 0; k < sw->landing_count; k++) {
+        const StairwellLanding* ld = &sw->landings[k];
+        if (!stairwell_rect_ok(ld->rect)) return false;
+        if (rect_width(ld->rect) < STAIRWELL_MIN_WIDTH - 1e-3f) return false;
+        if (rect_height(ld->rect) < STAIRWELL_MIN_WIDTH - 1e-3f) return false;
+        if (!isfinite(ld->z)) return false;
+        if (fabsf(sw->flights[k].z_high - ld->z) >= 0.001f) return false;
+        if (fabsf(sw->flights[k + 1].z_low - ld->z) >= 0.001f) return false;
+    }
+    if (fabsf(sw->flights[0].z_low - (float)sw->low_floor) >= 0.001f) {
+        return false;
+    }
+    if (fabsf(sw->flights[sw->flight_count - 1].z_high -
+              (float)sw->high_floor) >= 0.001f) {
+        return false;
+    }
+    /* The connected chain must climb monotonically even when a custom record
+       was dragged into an odd shape. */
+    float prev = sw->flights[0].z_high;
+    for (int k = 1; k < sw->flight_count; k++) {
+        if (!(sw->flights[k].z_low < sw->flights[k].z_high)) return false;
+        if (fabsf(sw->flights[k].z_low - prev) >= 0.001f) return false;
+        prev = sw->flights[k].z_high;
+    }
+    return true;
+}
+
+int level_add_stairwell(Level* level, const Stairwell* sw) {
+    if (!level || level->stairwell_count >= LEVEL_MAX_STAIRWELLS) return -1;
+    if (!level_stairwell_valid(sw)) return -1;
+    int idx = level->stairwell_count++;
+    level->stairwells[idx] = *sw;
+    level->stairwells[idx].locked = false;
     return idx;
 }
 
-bool level_set_connector(Level* level, int index, int low_floor,
-                         int high_floor, const Vec2* pts, int pt_count,
-                         float width, float switch_t) {
-    if (!level || index < 0 || index >= level->connector_count) return false;
-    if (!level_connector_valid(low_floor, high_floor, pts, pt_count, width,
-                               switch_t)) {
-        return false;
-    }
-    bool locked = level->connectors[index].locked;
-    StairConnector* c = &level->connectors[index];
-    memset(c, 0, sizeof *c);
-    c->low_floor = low_floor;
-    c->high_floor = high_floor;
-    c->pt_count = pt_count;
-    for (int i = 0; i < pt_count; i++) c->pts[i] = pts[i];
-    c->width = width;
-    c->switch_t = switch_t;
-    c->locked = locked;
+bool level_set_stairwell(Level* level, int index, const Stairwell* sw) {
+    if (!level || index < 0 || index >= level->stairwell_count) return false;
+    if (!level_stairwell_valid(sw)) return false;
+    bool locked = level->stairwells[index].locked;
+    level->stairwells[index] = *sw;
+    level->stairwells[index].locked = locked;
     return true;
 }
 
-bool level_move_connector(Level* level, int index, Vec2 delta) {
-    if (!level || index < 0 || index >= level->connector_count) return false;
+bool level_move_stairwell(Level* level, int index, Vec2 delta) {
+    if (!level || index < 0 || index >= level->stairwell_count) return false;
     if (!isfinite(delta.x) || !isfinite(delta.y)) return false;
-    StairConnector next = level->connectors[index];
-    for (int i = 0; i < next.pt_count; i++) {
-        next.pts[i] = v2_add(next.pts[i], delta);
+    Stairwell next = level->stairwells[index];
+    for (int k = 0; k < next.flight_count; k++) {
+        next.flights[k].rect.min = v2_add(next.flights[k].rect.min, delta);
+        next.flights[k].rect.max = v2_add(next.flights[k].rect.max, delta);
     }
-    if (!level_connector_valid(next.low_floor, next.high_floor, next.pts,
-                               next.pt_count, next.width, next.switch_t)) {
+    for (int k = 0; k < next.landing_count; k++) {
+        next.landings[k].rect.min = v2_add(next.landings[k].rect.min, delta);
+        next.landings[k].rect.max = v2_add(next.landings[k].rect.max, delta);
+    }
+    if (!level_stairwell_valid(&next)) return false;
+    level->stairwells[index] = next;
+    return true;
+}
+
+bool level_delete_stairwell(Level* level, int index) {
+    if (!level || index < 0 || index >= level->stairwell_count) return false;
+    memmove(&level->stairwells[index], &level->stairwells[index + 1],
+            (size_t)(level->stairwell_count - index - 1) * sizeof(Stairwell));
+    level->stairwell_count--;
+    return true;
+}
+
+/* Map local (u along the climb, v along the right-hand cross axis) to a world
+   rect. u grows from the low boundary to the high boundary. */
+static Rect stairwell_local_rect(Rect b, StairClimbDir dir, float u0, float u1,
+                                 float v0, float v1) {
+    Rect r;
+    switch (dir) {
+        case STAIR_CLIMB_NORTH:
+            r = (Rect){ { b.min.x + v0, b.max.y - u1 },
+                        { b.min.x + v1, b.max.y - u0 } };
+            break;
+        case STAIR_CLIMB_SOUTH:
+            r = (Rect){ { b.max.x - v1, b.min.y + u0 },
+                        { b.max.x - v0, b.min.y + u1 } };
+            break;
+        case STAIR_CLIMB_EAST:
+            r = (Rect){ { b.min.x + u0, b.min.y + v0 },
+                        { b.min.x + u1, b.min.y + v1 } };
+            break;
+        case STAIR_CLIMB_WEST:
+        default:
+            r = (Rect){ { b.max.x - u1, b.max.y - v1 },
+                        { b.max.x - u0, b.max.y - v0 } };
+            break;
+    }
+    if (r.min.x > r.max.x) {
+        float t = r.min.x;
+        r.min.x = r.max.x;
+        r.max.x = t;
+    }
+    if (r.min.y > r.max.y) {
+        float t = r.min.y;
+        r.min.y = r.max.y;
+        r.max.y = t;
+    }
+    return r;
+}
+
+static int stairwell_steps(int steps) {
+    return clamp_steps(steps);
+}
+
+static void stairwell_fill_meta(Stairwell* out, StairwellPreset preset,
+                                int low_floor, int high_floor, StairFade fade,
+                                float min_alpha, float max_alpha) {
+    memset(out, 0, sizeof *out);
+    out->preset = preset;
+    out->low_floor = low_floor;
+    out->high_floor = high_floor;
+    out->fade = fade;
+    out->min_alpha = clampf(min_alpha, 0.0f, 1.0f);
+    out->max_alpha = clampf(max_alpha, 0.0f, 1.0f);
+    if (out->min_alpha > out->max_alpha) {
+        float t = out->min_alpha;
+        out->min_alpha = out->max_alpha;
+        out->max_alpha = t;
+    }
+    out->locked = false;
+}
+
+bool stairwell_build_preset(StairwellPreset preset, Rect bounds,
+                            StairClimbDir dir, bool turn_right,
+                            int low_floor, int high_floor,
+                            int steps_per_flight, float landing_depth,
+                            StairFade fade, float min_alpha, float max_alpha,
+                            Stairwell* out) {
+    if (!out || !stairwell_rect_ok(bounds)) return false;
+    if (low_floor < 0 || high_floor >= LEVEL_MAX_FLOORS ||
+        low_floor >= high_floor) {
         return false;
     }
-    level->connectors[index] = next;
-    return true;
+    if (dir < STAIR_CLIMB_NORTH || dir > STAIR_CLIMB_WEST) return false;
+    if (!isfinite(landing_depth)) return false;
+    stairwell_fill_meta(out, preset, low_floor, high_floor, fade, min_alpha,
+                        max_alpha);
+    int steps = stairwell_steps(steps_per_flight);
+    bool horizontal = stairwell_flight_is_horizontal(dir);
+    float L = horizontal ? rect_width(bounds) : rect_height(bounds);
+    float W = horizontal ? rect_height(bounds) : rect_width(bounds);
+    if (L < STAIRWELL_MIN_RUN || W < STAIRWELL_MIN_WIDTH) return false;
+
+    if (preset == STAIRWELL_STRAIGHT) {
+        out->flight_count = 1;
+        out->landing_count = 0;
+        out->flights[0] = (StairwellFlight){ bounds, dir, steps,
+                                             (float)low_floor,
+                                             (float)high_floor };
+        return level_stairwell_valid(out);
+    }
+
+    if (preset == STAIRWELL_L_TURN) {
+        float w = fminf(landing_depth, fminf(L, W) * 0.45f);
+        if (w < STAIRWELL_MIN_WIDTH) w = STAIRWELL_MIN_WIDTH;
+        if (w > W - STAIRWELL_MIN_WIDTH) w = W - STAIRWELL_MIN_WIDTH;
+        if (w < STAIRWELL_MIN_WIDTH) return false;
+        float mid = 0.5f * ((float)low_floor + (float)high_floor);
+        StairClimbDir turned = turn_right ? (StairClimbDir)((dir + 1) % 4)
+                                          : (StairClimbDir)((dir + 3) % 4);
+        out->flight_count = 2;
+        out->landing_count = 1;
+        if (turn_right) {
+            out->flights[0] = (StairwellFlight){
+                stairwell_local_rect(bounds, dir, 0.0f, L - w, 0.0f, W - w),
+                dir, steps, (float)low_floor, mid };
+            out->landings[0] =
+                (StairwellLanding){ stairwell_local_rect(bounds, dir, L - w, L,
+                                                         0.0f, w),
+                                    mid };
+            out->flights[1] = (StairwellFlight){
+                stairwell_local_rect(bounds, dir, L - w, L, w, W), turned,
+                steps, mid, (float)high_floor };
+        } else {
+            out->flights[0] = (StairwellFlight){
+                stairwell_local_rect(bounds, dir, 0.0f, L - w, w, W), dir,
+                steps, (float)low_floor, mid };
+            out->landings[0] =
+                (StairwellLanding){ stairwell_local_rect(bounds, dir, L - w, L,
+                                                         W - w, W),
+                                    mid };
+            out->flights[1] = (StairwellFlight){
+                stairwell_local_rect(bounds, dir, L - w, L, 0.0f, W - w),
+                turned, steps, mid, (float)high_floor };
+        }
+        return level_stairwell_valid(out);
+    }
+
+    if (preset == STAIRWELL_U_TURN) {
+        float ld = fminf(landing_depth, L * 0.45f);
+        if (ld < STAIRWELL_MIN_WIDTH) ld = STAIRWELL_MIN_WIDTH;
+        if (ld > L - STAIRWELL_MIN_RUN) ld = L - STAIRWELL_MIN_RUN;
+        if (ld < STAIRWELL_MIN_WIDTH) return false;
+        float half = W * 0.5f;
+        if (half < STAIRWELL_MIN_WIDTH) return false;
+        float mid = 0.5f * ((float)low_floor + (float)high_floor);
+        StairClimbDir back = (StairClimbDir)((dir + 2) % 4);
+        out->flight_count = 2;
+        out->landing_count = 1;
+        if (turn_right) {
+            out->flights[0] = (StairwellFlight){
+                stairwell_local_rect(bounds, dir, 0.0f, L - ld, 0.0f, half),
+                dir, steps, (float)low_floor, mid };
+            out->landings[0] = (StairwellLanding){
+                stairwell_local_rect(bounds, dir, L - ld, L, 0.0f, W), mid };
+            out->flights[1] = (StairwellFlight){
+                stairwell_local_rect(bounds, dir, 0.0f, L - ld, half, W),
+                back, steps, mid, (float)high_floor };
+        } else {
+            out->flights[0] = (StairwellFlight){
+                stairwell_local_rect(bounds, dir, 0.0f, L - ld, half, W),
+                dir, steps, (float)low_floor, mid };
+            out->landings[0] = (StairwellLanding){
+                stairwell_local_rect(bounds, dir, L - ld, L, 0.0f, W), mid };
+            out->flights[1] = (StairwellFlight){
+                stairwell_local_rect(bounds, dir, 0.0f, L - ld, 0.0f, half),
+                back, steps, mid, (float)high_floor };
+        }
+        return level_stairwell_valid(out);
+    }
+
+    return false;
 }
 
-bool level_move_connector_point(Level* level, int index, int pt_index,
-                                Vec2 pos) {
-    if (!level || index < 0 || index >= level->connector_count) return false;
-    StairConnector next = level->connectors[index];
-    if (pt_index < 0 || pt_index >= next.pt_count) return false;
-    next.pts[pt_index] = pos;
-    if (!level_connector_valid(next.low_floor, next.high_floor, next.pts,
-                               next.pt_count, next.width, next.switch_t)) {
+static void stairwell_flight_exit_edge(const StairwellFlight* fl, Vec2* a,
+                                       Vec2* b) {
+    Rect r = fl->rect;
+    if (stairwell_flight_is_horizontal(fl->dir)) {
+        float x = fl->dir == STAIR_CLIMB_EAST ? r.max.x : r.min.x;
+        *a = v2(x, r.min.y);
+        *b = v2(x, r.max.y);
+    } else {
+        float y = fl->dir == STAIR_CLIMB_NORTH ? r.min.y : r.max.y;
+        *a = v2(r.min.x, y);
+        *b = v2(r.max.x, y);
+    }
+}
+
+static void stairwell_flight_entry_edge(const StairwellFlight* fl, Vec2* a,
+                                        Vec2* b) {
+    Rect r = fl->rect;
+    if (stairwell_flight_is_horizontal(fl->dir)) {
+        float x = fl->dir == STAIR_CLIMB_EAST ? r.min.x : r.max.x;
+        *a = v2(x, r.min.y);
+        *b = v2(x, r.max.y);
+    } else {
+        float y = fl->dir == STAIR_CLIMB_NORTH ? r.max.y : r.min.y;
+        *a = v2(r.min.x, y);
+        *b = v2(r.max.x, y);
+    }
+}
+
+bool stairwell_build_chain(const Rect* flight_rects,
+                           const StairClimbDir* flight_dirs,
+                           const int* flight_steps, int flight_count,
+                           int low_floor, int high_floor, StairFade fade,
+                           float min_alpha, float max_alpha, Stairwell* out) {
+    if (!out || !flight_rects || !flight_dirs || !flight_steps) return false;
+    if (flight_count < 1 || flight_count > STAIRWELL_MAX_FLIGHTS) return false;
+    if (low_floor < 0 || high_floor >= LEVEL_MAX_FLOORS ||
+        low_floor >= high_floor) {
         return false;
     }
-    level->connectors[index] = next;
-    return true;
+    stairwell_fill_meta(out, STAIRWELL_CUSTOM, low_floor, high_floor, fade,
+                        min_alpha, max_alpha);
+    out->flight_count = flight_count;
+    out->landing_count = flight_count - 1;
+    for (int k = 0; k < flight_count; k++) {
+        if (!stairwell_rect_ok(flight_rects[k])) return false;
+        if (flight_dirs[k] < STAIR_CLIMB_NORTH ||
+            flight_dirs[k] > STAIR_CLIMB_WEST) {
+            return false;
+        }
+        float z0 = (float)low_floor +
+                   ((float)high_floor - (float)low_floor) *
+                       ((float)k / (float)flight_count);
+        float z1 = (float)low_floor +
+                   ((float)high_floor - (float)low_floor) *
+                       ((float)(k + 1) / (float)flight_count);
+        out->flights[k] = (StairwellFlight){ flight_rects[k], flight_dirs[k],
+                                             stairwell_steps(flight_steps[k]),
+                                             z0, z1 };
+    }
+    for (int k = 0; k + 1 < flight_count; k++) {
+        Vec2 ea, eb, na, nb;
+        stairwell_flight_exit_edge(&out->flights[k], &ea, &eb);
+        stairwell_flight_entry_edge(&out->flights[k + 1], &na, &nb);
+        Rect r = rect_from_points(ea, eb);
+        Rect rn = rect_from_points(na, nb);
+        r.min.x = fminf(r.min.x, rn.min.x);
+        r.min.y = fminf(r.min.y, rn.min.y);
+        r.max.x = fmaxf(r.max.x, rn.max.x);
+        r.max.y = fmaxf(r.max.y, rn.max.y);
+        bool horizontal_exit = stairwell_flight_is_horizontal(
+            out->flights[k].dir);
+        /* Collinear edges (a split straight flight or a parallel
+           U-switchback) leave a zero-depth sliver. Push it outward along the
+           climb direction so the turn has somewhere to happen. */
+        float pad = 16.0f;
+        if (horizontal_exit) {
+            if (rect_width(r) < STAIRWELL_MIN_WIDTH) {
+                if (out->flights[k].dir == STAIR_CLIMB_EAST) {
+                    r.max.x += pad;
+                } else {
+                    r.min.x -= pad;
+                }
+            }
+        } else {
+            if (rect_height(r) < STAIRWELL_MIN_WIDTH) {
+                if (out->flights[k].dir == STAIR_CLIMB_NORTH) {
+                    r.min.y -= pad;
+                } else {
+                    r.max.y += pad;
+                }
+            }
+        }
+        if (rect_width(r) < STAIRWELL_MIN_WIDTH) {
+            float c = 0.5f * (r.min.x + r.max.x);
+            r.min.x = c - STAIRWELL_MIN_WIDTH * 0.5f;
+            r.max.x = c + STAIRWELL_MIN_WIDTH * 0.5f;
+        }
+        if (rect_height(r) < STAIRWELL_MIN_WIDTH) {
+            float c = 0.5f * (r.min.y + r.max.y);
+            r.min.y = c - STAIRWELL_MIN_WIDTH * 0.5f;
+            r.max.y = c + STAIRWELL_MIN_WIDTH * 0.5f;
+        }
+        out->landings[k] = (StairwellLanding){ r, out->flights[k + 1].z_low };
+    }
+    return level_stairwell_valid(out);
 }
 
-bool level_delete_connector(Level* level, int index) {
-    if (!level || index < 0 || index >= level->connector_count) return false;
-    memmove(&level->connectors[index], &level->connectors[index + 1],
-            (size_t)(level->connector_count - index - 1) *
-                sizeof(StairConnector));
-    level->connector_count--;
-    return true;
+void stairwell_flip_direction(Stairwell* sw) {
+    if (!sw || sw->flight_count < 1) return;
+    int n = sw->flight_count;
+    StairwellFlight flights[STAIRWELL_MAX_FLIGHTS];
+    StairwellLanding landings[STAIRWELL_MAX_LANDINGS];
+    float sum = (float)sw->low_floor + (float)sw->high_floor;
+    for (int k = 0; k < n; k++) {
+        StairwellFlight f = sw->flights[n - 1 - k];
+        f.dir = (StairClimbDir)((f.dir + 2) % 4);
+        float lo = sum - f.z_high;
+        float hi = sum - f.z_low;
+        f.z_low = lo;
+        f.z_high = hi;
+        flights[k] = f;
+    }
+    for (int k = 0; k < sw->landing_count; k++) {
+        StairwellLanding ld = sw->landings[sw->landing_count - 1 - k];
+        ld.z = sum - ld.z;
+        landings[k] = ld;
+    }
+    memcpy(sw->flights, flights, sizeof flights);
+    memcpy(sw->landings, landings, sizeof landings);
 }
 
-float connector_length(const StairConnector* c) {
-    if (!c || c->pt_count < 2) return 0.0f;
+void stairwell_mirror_turn(Stairwell* sw) {
+    if (!sw || sw->flight_count < 1) return;
+    bool main_horizontal = stairwell_flight_is_horizontal(sw->flights[0].dir);
+    Rect b = sw->flights[0].rect;
+    for (int k = 1; k < sw->flight_count; k++) {
+        b.min.x = fminf(b.min.x, sw->flights[k].rect.min.x);
+        b.min.y = fminf(b.min.y, sw->flights[k].rect.min.y);
+        b.max.x = fmaxf(b.max.x, sw->flights[k].rect.max.x);
+        b.max.y = fmaxf(b.max.y, sw->flights[k].rect.max.y);
+    }
+    for (int k = 0; k < sw->landing_count; k++) {
+        b.min.x = fminf(b.min.x, sw->landings[k].rect.min.x);
+        b.min.y = fminf(b.min.y, sw->landings[k].rect.min.y);
+        b.max.x = fmaxf(b.max.x, sw->landings[k].rect.max.x);
+        b.max.y = fmaxf(b.max.y, sw->landings[k].rect.max.y);
+    }
+    float cx = 0.5f * (b.min.x + b.max.x);
+    float cy = 0.5f * (b.min.y + b.max.y);
+    for (int k = 0; k < sw->flight_count; k++) {
+        StairwellFlight* fl = &sw->flights[k];
+        Rect* r = &fl->rect;
+        if (main_horizontal) {
+            float lo = 2.0f * cy - r->max.y;
+            float hi = 2.0f * cy - r->min.y;
+            r->min.y = lo;
+            r->max.y = hi;
+            if (fl->dir == STAIR_CLIMB_NORTH) {
+                fl->dir = STAIR_CLIMB_SOUTH;
+            } else if (fl->dir == STAIR_CLIMB_SOUTH) {
+                fl->dir = STAIR_CLIMB_NORTH;
+            }
+        } else {
+            float lo = 2.0f * cx - r->max.x;
+            float hi = 2.0f * cx - r->min.x;
+            r->min.x = lo;
+            r->max.x = hi;
+            if (fl->dir == STAIR_CLIMB_EAST) {
+                fl->dir = STAIR_CLIMB_WEST;
+            } else if (fl->dir == STAIR_CLIMB_WEST) {
+                fl->dir = STAIR_CLIMB_EAST;
+            }
+        }
+    }
+    for (int k = 0; k < sw->landing_count; k++) {
+        Rect* r = &sw->landings[k].rect;
+        if (main_horizontal) {
+            float lo = 2.0f * cy - r->max.y;
+            float hi = 2.0f * cy - r->min.y;
+            r->min.y = lo;
+            r->max.y = hi;
+        } else {
+            float lo = 2.0f * cx - r->max.x;
+            float hi = 2.0f * cx - r->min.x;
+            r->min.x = lo;
+            r->max.x = hi;
+        }
+    }
+}
+
+/* ---- 3D centerline ---------------------------------------------------- */
+
+static void cl_append(Vec3* pts, int* count, int max, Vec3 p) {
+    if (*count > 0) {
+        Vec3 last = pts[*count - 1];
+        if (v3_dist_2d(last, p) < 0.01f) return;
+    }
+    if (*count >= max) return;
+    pts[(*count)++] = p;
+}
+
+static Rect landing_inset(Rect r, float radius) {
+    float w = rect_width(r);
+    float h = rect_height(r);
+    float dx = fminf(radius, w * 0.5f);
+    float dy = fminf(radius, h * 0.5f);
+    return (Rect){ { r.min.x + dx, r.min.y + dy },
+                   { r.max.x - dx, r.max.y - dy } };
+}
+
+static Vec3 clamp_into_rect_3d(Rect r, Vec3 p) {
+    p.x = clampf(p.x, r.min.x, r.max.x);
+    p.y = clampf(p.y, r.min.y, r.max.y);
+    return p;
+}
+
+/* Quadratic Bezier corner rounding inside a landing. */
+static void cl_round_corner(Vec3 a, Vec3 c, Vec3 b, Rect inset, Vec3* pts,
+                            int* count, int max) {
+    float len_in = v3_dist_2d(a, c);
+    float len_out = v3_dist_2d(c, b);
+    if (len_in < 0.02f || len_out < 0.02f) {
+        cl_append(pts, count, max, c);
+        return;
+    }
+    float radius = fminf(8.0f, 0.45f * fminf(len_in, len_out));
+    if (radius < 0.05f) {
+        cl_append(pts, count, max, c);
+        return;
+    }
+    Vec3 p0 = v3_lerp(c, a, radius / len_in);
+    Vec3 p2 = v3_lerp(c, b, radius / len_out);
+    Vec3 ctrl = c;
+    for (int i = 0; i <= 6; i++) {
+        float t = (float)i / 6.0f;
+        float it = 1.0f - t;
+        Vec3 q;
+        q.x = it * it * p0.x + 2.0f * it * t * ctrl.x + t * t * p2.x;
+        q.y = it * it * p0.y + 2.0f * it * t * ctrl.y + t * t * p2.y;
+        q.z = c.z;
+        q = clamp_into_rect_3d(inset, q);
+        cl_append(pts, count, max, q);
+    }
+}
+
+int stairwell_centerline_3d(const Stairwell* sw, Vec3* out_pts, int max) {
+    if (!sw || !out_pts || max <= 0 || sw->flight_count < 1) return 0;
+    Vec3 raw[STAIRWELL_CENTERLINE_MAX];
+    int tag[STAIRWELL_CENTERLINE_MAX];
+    int n = 0;
+    Vec3 start = stairwell_flight_low_center(&sw->flights[0]);
+    cl_append(raw, &n, STAIRWELL_CENTERLINE_MAX, start);
+    if (n > 0) tag[0] = -1;
+
+    for (int k = 0; k < sw->flight_count; k++) {
+        int before = n;
+        Vec3 high = stairwell_flight_high_center(&sw->flights[k]);
+        cl_append(raw, &n, STAIRWELL_CENTERLINE_MAX, high);
+        for (int i = before; i < n; i++) tag[i] = -1;
+        if (k >= sw->landing_count) continue;
+        const StairwellLanding* ld = &sw->landings[k];
+        Rect inset = landing_inset(ld->rect, STAIRWELL_PLAYER_RADIUS);
+        Vec3 exit = stairwell_flight_high_center(&sw->flights[k]);
+        Vec3 entry = stairwell_flight_low_center(&sw->flights[k + 1]);
+        bool exit_h = stairwell_flight_is_horizontal(sw->flights[k].dir);
+        bool entry_h =
+            stairwell_flight_is_horizontal(sw->flights[k + 1].dir);
+        int turn_delta =
+            (sw->flights[k].dir - sw->flights[k + 1].dir + 4) % 4;
+        bool opposite = turn_delta == 2;
+        int added_start = n;
+        if (opposite) {
+            if (exit_h) {
+                float mid_x = clampf(0.5f * (ld->rect.min.x + ld->rect.max.x),
+                                     inset.min.x, inset.max.x);
+                Vec3 p1 = v3(mid_x, exit.y, ld->z);
+                Vec3 p2 = v3(mid_x, entry.y, ld->z);
+                cl_append(raw, &n, STAIRWELL_CENTERLINE_MAX, p1);
+                cl_append(raw, &n, STAIRWELL_CENTERLINE_MAX, p2);
+            } else {
+                float mid_y = clampf(0.5f * (ld->rect.min.y + ld->rect.max.y),
+                                     inset.min.y, inset.max.y);
+                Vec3 p1 = v3(exit.x, mid_y, ld->z);
+                Vec3 p2 = v3(entry.x, mid_y, ld->z);
+                cl_append(raw, &n, STAIRWELL_CENTERLINE_MAX, p1);
+                cl_append(raw, &n, STAIRWELL_CENTERLINE_MAX, p2);
+            }
+        } else if (!exit_h && entry_h) {
+            Vec3 corner = v3(exit.x, entry.y, ld->z);
+            corner = clamp_into_rect_3d(inset, corner);
+            cl_append(raw, &n, STAIRWELL_CENTERLINE_MAX, corner);
+        } else if (exit_h && !entry_h) {
+            Vec3 corner = v3(entry.x, exit.y, ld->z);
+            corner = clamp_into_rect_3d(inset, corner);
+            cl_append(raw, &n, STAIRWELL_CENTERLINE_MAX, corner);
+        } else {
+            Vec3 corner = v3(entry.x, entry.y, ld->z);
+            corner = clamp_into_rect_3d(inset, corner);
+            cl_append(raw, &n, STAIRWELL_CENTERLINE_MAX, corner);
+        }
+        for (int i = added_start; i < n; i++) tag[i] = k;
+        if (k + 1 < sw->flight_count) {
+            int before_entry = n;
+            cl_append(raw, &n, STAIRWELL_CENTERLINE_MAX, entry);
+            for (int i = before_entry; i < n; i++) tag[i] = -1;
+        }
+    }
+
+    if (n <= 0) return 0;
+    int out = 0;
+    for (int i = 0; i < n; i++) {
+        if (i > 0 && i + 1 < n && tag[i] >= 0) {
+            Rect inset = landing_inset(sw->landings[tag[i]].rect,
+                                       STAIRWELL_PLAYER_RADIUS);
+            cl_round_corner(raw[i - 1], raw[i], raw[i + 1], inset, out_pts,
+                            &out, max);
+        } else {
+            cl_append(out_pts, &out, max, raw[i]);
+        }
+    }
+    return out;
+}
+
+/* Cumulative 2D arc length of a centerline. Returns the total length. */
+static float centerline_lengths(const Vec3* pts, int count, float* cum,
+                                int max) {
     float total = 0.0f;
-    for (int i = 1; i < c->pt_count; i++) {
-        total += v2_dist(c->pts[i - 1], c->pts[i]);
+    if (count <= 0) return 0.0f;
+    if (cum && max > 0) cum[0] = 0.0f;
+    for (int i = 1; i < count; i++) {
+        total += v3_dist_2d(pts[i - 1], pts[i]);
+        if (cum && i < max) cum[i] = total;
     }
     return total;
 }
 
-Vec2 connector_point_at(const StairConnector* c, float t) {
-    if (!c || c->pt_count <= 0) return v2(0.0f, 0.0f);
-    if (c->pt_count == 1) return c->pts[0];
-    t = clampf(t, 0.0f, 1.0f);
-    float total = connector_length(c);
-    if (total <= 1e-5f) return c->pts[0];
-    float target = t * total;
-    float accum = 0.0f;
-    for (int i = 1; i < c->pt_count; i++) {
-        float seg = v2_dist(c->pts[i - 1], c->pts[i]);
-        if (accum + seg >= target || i == c->pt_count - 1) {
-            float local = seg > 1e-5f ? clampf((target - accum) / seg, 0.0f, 1.0f)
-                                      : 0.0f;
-            return v2_lerp(c->pts[i - 1], c->pts[i], local);
+static Vec3 centerline_point_at(const Vec3* pts, const float* cum, int count,
+                                float total, float s) {
+    if (count <= 0) return v3(0.0f, 0.0f, 0.0f);
+    if (count == 1 || total <= 1e-5f) return pts[0];
+    s = clampf(s, 0.0f, 1.0f);
+    float target = s * total;
+    for (int i = 1; i < count; i++) {
+        if (cum[i] >= target) {
+            float seg = cum[i] - cum[i - 1];
+            float t = seg > 1e-5f ? (target - cum[i - 1]) / seg : 0.0f;
+            return v3_lerp(pts[i - 1], pts[i], clampf(t, 0.0f, 1.0f));
         }
-        accum += seg;
     }
-    return c->pts[c->pt_count - 1];
+    return pts[count - 1];
 }
 
-float connector_project(const StairConnector* c, Vec2 p, float* out_dist) {
-    if (!c || c->pt_count < 2) {
-        if (out_dist) *out_dist = INFINITY;
-        return 0.0f;
-    }
-    float total = connector_length(c);
-    if (total <= 1e-5f) {
-        if (out_dist) *out_dist = v2_dist(p, c->pts[0]);
-        return 0.0f;
-    }
-    float best_dist = INFINITY;
-    float best_t = 0.0f;
-    float accum = 0.0f;
-    for (int i = 1; i < c->pt_count; i++) {
-        Vec2 a = c->pts[i - 1];
-        Vec2 b = c->pts[i];
-        float seg = v2_dist(a, b);
-        float lt = point_segment_t(p, a, b);
-        Vec2 on = segment_point(a, b, lt);
-        float d = v2_dist(p, on);
-        if (d < best_dist) {
-            best_dist = d;
-            best_t = (accum + lt * seg) / total;
+bool stairwell_query_point(const Stairwell* sw, Vec2 p, float ref_z,
+                           float z_tol, Vec3* out_pos, float* out_s,
+                           int* out_elem_kind, int* out_elem_idx) {
+    if (!sw) return false;
+    float best_diff = FLT_MAX;
+    float best_z = 0.0f;
+    int best_kind = -1;
+    int best_idx = -1;
+    for (int k = 0; k < sw->flight_count; k++) {
+        Rect r = sw->flights[k].rect;
+        r.min.x -= 0.5f;
+        r.min.y -= 0.5f;
+        r.max.x += 0.5f;
+        r.max.y += 0.5f;
+        if (!rect_contains(r, p)) continue;
+        float z = stairwell_flight_elevation(&sw->flights[k], p, NULL);
+        float diff = fabsf(z - ref_z);
+        if (diff <= z_tol && diff < best_diff) {
+            best_diff = diff;
+            best_z = z;
+            best_kind = 0;
+            best_idx = k;
         }
-        accum += seg;
     }
-    if (out_dist) *out_dist = best_dist;
-    return clampf(best_t, 0.0f, 1.0f);
-}
-
-int connector_floor_at(const StairConnector* c, float t) {
-    if (!c) return -1;
-    return t < c->switch_t ? c->low_floor : c->high_floor;
-}
-
-int connector_sample_range(const StairConnector* c, float t0, float t1,
-                           Vec2* out_pts, int* out_floors, float* out_t,
-                           int max) {
-    if (!c || c->pt_count < 2 || !out_pts || max <= 0) return 0;
-    t0 = clampf(t0, 0.0f, 1.0f);
-    t1 = clampf(t1, 0.0f, 1.0f);
-    float total = connector_length(c);
-    if (total <= 1e-5f) return 0;
-
-    float knots[CONNECTOR_MAX_POINTS];
-    knots[0] = 0.0f;
-    float accum = 0.0f;
-    for (int i = 1; i < c->pt_count; i++) {
-        accum += v2_dist(c->pts[i - 1], c->pts[i]);
-        knots[i] = accum / total;
+    for (int k = 0; k < sw->landing_count; k++) {
+        Rect r = sw->landings[k].rect;
+        r.min.x -= 0.5f;
+        r.min.y -= 0.5f;
+        r.max.x += 0.5f;
+        r.max.y += 0.5f;
+        if (!rect_contains(r, p)) continue;
+        float diff = fabsf(sw->landings[k].z - ref_z);
+        if (diff <= z_tol && diff < best_diff) {
+            best_diff = diff;
+            best_z = sw->landings[k].z;
+            best_kind = 1;
+            best_idx = k;
+        }
     }
-    knots[c->pt_count - 1] = 1.0f;
+    if (best_kind < 0) return false;
 
-    float ts[CONNECTOR_MAX_POINTS + 4];
-    int tn = 0;
-    bool up = t1 >= t0;
-    ts[tn++] = t0;
-    if (up) {
-        for (int i = 0; i < c->pt_count; i++) {
-            if (knots[i] > t0 + 1e-4f && knots[i] < t1 - 1e-4f) {
-                ts[tn++] = knots[i];
+    Vec3 cl[STAIRWELL_CENTERLINE_MAX];
+    int cn = stairwell_centerline_3d(sw, cl, STAIRWELL_CENTERLINE_MAX);
+    float cum[STAIRWELL_CENTERLINE_MAX];
+    float total = centerline_lengths(cl, cn, cum, STAIRWELL_CENTERLINE_MAX);
+    float s = 0.0f;
+    if (cn >= 2 && total > 1e-5f) {
+        float best_dist = FLT_MAX;
+        for (int i = 1; i < cn; i++) {
+            float seg = v3_dist_2d(cl[i - 1], cl[i]);
+            float t = point_segment_t(p, v3_xy(cl[i - 1]), v3_xy(cl[i]));
+            Vec3 on = v3_lerp(cl[i - 1], cl[i], t);
+            float d = v2_dist(p, v3_xy(on));
+            if (d < best_dist) {
+                best_dist = d;
+                s = (cum[i - 1] + t * seg) / total;
             }
+        }
+    }
+    if (out_pos) *out_pos = v3(p.x, p.y, best_z);
+    if (out_s) *out_s = clampf(s, 0.0f, 1.0f);
+    if (out_elem_kind) *out_elem_kind = best_kind;
+    if (out_elem_idx) *out_elem_idx = best_idx;
+    return true;
+}
+
+int stairwell_sample_range_3d(const Stairwell* sw, float s0, float s1,
+                              Vec3* out_pts, int max) {
+    if (!sw || !out_pts || max <= 0) return 0;
+    Vec3 cl[STAIRWELL_CENTERLINE_MAX];
+    int cn = stairwell_centerline_3d(sw, cl, STAIRWELL_CENTERLINE_MAX);
+    if (cn <= 0) return 0;
+    float cum[STAIRWELL_CENTERLINE_MAX];
+    float total = centerline_lengths(cl, cn, cum, STAIRWELL_CENTERLINE_MAX);
+    if (cn == 1 || total <= 1e-5f) {
+        out_pts[0] = cl[0];
+        return 1;
+    }
+    s0 = clampf(s0, 0.0f, 1.0f);
+    s1 = clampf(s1, 0.0f, 1.0f);
+    float k[STAIRWELL_CENTERLINE_MAX + 4];
+    int kn = 0;
+    k[kn++] = s0;
+    bool up = s1 >= s0;
+    if (up) {
+        for (int i = 0; i < cn; i++) {
+            float s = cum[i] / total;
+            if (s > s0 + 1e-4f && s < s1 - 1e-4f) k[kn++] = s;
         }
     } else {
-        for (int i = c->pt_count - 1; i >= 0; i--) {
-            if (knots[i] < t0 - 1e-4f && knots[i] > t1 + 1e-4f) {
-                ts[tn++] = knots[i];
-            }
+        for (int i = cn - 1; i >= 0; i--) {
+            float s = cum[i] / total;
+            if (s < s0 - 1e-4f && s > s1 + 1e-4f) k[kn++] = s;
         }
     }
-    if (fabsf(t1 - t0) > 1e-4f) ts[tn++] = t1;
-
-    float sw = c->switch_t;
-    bool crosses_up = up && t0 < sw - 1e-4f && t1 >= sw - 1e-4f;
-    bool crosses_down = !up && t0 >= sw - 1e-4f && t1 < sw - 1e-4f;
+    if (fabsf(s1 - s0) > 1e-4f) k[kn++] = s1;
     int n = 0;
-    bool emitted_switch = false;
-    for (int i = 0; i < tn && n < max; i++) {
-        float tv = ts[i];
-        if (crosses_up && !emitted_switch && tv >= sw - 1e-4f) {
-            Vec2 sp = connector_point_at(c, sw);
-            if (n < max) {
-                out_pts[n] = sp;
-                if (out_floors) out_floors[n] = c->low_floor;
-                if (out_t) out_t[n] = sw;
-                n++;
-            }
-            if (n < max) {
-                out_pts[n] = sp;
-                if (out_floors) out_floors[n] = c->high_floor;
-                if (out_t) out_t[n] = sw;
-                n++;
-            }
-            emitted_switch = true;
-            if (fabsf(tv - sw) <= 1e-4f) continue;
-        } else if (crosses_down && !emitted_switch && tv <= sw + 1e-4f) {
-            Vec2 sp = connector_point_at(c, sw);
-            if (n < max) {
-                out_pts[n] = sp;
-                if (out_floors) out_floors[n] = c->high_floor;
-                if (out_t) out_t[n] = sw;
-                n++;
-            }
-            if (n < max) {
-                out_pts[n] = sp;
-                if (out_floors) out_floors[n] = c->low_floor;
-                if (out_t) out_t[n] = sw;
-                n++;
-            }
-            emitted_switch = true;
-            if (fabsf(tv - sw) <= 1e-4f) continue;
-        }
-        int fl = tv < sw - 1e-4f ? c->low_floor : c->high_floor;
-        if (!emitted_switch && crosses_down && fabsf(tv - sw) <= 1e-4f) {
-            fl = c->high_floor;
-        }
-        out_pts[n] = connector_point_at(c, tv);
-        if (out_floors) out_floors[n] = fl;
-        if (out_t) out_t[n] = tv;
-        n++;
+    for (int i = 0; i < kn && n < max; i++) {
+        Vec3 p = centerline_point_at(cl, cum, cn, total, k[i]);
+        if (n > 0 && v3_dist_2d(out_pts[n - 1], p) < 0.01f) continue;
+        out_pts[n++] = p;
     }
     return n;
 }
@@ -1827,19 +2399,36 @@ bool level_save(const Level* level, const char* path, LevelError* err) {
                      s->entry.min.y, s->entry.max.x, s->entry.max.y, s->exit.x,
                      s->exit.y) >= 0;
     }
-    for (int i = 0; ok && i < level->connector_count; i++) {
-        const StairConnector* c = &level->connectors[i];
-        ok = fprintf(f, "stair_connector %d %d %.3f %.5f %d",
-                     c->low_floor, c->high_floor, c->width, c->switch_t,
-                     c->pt_count) >= 0;
-        for (int k = 0; ok && k < c->pt_count; k++) {
-            ok = fprintf(f, " %.3f %.3f", c->pts[k].x, c->pts[k].y) >= 0;
+    for (int i = 0; ok && i < level->stairwell_count; i++) {
+        const Stairwell* sw = &level->stairwells[i];
+        ok = fprintf(f, "stairwell %d %d %d %d %.3f %.3f %d", sw->low_floor,
+                     sw->high_floor, (int)sw->preset, (int)sw->fade,
+                     sw->min_alpha, sw->max_alpha, sw->flight_count) >= 0;
+        for (int k = 0; ok && k < sw->flight_count; k++) {
+            const StairwellFlight* fl = &sw->flights[k];
+            ok = fprintf(f, " %.3f %.3f %.3f %.3f %d %d %.3f %.3f",
+                         fl->rect.min.x, fl->rect.min.y, fl->rect.max.x,
+                         fl->rect.max.y, (int)fl->dir, fl->steps, fl->z_low,
+                         fl->z_high) >= 0;
+        }
+        for (int k = 0; ok && k < sw->landing_count; k++) {
+            const StairwellLanding* ld = &sw->landings[k];
+            ok = fprintf(f, " %.3f %.3f %.3f %.3f %.3f", ld->rect.min.x,
+                         ld->rect.min.y, ld->rect.max.x, ld->rect.max.y,
+                         ld->z) >= 0;
         }
         if (ok) ok = fprintf(f, "\n") >= 0;
     }
     if (ok && level->player_present) {
-        ok = fprintf(f, "player %.3f %.3f %.4f\n", level->player_pos.x,
-                     level->player_pos.y, level->player_heading) >= 0;
+        if (level->player_z_set &&
+            fabsf(level->player_z - roundf(level->player_z)) > 0.001f) {
+            ok = fprintf(f, "player %.3f %.3f %.4f %.4f\n",
+                         level->player_pos.x, level->player_pos.y,
+                         level->player_heading, level->player_z) >= 0;
+        } else {
+            ok = fprintf(f, "player %.3f %.3f %.4f\n", level->player_pos.x,
+                         level->player_pos.y, level->player_heading) >= 0;
+        }
     }
     if (ok && level->onion.image_present && level->onion.image_path[0]) {
         const OnionSkin* o = &level->onion;
@@ -2209,54 +2798,106 @@ bool level_load(Level* level, const char* path, LevelError* err) {
                                to_mid != 0, (StairFlightDir)dir, entry,
                                v2(ex, ey) };
         } else if (strcmp(tag, "stair_connector") == 0) {
-            int low_floor = 0, high_floor = 0, pt_count = 0;
-            float width = 0.0f, switch_t = 0.5f;
+            /* Legacy bidirectional connectors were replaced by procedural 3D
+               stairwells. Old files still load; the record is ignored. */
+            continue;
+        } else if (strcmp(tag, "stairwell") == 0) {
+            int low_floor = 0, high_floor = 0, preset = 0, fade = 0;
+            int flight_count = 0;
+            float min_alpha = 0.0f, max_alpha = 1.0f;
             if (version < 4) {
                 ok = fail_line(err, line_no,
-                               "stair_connector requires ink-level 4 or later");
+                               "stairwell requires ink-level 4 or later");
                 break;
             }
             if (!read_int(&save, &low_floor) || !read_int(&save, &high_floor) ||
-                !read_float(&save, &width) || !read_float(&save, &switch_t) ||
-                !read_int(&save, &pt_count) || pt_count < 2 ||
-                pt_count > CONNECTOR_MAX_POINTS) {
-                ok = fail_line(err, line_no, "malformed stair_connector record");
+                !read_int(&save, &preset) || !read_int(&save, &fade) ||
+                !read_float(&save, &min_alpha) ||
+                !read_float(&save, &max_alpha) ||
+                !read_int(&save, &flight_count) || flight_count < 1 ||
+                flight_count > STAIRWELL_MAX_FLIGHTS) {
+                ok = fail_line(err, line_no, "malformed stairwell record");
                 break;
             }
-            Vec2 pts[CONNECTOR_MAX_POINTS];
-            bool pts_ok = true;
-            for (int k = 0; k < pt_count; k++) {
-                if (!read_float(&save, &pts[k].x) ||
-                    !read_float(&save, &pts[k].y)) {
-                    pts_ok = false;
+            Stairwell sw;
+            memset(&sw, 0, sizeof sw);
+            sw.low_floor = low_floor;
+            sw.high_floor = high_floor;
+            sw.preset = (StairwellPreset)preset;
+            sw.fade = (StairFade)fade;
+            sw.min_alpha = min_alpha;
+            sw.max_alpha = max_alpha;
+            sw.flight_count = flight_count;
+            sw.landing_count = flight_count - 1;
+            bool fields_ok = true;
+            for (int k = 0; k < flight_count && fields_ok; k++) {
+                float x0, y0, x1, y1, z0, z1;
+                int dir = 0, steps = 0;
+                if (!read_float(&save, &x0) || !read_float(&save, &y0) ||
+                    !read_float(&save, &x1) || !read_float(&save, &y1) ||
+                    !read_int(&save, &dir) || !read_int(&save, &steps) ||
+                    !read_float(&save, &z0) || !read_float(&save, &z1)) {
+                    fields_ok = false;
                     break;
                 }
+                sw.flights[k] = (StairwellFlight){
+                    (Rect){ { x0, y0 }, { x1, y1 } }, (StairClimbDir)dir,
+                    steps, z0, z1 };
             }
-            if (!pts_ok || next_token(&save)) {
-                ok = fail_line(err, line_no, "malformed stair_connector record");
+            for (int k = 0; k < sw.landing_count && fields_ok; k++) {
+                float x0, y0, x1, y1, z;
+                if (!read_float(&save, &x0) || !read_float(&save, &y0) ||
+                    !read_float(&save, &x1) || !read_float(&save, &y1) ||
+                    !read_float(&save, &z)) {
+                    fields_ok = false;
+                    break;
+                }
+                sw.landings[k] = (StairwellLanding){
+                    (Rect){ { x0, y0 }, { x1, y1 } }, z };
+            }
+            if (!fields_ok || next_token(&save)) {
+                ok = fail_line(err, line_no, "malformed stairwell record");
                 break;
             }
-            if (!level_connector_valid(low_floor, high_floor, pts, pt_count,
-                                       width, switch_t)) {
-                ok = fail_line(err, line_no, "bad stair_connector record");
+            if (!level_stairwell_valid(&sw)) {
+                ok = fail_line(err, line_no, "bad stairwell record");
                 break;
             }
-            if (level_add_connector(&tmp, low_floor, high_floor, pts, pt_count,
-                                    width, switch_t) < 0) {
-                ok = fail_line(err, line_no, "too many stair connectors");
+            if (level_add_stairwell(&tmp, &sw) < 0) {
+                ok = fail_line(err, line_no, "too many stairwells");
                 break;
             }
         } else if (strcmp(tag, "player") == 0) {
             float x = 0, y = 0, heading = 0;
+            float z = 0.0f;
+            bool z_set = false;
             if (!read_float(&save, &x) || !read_float(&save, &y) ||
-                !read_float(&save, &heading) || next_token(&save) ||
-                !isfinite(x) || !isfinite(y) || !isfinite(heading)) {
+                !read_float(&save, &heading)) {
+                ok = fail_line(err, line_no, "malformed player record");
+                break;
+            }
+            char* extra = next_token(&save);
+            if (extra) {
+                if (!parse_float(extra, &z)) {
+                    ok = fail_line(err, line_no, "malformed player record");
+                    break;
+                }
+                z_set = true;
+                if (next_token(&save)) {
+                    ok = fail_line(err, line_no, "malformed player record");
+                    break;
+                }
+            }
+            if (!isfinite(x) || !isfinite(y) || !isfinite(heading) ||
+                !isfinite(z)) {
                 ok = fail_line(err, line_no, "malformed player record");
                 break;
             }
             tmp.player_present = true;
             tmp.player_pos = v2(x, y);
             tmp.player_heading = heading;
+            tmp.player_z = z_set ? z : 0.0f;
+            tmp.player_z_set = z_set;
         } else if (strcmp(tag, "onion_image") == 0) {
             int show = 0;
             float alpha = 0, scale = 1;

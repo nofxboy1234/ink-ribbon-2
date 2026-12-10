@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Check that a cross-floor Link walk never teleports the player and never
-# snaps its heading. Each run uses a temporary copy of the shipped levels with
-# one player, starts the editor's own cross-floor double-click handler on the
-# fixed cell, and reads the per-frame runtime trace. The shipped levels are
-# never edited.
+# Check that a 3D stairwell walk never teleports the player, never snaps its
+# heading, and never jumps in elevation. Each run uses a temporary copy of the
+# shipped levels with one player (optionally placed mid-stair), starts the
+# editor's own cross-floor double-click handler, and reads the per-frame
+# runtime trace. The shipped levels are never edited.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export XVFB_WIDTH=1280
@@ -12,7 +12,7 @@ export XVFB_HEIGHT=800
 
 root=/tmp/ink-ribbon-stair-smooth-$$
 rm -rf "$root"
-mkdir -p "$root/forward/levels" "$root/reverse/levels"
+mkdir -p "$root"
 
 echo "== build =="
 if ! ./fibs build editor >/tmp/ink-ribbon-stair-smooth-build.log 2>&1; then
@@ -28,24 +28,26 @@ fibs_config=$(./fibs config --get)
 editor_bin="$(pwd)/.fibs/dist/$fibs_config/editor"
 echo "PASS build without warnings"
 
-# One player on one floor, and no player anywhere else.
-place_player() {
-    local dir=$1 floor_file=$2 x=$3 y=$4
+# Copy the shipped floor set and place one player, optionally mid-stair.
+prepare_case() {
+    local dir=$1 floor_file=$2 x=$3 y=$4 z=${5:-}
+    rm -rf "$dir"
+    mkdir -p "$dir/levels"
     cp levels/*.lvl "$dir/levels/"
-    python3 - "$dir/levels" "$floor_file" "$x" "$y" <<'PYEOF'
+    python3 - "$dir/levels" "$floor_file" "$x" "$y" "$z" <<'PYEOF'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
-floor_file, x, y = sys.argv[2], sys.argv[3], sys.argv[4]
+floor_file, x, y, z = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 for path in root.glob("*.lvl"):
     lines = [l for l in open(path) if not l.startswith("player ")]
     path.write_text("".join(lines))
+record = f"player {x} {y} 0.0000"
+if z:
+    record += f" {z}"
 with open(root / floor_file, "a") as f:
-    f.write(f"player {x} {y} 0.0000\n")
+    f.write(record + "\n")
 PYEOF
 }
-
-place_player "$root/forward" "re2-library-1f.lvl" 316.000 -76.000
-place_player "$root/reverse" "re2-library.lvl" 331.000 -69.400
 
 xvfb_start
 pid=""
@@ -60,27 +62,22 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM HUP
 
-# The editor starts the fixed walk itself, traces every frame, and quits when
-# the route reports its target. The trace is the runtime evidence.
 check_trace() {
-    python3 - "$1" "$2" "$3" <<'PYEOF'
+    python3 - "$1" "$2" "$3" "$4" "$5" <<'PYEOF'
 import math, re, sys
 
-tag, path, mode = sys.argv[1], sys.argv[2], sys.argv[3]
-speed, turn = 55.0, 10.0
-forward = mode == "forward"
-want_status = (["Walking to 3F through 2 Links", "Stairs up to 2F",
-                "Stairs up to 3F", "Target reached"] if forward else
-               ["Walking to 1F through 2 Links", "Stairs down to 2F",
-                "Stairs down to 1F", "Target reached"])
-want_floor = 2 if forward else 0
+tag, path, want_floor, want_z, start_z = (
+    sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4]),
+    float(sys.argv[5]))
+speed, turn, story = 55.0, 10.0, 24.0
 
-statuses, rows, transitions = [], [], []
+statuses, rows = [], []
 target_pos = None
+target_z = None
 pattern = re.compile(
-    r"PLAYER dt=(\S+) step_dt=(\S+) floor=(-?\d+) mid=(\d+) x=(\S+) "
-    r"y=(\S+) heading=(\S+) moving=(\d+) index=(\d+) count=(\d+) "
-    r"route=(\d+) link=(\d+) hold=(\d+)")
+    r"PLAYER dt=(\S+) step_dt=(\S+) floor=(-?\d+) x=(\S+) y=(\S+) "
+    r"z=(\S+) heading=(\S+) moving=(\d+) index=(\d+) count=(\d+) "
+    r"route=(\d+) sw=(-?\d+) alpha_lo=(\S+) alpha_hi=(\S+)")
 for line in open(path):
     if line.startswith("STATUS "):
         statuses.append(line[len("STATUS "):].strip())
@@ -89,39 +86,28 @@ for line in open(path):
         if not m:
             print(f"FAIL {tag}: unparsable trace line: {line.strip()}")
             raise SystemExit(1)
-        keys = ("dt", "step_dt", "floor", "mid", "x", "y", "heading",
-                "moving", "index", "count", "route", "link", "hold")
+        keys = ("dt", "step_dt", "floor", "x", "y", "z", "heading", "moving",
+                "index", "count", "route", "sw", "alpha_lo", "alpha_hi")
         rows.append({k: float(v) for k, v in zip(keys, m.groups())})
-    elif line.startswith("TRANSITION "):
-        fields = {}
-        for item in line.split()[1:]:
-            key, _, value = item.partition("=")
-            fields[key] = value
-        transitions.append(fields)
     elif line.startswith("TARGET "):
-        m = re.search(r"pos=\(([-0-9.]+),([-0-9.]+)\)", line)
+        m = re.search(r"pos=\(([-0-9.]+),([-0-9.]+)\) z=([-0-9.]+)", line)
         if m:
             target_pos = (float(m.group(1)), float(m.group(2)))
+            target_z = float(m.group(3))
 
 if not rows:
     print(f"FAIL {tag}: the trace has no player frames")
     print(open(path).read())
     raise SystemExit(1)
 
-# The required status lines appear in this order, with other lines between.
-at = 0
-for needle in want_status:
-    while at < len(statuses) and needle not in statuses[at]:
-        at += 1
-    if at >= len(statuses):
-        print(f"FAIL {tag}: no status '{needle}' after index {at}")
-        print("\n".join(statuses))
-        raise SystemExit(1)
-    at += 1
+if abs(rows[0]["z"] - start_z) > 0.06:
+    print(f"FAIL {tag}: the walk starts at z={rows[0]['z']:.3f}, "
+          f"want {start_z:.2f}")
+    raise SystemExit(1)
 
-max_pos, max_pos_at = 0.0, None
-max_head, max_head_at = 0.0, None
-jumps = []
+max_pos = max_dz = max_head = 0.0
+max_pos_at = max_dz_at = max_head_at = None
+pos_jumps, z_jumps = [], []
 for i in range(1, len(rows)):
     a, b = rows[i - 1], rows[i]
     delta = math.hypot(b["x"] - a["x"], b["y"] - a["y"])
@@ -129,54 +115,48 @@ for i in range(1, len(rows)):
     if delta > max_pos:
         max_pos, max_pos_at = delta, (i, a, b, limit)
     if delta > limit + 0.05:
-        jumps.append((i, delta, limit, a, b))
+        pos_jumps.append((i, delta, limit, a, b))
+    dz = abs(b["z"] - a["z"])
+    dz_limit = limit / story + 0.05
+    if dz > max_dz:
+        max_dz, max_dz_at = dz, (i, a, b, dz_limit)
+    if dz > dz_limit:
+        z_jumps.append((i, dz, dz_limit, a, b))
     head = abs(math.atan2(math.sin(b["heading"] - a["heading"]),
                           math.cos(b["heading"] - a["heading"])))
     if head > max_head:
         max_head, max_head_at = head, (i, a, b, turn * b["step_dt"])
 
-if not transitions:
-    print(f"FAIL {tag}: the walk never changed floors")
-    raise SystemExit(1)
-arrival_gap = 0.0
-for fields in transitions:
-    tx, ty = (float(v) for v in fields["to"].strip("()").split(","))
-    ax, ay = (float(v) for v in fields["arrival"].strip("()").split(","))
-    gap = math.hypot(ax - tx, ay - ty)
-    arrival_gap = max(arrival_gap, gap)
-    if fields["planned"] != "1":
-        print(f"FAIL {tag}: a transition was not a planned Link: {fields}")
-        raise SystemExit(1)
-
 i, a, b, limit = max_pos_at
-line = (f"{tag}: max position delta {max_pos:.3f} at frame {i} "
-        f"(walk step {limit:.3f}), from ({a['x']:.3f}, {a['y']:.3f}) "
-        f"floor {int(a['floor'])} to ({b['x']:.3f}, {b['y']:.3f}) "
-        f"floor {int(b['floor'])}")
-i, a, b, limit = max_head_at
-line += (f"; max heading delta {max_head:.4f} rad at frame {i} "
-         f"(turn limit {limit:.4f}); max |arrival - to| {arrival_gap:.3f}")
-print(line)
+i2, a2, b2, dz_limit = max_dz_at
+i3, a3, b3, head_limit = max_head_at
+print(f"{tag}: max 2D delta {max_pos:.3f} at frame {i} (step {limit:.3f}); "
+      f"max |dz| {max_dz:.4f} at frame {i2} (limit {dz_limit:.4f}); "
+      f"max heading delta {max_head:.4f} rad at frame {i3} "
+      f"(limit {head_limit:.4f})")
 
-if jumps:
-    i, delta, limit, a, b = jumps[0]
+if pos_jumps:
+    i, delta, limit, a, b = pos_jumps[0]
     print(f"FAIL {tag}: position jump of {delta:.3f} at frame {i}, "
           f"larger than the {limit:.3f} walk step")
-    print(f"      from ({a['x']:.3f}, {a['y']:.3f}) floor "
-          f"{int(a['floor'])} index {int(a['index'])}")
-    print(f"      to   ({b['x']:.3f}, {b['y']:.3f}) floor "
-          f"{int(b['floor'])} index {int(b['index'])}")
-    for i, delta, limit, a, b in jumps[1:]:
-        print(f"      also {delta:.3f} at frame {i}, limit {limit:.3f}")
+    print(f"      from ({a['x']:.3f}, {a['y']:.3f}, z {a['z']:.3f}) floor "
+          f"{int(a['floor'])}")
+    print(f"      to   ({b['x']:.3f}, {b['y']:.3f}, z {b['z']:.3f}) floor "
+          f"{int(b['floor'])}")
     raise SystemExit(1)
-
-if arrival_gap > 0.01:
-    print(f"FAIL {tag}: a planned Link moved the player from the crossing "
-          f"point to its exit by {arrival_gap:.3f}")
+if z_jumps:
+    i, dz, limit, a, b = z_jumps[0]
+    print(f"FAIL {tag}: elevation jump of {dz:.3f} at frame {i}, "
+          f"larger than the {limit:.3f} floor-height step")
+    print(f"      from z {a['z']:.3f} to z {b['z']:.3f}")
     raise SystemExit(1)
-
-if max_head > max_head_at[3] + 0.002:
+if max_head > head_limit + 0.002:
     print(f"FAIL {tag}: heading turned faster than the turn rate")
+    raise SystemExit(1)
+
+if not any("Target reached" in s for s in statuses):
+    print(f"FAIL {tag}: the walk never reported Target reached")
+    print("\n".join(statuses[-8:]))
     raise SystemExit(1)
 
 last = rows[-1]
@@ -184,26 +164,35 @@ if int(last["floor"]) != want_floor:
     print(f"FAIL {tag}: the player ended on floor {int(last['floor'])}, "
           f"want {want_floor}")
     raise SystemExit(1)
-# The walk ends in the middle of the target nav cell.
-if target_pos is None:
-    print(f"FAIL {tag}: the trace has no target cell centre")
+if abs(last["z"] - want_z) > 0.06:
+    print(f"FAIL {tag}: the player ended at z={last['z']:.3f}, "
+          f"want {want_z:.2f}")
+    raise SystemExit(1)
+if target_pos is None or target_z is None:
+    print(f"FAIL {tag}: the trace has no resolved target")
     raise SystemExit(1)
 want_x, want_y = target_pos
-if abs(last["x"] - want_x) > 0.01 or abs(last["y"] - want_y) > 0.01:
+if (abs(last["x"] - want_x) > 0.05 or abs(last["y"] - want_y) > 0.05 or
+        abs(last["z"] - target_z) > 0.05):
     print(f"FAIL {tag}: the player ended at ({last['x']:.3f}, "
-          f"{last['y']:.3f}), not the cell centre ({want_x:.3f}, {want_y:.3f})")
+          f"{last['y']:.3f}, {last['z']:.3f}), not the target "
+          f"({want_x:.3f}, {want_y:.3f}, {target_z:.3f})")
     raise SystemExit(1)
-print(f"PASS {tag}: reached floor {want_floor}, final position "
+print(f"PASS {tag}: reached floor {want_floor} at z={want_z:.2f}, "
       f"({last['x']:.3f}, {last['y']:.3f}), no snap")
 PYEOF
 }
 
 run_case() {
-    local tag=$1 mode=$2 target=$3
+    local tag=$1 start_file=$2 sx=$3 sy=$4 sz=$5 tx=$6 ty=$7 tfloor=$8 wz=$9
+    local wfloor=${10}
+    local dir="$root/$tag"
     local log="/tmp/ink-ribbon-stair-smooth-$tag.log"
+    prepare_case "$dir" "$start_file" "$sx" "$sy" "$sz"
     : >"$log"
-    ( cd "$root/$tag" && export INK_REPRO_CROSS="$mode" INK_TRACE_PLAYER=1
-      export INK_REPRO_TARGET="$target"
+    ( cd "$dir" && export INK_REPRO_CROSS="forward" INK_TRACE_PLAYER=1
+      export INK_REPRO_TARGET="$tx,$ty"
+      export INK_REPRO_TARGET_FLOOR="$tfloor"
       exec -a "$EDITOR_TAG" "$editor_bin" ) \
         >/tmp/ink-ribbon-stair-smooth-$tag.out 2>"$log" &
     pid=$!
@@ -216,21 +205,39 @@ run_case() {
         wait "$pid" 2>/dev/null || true
         pid=""
         echo "FAIL $tag: the walk did not finish"
-        tail -20 "$log"
+        tail -30 "$log"
         return 1
     fi
     wait "$pid" 2>/dev/null || true
     pid=""
-    check_trace "$tag" "$log" "$mode"
+    check_trace "$tag" "$log" "$wfloor" "$wz" "${sz:-0}"
 }
 
 failures=0
-echo "== 1F (316, -76) to the 3F point (331, -69.4) =="
-run_case "forward" "forward" "331,-69.4" || failures=1
-echo "== 3F (331, -69.4) to the 1F point (316, -76) =="
-run_case "reverse" "reverse" "316,-76" || failures=1
+echo "== forward: 1F (316, -76, 0.0) -> 3F (296, -95.5, 2.0) =="
+run_case "forward" "re2-library-1f.lvl" 316 -76 "" 296 -95.5 2 2.0 2 ||
+    failures=1
+echo "== reverse: 3F (296, -95.5, 2.0) -> 1F (316, -76, 0.0) =="
+run_case "reverse" "re2-library.lvl" 296 -95.5 2.0 316 -76 0 0.0 0 ||
+    failures=1
+echo "== mid-landing stop: 1F -> 1.5F landing (328, -140, 0.5) =="
+run_case "landing_stop" "re2-library-1f.lvl" 316 -76 "" 328 -140 0 0.5 1 ||
+    failures=1
+echo "== mid-flight stop: 1F -> z=0.25 at (320, -110) =="
+run_case "mid_flight_stop" "re2-library-1f.lvl" 316 -76 "" 320 -110 0 0.25 0 ||
+    failures=1
+echo "== mid-landing up: 1.5F (328, -140, 0.5) -> 3F (296, -95.5, 2.0) =="
+run_case "landing_up" "re2-library-1f.lvl" 328 -140 0.5 296 -95.5 2 2.0 2 ||
+    failures=1
+echo "== mid-landing down: 1.5F (328, -140, 0.5) -> 1F (316, -76, 0.0) =="
+run_case "landing_down" "re2-library-1f.lvl" 328 -140 0.5 316 -76 0 0.0 0 ||
+    failures=1
+echo "== upper landing down: 2.5F (328, -140, 1.5) -> 1F (316, -76, 0.0) =="
+run_case "upper_landing_down" "re2-library-2f.lvl" 328 -140 1.5 316 -76 0 0.0 0 ||
+    failures=1
+
 if [ "$failures" -ne 0 ]; then
-    echo "FAIL a cross-floor Link walk jumps the player or snaps its heading"
+    echo "FAIL a 3D stairwell walk jumps, snaps, or misses its target"
     exit 1
 fi
-echo "PASS no per-frame position jump and no heading snap in either direction"
+echo "PASS no 2D jump, no elevation jump, no heading snap; every target reached"

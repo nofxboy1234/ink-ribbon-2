@@ -15,9 +15,10 @@ graph under arbitrary wall edits.
 
 ## Shape
 
-One pointer-free `Level` document of seven typed pools: shapes, walls, doors,
-labels, stairs, teleports, legacy stair flights, and bidirectional stair connectors (`StairConnector`). Every pool has a fixed capacity and a live count. A whole
-document copy is a struct assignment, which makes snapshot undo and
+One pointer-free `Level` document of eight typed pools: shapes, walls, doors,
+labels, legacy 2D stairs, teleports, legacy stair flights, and procedural 3D
+stairwells (`Stairwell`). Every pool has a fixed capacity and a live count. A
+whole document copy is a struct assignment, which makes snapshot undo and
 load-after-validate trivial.
 
 A shape is one drawn wall loop: a `Shape` record with a closed flag, plus the
@@ -129,55 +130,78 @@ stairwell, the main-hall flights, the library stair, and the east stair
 therefore share world rectangles across floors; the core tests assert those
 overlaps.
 
-A stair run is ordinary walkable geometry; walking over its treads alone never
-changes floors. Floor-to-floor travel is authored with bidirectional
-`StairConnector` records (serialized as `stair_connector <low_floor> <high_floor> <width> <switch_t> <pt_count> <x0> <y0> ...`
-inside `ink-level 4`). Each `StairConnector` represents one physical stair
-flight between `low_floor` and `high_floor` (`low_floor < high_floor`) and is
-stored once on `low_floor`'s `Level` so both floors always agree and there is
-never a mismatched half-pair. `pts[0]` sits on `low_floor`, `pts[pt_count - 1]`
-sits on `high_floor`, interior vertices (up to 8 points total) trace mid-landings
-or switchbacks, `width` defines the walkable corridor width, and `switch_t` in
-`(0, 1)` is the arc-length fraction along the polyline where the rendered floor
-switches (`t < switch_t` renders on `low_floor`; `t >= switch_t` renders on
-`high_floor`). Legacy `stair_flight` and `teleport` records continue to
-round-trip in `level.c` for backward compatibility, but the editor authors,
-renders, and routes exclusively over `StairConnector` records.
+A legacy 2D stair run is ordinary walkable geometry; walking over its treads
+alone never changes floors. Floor-to-floor travel is authored with procedural 3D
+`Stairwell` records, serialized as
+`stairwell <low_floor> <high_floor> <preset> <fade> <min_a> <max_a> <flight_count>`
+followed by eight fields per flight and five per landing inside `ink-level 4`.
+A stairwell is one continuous volume from `low_floor` to `high_floor`
+(`low_floor < high_floor`) and is stored once on `low_floor`'s `Level`, so both
+floors always agree and there is never a mismatched half-pair.
 
-The shipped RE2 library levels carry two `StairConnector` records on the
-top-right switchback stairwell: one on 1F (`0 <-> 1`) and one on 2F (`1 <-> 2`),
-each with 4 polyline points `(324, -84) -> (324, -140) -> (340, -140) -> (340, -84)`,
-width `16`, and `switch_t = 0.65625` (placing the floor switch at `(340, -128)`
-at the top of the right run).
+Each flight is a rectangle, a climb direction (`North`/`East`/`South`/`West`),
+a step count, and a `z_low -> z_high` elevation span. Floors are whole numbers
+(`1F = 0.0`, `2F = 1.0`, `3F = 2.0`); intermediate landings sit at the fractions
+between them (`1.5F = 0.5`, `2.5F = 1.5`). `landing_count == flight_count - 1`,
+each landing elevation equals the preceding flight's `z_high` and the next
+flight's `z_low`, and the connected chain must climb monotonically.
 
-`draw_connectors_for_floor` renders every `StairConnector` visible on the drawn
-floor (`low_floor == floor || high_floor == floor`): the floor's active half
-draws bright green with directional chevrons pointing `low -> high`, the other
-floor's half draws dimmed, and an amber diamond marks the `switch_t` point with
-a `<low><-><high>` label. Selecting a connector from either floor reveals
-draggable vertex handles for every `pts[k]` and makes the switch diamond
-draggable along the polyline (`[0.05, 0.95]`).
+`stairwell_build_preset` generates the whole volume from one bounds rectangle:
+`Straight` (one flight), `L-Turn` (two flights around a corner landing), or
+`U-Switchback` (two parallel flights around a full-width half landing). The turn
+side picks clockwise or counterclockwise, and all four climb directions are
+supported. `stairwell_build_chain` takes 1 to 4 dragged flight boxes and
+auto-generates the minimal enclosing landing between consecutive flights
+(expanded outward along the exit direction when the edges are collinear), with
+elevation split evenly across the flights. `stairwell_flip_direction` reverses
+the same volume and `stairwell_mirror_turn` mirrors it across its cross axis.
 
-The Link tool (key `7`) builds a `StairConnector` in one polyline flow using an
-Editor-owned `LinkDraft`: click 1 sets the start point on the active floor,
-additional clicks on the same floor append interior corners, and switching
-floors and clicking the exit normalizes the polyline so `low_floor < high_floor`,
-stores it once on `low_floor`, commits `low_floor`'s history, and selects the
-new connector. `Backspace` removes the last draft point; `Esc`, a tool switch,
-play mode, New, or Open cancels the draft. The inspector edits Width, Switch %,
-Add/Remove corner, **Switch to <other floor>**, locking (`L`), and Delete from
-either connected floor.
+`stairwell_centerline_3d` derives an ordered 3D centerline: each flight runs
+from its low center to its high center, and each landing turns 90 or 180 degrees
+with a quadratic Bezier corner rounded inside the landing rect inset by the
+player radius, at constant `z`. `stairwell_query_point` returns the exact
+elevation under a 2D point plus the normalized arc-length parameter, so the
+runtime can tell 1.5F from 2.5F when two stacked stairwells share a footprint.
+`stairwell_sample_range_3d` walks that centerline forward or backward and emits
+points carrying their continuous `z`.
+
+The shipped RE2 library levels carry two stairwells on the top-right switchback:
+`1F <-> 2F` on `re2-library-1f.lvl` and `2F <-> 3F` on `re2-library-2f.lvl`.
+Each is a two-flight U-switchback with flights at `x 312..328` and `x 328..344`
+and a landing at `(312, -152)..(344, -128)`, at `z 0.5` and `z 1.5`
+respectively. Legacy `stair_flight` and `teleport` records still round-trip for
+backward compatibility. Legacy `stair_connector` lines are accepted and skipped
+so an older file loads cleanly, but the editor never authors, renders, or routes
+over them.
+
+`draw_stairwell` renders every flight with the existing `stair_treads` helper
+(direction and fade end derived from the climb direction), crisp side rails, and
+in edit or play-debug a climb chevron, landing border, `1.5F` / `2.5F` label, and
+a `<low><-><high>` badge. A selected stairwell is outlined in the selection
+accent with corner handles on every resizable flight and landing. Edit mode
+draws every stairwell visible on the active floor. Play mode draws the active
+stairwell at full opacity so the steps never wash out during a cross-fade.
+
+The procedural Stairs tool (key `5`) replaces the old 2D stair creation tool.
+Preset mode chooses From/To floors, layout, climb direction, turn side, steps,
+landing depth, and fade, then drags one box. Chain mode drags one flight at a
+time, auto-detects its climb direction from the drag vector, and shows the
+auto-generated landings live; `Enter` commits, `Backspace` removes the last
+flight, and `Esc` cancels the draft. The inspector edits From/To floors (moving
+the record cleanly between owning `Level`s), Flip Climb, Mirror Turn, each
+flight's direction/steps/elevation, each landing's elevation, and the fade and
+opacity controls. Legacy 2D `Stairs` objects still load, draw, select, and save.
 
 The player marker is owned by one floor (`Editor.player_floor`) and stored only
-in that floor's `Level`. Switching the viewed floor only swaps documents; it
-does not copy or move the player, so the marker is never shown on a floor the
-player has not reached. Ownership moves through a Link record or through the
-explicit Place player action. A walk belongs to the owning floor too: while another floor is
-viewed the player keeps advancing in that floor's stored `Level`, and the
-active document catches up when the player's floor is shown again. In play mode a click on a floor that does not
-own the player sets a cross-floor target there instead of refusing the click;
-the camera fits the viewed floor instead of staying parked on the player
-elsewhere.
+in that floor's `Level`. `Editor.player_z` is the continuous elevation, and the
+owning floor is always `floor_of_z(player_z)` (nearest whole floor). Switching
+the viewed floor only swaps documents; it does not copy or move the player.
+While a walk crosses a half floor, `sync_player_floor_owner` moves the single
+marker into the arriving document at the exact position, heading, and `z`, with
+no jump. A manual floor-tab click in play mode sets `view_manual_floor`, so that
+floor is shown cleanly at full opacity; double-clicking to walk or pressing `C`
+clears it. In play mode a click on a floor that does not own the player sets a
+cross-floor target there instead of refusing the click.
 
 Navigation uses the player as the walking seed. `nav_build_at` clears cells by
 the player radius using the per-build door centroids, then floods from the
@@ -220,38 +244,39 @@ one floor is edited. A geometry edit invalidates only that floor's entry, and
 undo, redo, New, and Open clear the cache.
 
 A cross-floor target and its route are `Editor` state. `CrossTarget` holds a
-present flag, a floor, and the clicked position. `CrossRoute` tracks whether a
-cross-floor walk is active and how many floor transitions have completed.
-`player_path` carries the points, and the parallel `player_path_floor` and
-`player_path_conn` arrays tag each point with its owning floor and optional
-connector reference. Nothing is written to a level, so a route never enters an
-undo snapshot.
+present flag, a floor, a 2D position, and a `z`. `player_path` carries the
+points, and the parallel `player_path_z`, `player_path_floor`, and
+`player_path_sw` arrays tag each point with its continuous elevation, nearest
+floor, and stairwell reference. Nothing is written to a level, so a route never
+enters an undo snapshot.
 
-Routing uses one unified off-mesh Dijkstra planner (`plan_unified_route_raw`)
-for single-floor, cross-floor, mid-stair, and multi-floor waypoint paths:
+Routing uses one unified 3D Dijkstra planner (`plan_unified_route_3d_raw`) for
+single-floor, cross-floor, mid-stair, and multi-floor waypoint paths:
 
-- `resolve_endpoint_on_floor` classifies any start or target position on a floor
-  as either mid-stair on a `StairConnector`'s active half for that floor
-  (`t <= switch_t` on `low_floor`, `t >= switch_t` on `high_floor`, within
-  `width / 2`) or a walkable flat `NavGrid` cell.
-- The graph nodes are `START`, `GOAL`, and `(LOW(c), HIGH(c))` for every loaded
-  `StairConnector c`. Flat-floor edges use `nav_cells_connected` (O(1)) with
-  Euclidean lower-bound pruning before calling `nav_path_length`. Connector
-  edges traverse `c` in either direction (or any sub-range `[t0, t1]` for
-  mid-stair starts/goals) at cost `arc_length + hop_penalty`.
-- `connector_sample_range` emits the connector vertices along `[t0, t1]` and,
-  whenever `switch_t` is crossed, emits the exact switch point `S` twice: once
-  tagged with the departing floor and immediately again tagged with the arriving
-  floor. Both switch points are pinned; interior corners and connector endpoints
-  remain unpinned so `smooth_path_pieces` rounds each contiguous same-floor
-  piece once via `nav_round_polyline_ex` without kinks at the floor boundary.
-- Runtime playback in `update_player_step` is purely deterministic: whenever
-  `player_path_floor[player_path_index] != player_floor`, `apply_floor_handoff`
-  moves the player marker to the arriving floor at the exact switch coordinate
-  and heading (zero jump, zero snap, no tripwire boxes or ping-pong hold flags),
-  switches the view via `enter_floor`, and continues seamlessly along the next
-  floor's points. When the final point is reached, `update_player_step` clears
-  the active route and reports `Target reached`.
+- `resolve_endpoint_3d` classifies any start or target point as mid-stair on a
+  loaded `Stairwell` (inside a flight or landing whose elevation is within
+  `0.55` of the viewed `z`, with `s` strictly inside `(0.02, 0.98)`) or as a
+  walkable flat `NavGrid` cell on `floor_of_z(view_z)`.
+- The graph nodes are `START`, `GOAL`, and `(LOW(si), HIGH(si))` for every
+  loaded stairwell. Each mouth node is the stairwell mouth point `4` units
+  outside the flight, snapped to the nearest open nav cell on its floor.
+  Flat-floor edges use `nav_cells_connected` (O(1)) with a Euclidean
+  lower-bound prune before `nav_path_length`.
+- Stairwell edges traverse the 3D centerline in either direction (or any
+  sub-range `[s0, s1]` for mid-stair starts and goals) at cost
+  `3D_length + hop_penalty`. Stacked stairwells stay disjoint because their
+  `[low_floor, high_floor]` intervals do not overlap.
+- `stairwell_sample_range_3d` emits exact interpolated `Vec3` points carrying
+  their continuous elevation. Flat nav pieces are then rounded once each by
+  `nav_round_polyline_ex` with the stairwell mouth vertices pinned; the
+  already-smooth stairwell arcs are copied verbatim.
+- Runtime playback in `update_player_step` advances by 3D scaled step length
+  `v3_dist_scaled(cur, next, STAIRWELL_STORY_HEIGHT)` and interpolates position
+  and `z` together. `sync_player_floor_owner` moves the marker whenever
+  `floor_of_z(player_z)` changes, so `z` walks smoothly through
+  `0.000 -> 0.500 -> 1.000 -> 1.500 -> 2.000` with no tripwire, hold flag, or
+  jump. When the final point is reached it clears the route and reports
+  `Target reached`.
 
 `Space` pauses play mode. While paused the frame loop skips `update_player`,
 `update_stair_lock`, and `update_camera`, so the player, the cross-floor route,
@@ -261,14 +286,15 @@ resumes the same step; leaving play mode clears the pause. `Esc` clears the
 active route, its target, and the queued waypoints, and also leaves the pause,
 so clicks can immediately place waypoints again.
 
-`draw_player_path` draws only the part of the remaining route that belongs to
-the viewed floor, using the per-point floor tags. A route from 3F to 2F
-therefore stops at the gate on the 3F view, shows the whole 2F walk on the 2F
-view, and draws nothing on 1F. The cross-floor hover preview stores the same
-per-point floor tags, so previews obey the same rule. Within a floor the line is
-one world-space polyline; it does not bridge a floor change, because the next
-floor's piece is hidden until that floor is viewed. The queued waypoints draw only on their own floor. The target is the last
-queued waypoint, so there is no separate target marker.
+`draw_player_path` draws the remaining route as one continuous 3D polyline.
+Each segment's opacity fades with its vertical distance from the viewed `z`
+(full within `0.55` of a floor, zero at one full floor away), so a route up the
+stairs fades in and out smoothly instead of being clipped at a floor boundary.
+Waypoints fade the same way by `|waypoint_z - view_z|`. When the player is
+between two floors, `draw_play_floors_crossfade` draws the lower floor at
+`1 - frac` and the upper floor at `frac`, with the active stairwell at full
+opacity on top. The floor selector blends both tab highlights and shows a
+`1.5F` / `2.5F` elevation pill while a cross-fade is in progress.
 
 Pressing `C` returns to the floor that owns the player when another floor is
 viewed, pans to the player, and animates the camera to 100% zoom.
@@ -292,20 +318,16 @@ files still load.
 
 ## Fixed interaction choices
 
-The shipped UI has seven tools: Select, Line, Rectangle, Door, Stairs, Label,
-and Link, on keys 1 to 7, with Select as the default. A completed drawing
-action returns the tool to Select unless the Q lock is on. The Q lock row in
-the left panel shows the locked state. `Esc` keeps a locked drawing tool
-active. One action is a closed chain, a completed rectangle or stair, a placed
-door, a placed label, or a complete Link pair. An open chain is not an action.
-The Teleport authoring tool was removed and its editor surface is gone: the
-editor does not draw, select, edit, or play teleport records, and its records,
-inspector, Select row, and play trigger no longer exist. The Flight authoring
-tool was replaced by Link. Link records are `StairFlight` records and keep their
-guides, inspector, Select editing, and play handoffs. A record whose gate sits
-on the top edge of a vertical run is a floor switcher: both directions of the
-pair share that gate, and play mode changes the rendered floor at the gate
-instead of at a run foot.
+The shipped UI has six tools: Select, Line, Rectangle, Door, Stairs, and Label,
+on keys 1 to 6, with Select as the default. A completed drawing action returns
+the tool to Select unless the Q lock is on. The Q lock row in the left panel
+shows the locked state. `Esc` keeps a locked drawing tool active. One action is
+a closed chain, a completed rectangle, a placed door, a placed label, or a
+committed stairwell (or one flight of an open chain draft). An open chain is not
+an action. The Teleport authoring tool was removed and its editor surface is
+gone: the editor does not draw, select, edit, or play teleport records. The old
+Flight and Link tools were replaced by the procedural Stairs tool; legacy
+`StairFlight` and `StairConnector` records still load (connectors are skipped).
 
 The Rectangle tool follows the Snap setting on press, preview, and release.
 The Door tool replaced the
@@ -316,7 +338,7 @@ direction, steps, and fade end, and the fade end is saved.
 
 Selection is UI state in `editor.c`, not part of `Level`. It is five bounded
 per-kind sets plus a primary reference: walls, doors, labels, stairs, and
-flights (the Link records). Walls are selected as edges, and
+stairwell references. Walls are selected as edges, and
 hitting a wall selects that edge; clicking inside a closed shape selects all of
 its edges. Shift-click adds, Ctrl-click toggles, a box replaces or adds, and
 Delete removes every selected object in one snapshot. Full marquee mode is the
@@ -337,18 +359,16 @@ labels and stairs. `GESTURE_VERTEX` starts within 7 screen pixels of a wall
 endpoint and calls `level_move_vertex` on each drag step. A door stores a wall id and a normalized position, so it
 follows its host wall and cannot be translated independently.
 
-Snap applies to initial tool placement, rectangle draws, Link boxes,
-reshaping, Link corner and stair edge resizes, landing point drags, and label, stair,
-door, and group drags. New geometry uses `draw_snap_point`, which runs
+Snap applies to initial tool placement, rectangle draws, stairwell boxes,
+reshaping, stairwell flight/landing edge resizes, and label, stair, door, and
+group drags. New geometry uses `draw_snap_point`, which runs
 object targets first and the grid second; a continuing line uses
 `draw_snap_line_point` so only its free axis snaps and the run stays orthogonal.
 Group drags snap from the primary object's anchor so relative spacing is
 preserved. The Snap checkbox, Snap objects checkbox, and grid size remain user
 controls; `S` toggles grid snap and `Shift+S` toggles object snap. A small
 Dracula-purple dot draws at the live snap point whenever a drawing tool is
-active and either snap toggle is on. The Link tool is the exception: it ignores
-the grid, so the dot sits on the run end under the pointer and draws with both
-toggles off.
+active and either snap toggle is on.
 
 ## Alternatives rejected
 
@@ -375,7 +395,7 @@ toggles off.
 
 ## Tradeoffs
 
-- Fixed capacities (512 shapes, 512 walls, 256 doors, 128 labels, 64 stairs, 64 teleports, 64 stair flights) are
+- Fixed capacities (512 shapes, 512 walls, 256 doors, 128 labels, 64 stairs, 64 teleports, 64 stair flights, 32 stairwells) are
   enough for a floor plan and keep the format and snapshots simple. Capacity
   failure is reported in the status line.
 - The union loses which rectangles formed a shape. The outline and the area
@@ -383,7 +403,7 @@ toggles off.
 - A union that removes a wall removes its doors. The count is reported.
 - Selection is a bounded set per object kind plus a primary reference. It is
   cleared when an undo changes pool counts, and the counts include stair
-  flights, so indices never retarget silently.
+  flights and stairwells, so indices never retarget silently.
   Doors keep stable wall IDs, so no generational handles are needed.
 - `./fibs test` covers the pure core only. Canvas behavior is proven by driving
   the real window and screenshotting it.
@@ -399,7 +419,7 @@ toggles off.
   as 50% cyan fills with cyan borders. The player record lives in
   `Level`, so bounds, save/load, and undo snapshots carry it. The editor owns the
   movement state, turning/pivot rule, play-mode camera, cross-floor target and
-  Link chain, and the Krita-sourced sprite texture.
+  stairwell route, and the Krita-sourced sprite texture.
 
 ## Synthesis decision
 
@@ -412,4 +432,4 @@ dragging, save and load, and door hosts. The cell decomposition made the rebuild
 small, exact, and easy to test, and the door re-host rule kept doors on walls
 through the rewrite. The evidence is in `README.md`, `docs/editor-ui-spec.md`,
 and `tools/verify.sh`; the stair path shape is checked by
-`tools/verify_stair_path.sh`.
+`tools/verify_stair_smooth.sh` and `tools/trace_stair_path.py`.
