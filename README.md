@@ -68,7 +68,7 @@ The built executables live in `.fibs/dist/<config>/`; `./fibs config --get` prin
 - Press 1 to 6 for Select, Line, Rectangle, Door, Stairs, and Label. After a drawing action the editor returns to Select. Hold Q while the action completes to keep the tool.
 - The Stairs tool (5) builds a procedural 3D stairwell. Preset mode chooses From/To floors, `Straight` / `L-Turn` / `U-Switchback`, a climb direction, and a clockwise/counterclockwise turn side; one box drag generates every flight and intermediate landing. Chain mode drags one flight at a time, auto-detects its climb direction from the drag, and generates the connecting landings and the elevation split live; Enter commits, Backspace removes the last flight, and Esc cancels. The stairwell is stored once on the low floor's Level.
 - A 3D stairwell draws crisp treads, side rails, `1.5F` / `2.5F` landing labels, and a `1F<->2F` badge. Select moves, locks, deletes, or resizes it from any connected floor; the inspector edits the floor pair, Flip Climb, Mirror Turn, each flight's direction/steps/elevation, each landing's elevation, and the fade/opacity controls.
-- Press `V` (or choose **View -> 3D View**) to inspect a hardware Z-buffered 3D world. The same scene renders both views: a top-down orthographic projection aligned with every 2D editing handle in 2D mode, and a perspective orbit camera in 3D mode. Walls extrude into solid corridors and rooms with real doorway cutouts, white doors swing open as the player approaches, and stairwells render as stepped 3D flights with sloped rails and floating `1.5F` / `2.5F` landings. The complete RPD 1F–3F Claire A layout is wired as one walkable component per floor with all 10 MapGenie stair connections: Main Hall west/east grand stairs, West lower/upper, East lower/upper, Fire Escape, Boiler/Roof, Library, and Roof/Balcony. The player is a human-scale Dracula purple capsule. Left/right-drag orbits, middle-drag pans, the wheel zooms, `F` fits all floors, `R` resets the camera angle, and `[` / `]` change floor spacing; the HUD also exposes floor opacity and wall height. In 3D Play mode, hover any floor, landing, or sloped flight for a 3D route preview, then click to queue a waypoint or double-click to walk there.
+- The canvas uses the classic Ink Ribbon 2D look: pure `#040404` empty room interiors, faint unfilled architectural wall outlines, bright white static door bars, smooth alpha-fading stair treads, and clean room labels. The player is a Dracula purple `#bd93f9` beveled directional arrow. Under that flat presentation the complete 3D stairwell model and continuous `(x, y, player_z)` navigation still drive routing, stair milestones, and smooth `1.5F` / `2.5F` floor cross-fades. The complete RPD 1F–3F Claire A layout is one walkable component per floor with all 10 MapGenie stair connections: Main Hall west/east grand stairs, West lower/upper, East lower/upper, Fire Escape, Boiler/Roof, Library, and Roof/Balcony.
 - In edit mode the Up and Down arrow keys move between 1F, 2F, and 3F without changing the camera zoom. The order wraps: Up from 3F goes to 1F, and Down from 1F goes to 3F. In play mode the player's continuous `z` drives a two-floor cross-fade: the floor below fades out while the floor above fades in as the player climbs a stairwell.
 - Drag a rectangle with the Rectangle tool. A rectangle that overlaps or shares an edge with a shape joins it. The outline is rebuilt as one closed loop, so a plus or L shaped room built from several rectangles has no interior lines and no doubled walls. A rectangle that only touches a corner starts a new shape, and a rectangle drawn fully inside another stays as a separate nested outline.
 - Hover a wall with the Door tool. A white ghost shows the door at the panel width, centred on the point projected onto the wall and snapped along it. Click to place the door. Drag either end with Select to change its length.
@@ -331,8 +331,6 @@ U-loops forward / counterclockwise reverse with no opposite-direction kink.
 `tools/verify_stair_path.sh` runs the two annotated loop walks through that
 checker.
 
-For a headless 3D-view smoke test, run the editor with `INK_START_3D=1 INK_REPRO_CROSS=forward INK_TRACE_PLAYER=1` on a temporary level copy: the whole walk renders through the stacked 3D planes and reaches `Target reached`.
-
 Both scripts assume a 1280x800 window and the default panel widths, and each
 uses its own Xvfb display. `tools/verify.sh` screenshots land in
 `/tmp/ink-ribbon-six-*.png`. Do not commit them.
@@ -343,8 +341,6 @@ uses its own Xvfb display. `tools/verify.sh` screenshots land in
 | --- | --- |
 | `fibs`, `fibs.ts` | fibs launcher and build graph |
 | `src/nav.c`, `nav.h` | 8-unit nav grid, door-aware wall clearance, A* |
-| `src/view3d.c`, `view3d.h` | pure 3D camera basis, projection, near-plane clipping, ray picking |
-| `src/render3d.c`, `render3d.h` | sokol_gfx Z-buffered world renderer: walls, decks, doors, stairs, capsule |
 | `src/player_sprite.h` | RGBA player sprite embedded from the Krita export |
 | `assets/player.svg`, `assets/player.png` | player design and Krita raster export |
 | `src/main.c` | sokol app lifecycle, font, frame order |

@@ -108,7 +108,7 @@ export function build(b: Builder): void {
 
     b.addTarget('ink-core', 'lib', (t) => {
         t.setDir('src');
-        t.addSources(['geom.c', 'level.c', 'nav.c', 'view3d.c']);
+        t.addSources(['geom.c', 'level.c', 'nav.c']);
         t.addIncludeDirectories({ dirs: ['.'], scope: 'public' });
         cWarnings(t);
     });
@@ -122,7 +122,7 @@ export function build(b: Builder): void {
 
     b.addTarget('editor', 'windowed-exe', (t) => {
         t.setDir('src');
-        t.addSources(['main.c', 'editor.c', 'render3d.c']);
+        t.addSources(['main.c', 'editor.c']);
         t.addDependencies(['sokol', 'imgui', 'ink-core']);
         cWarnings(t);
         if (b.isGcc() || b.isClang()) {

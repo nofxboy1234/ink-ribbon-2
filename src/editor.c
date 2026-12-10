@@ -5,8 +5,6 @@
 #include "level.h"
 #include "nav.h"
 #include "player_sprite.h"
-#include "render3d.h"
-#include "view3d.h"
 #include "sokol_app.h"
 #include "sokol_gfx.h"
 #include "sokol_imgui.h"
@@ -18,11 +16,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#if defined(__GNUC__)
-#define EDITOR_UNUSED __attribute__((unused))
-#else
-#define EDITOR_UNUSED
-#endif
 #include <string.h>
 #include <sys/stat.h>
 
@@ -374,24 +367,6 @@ struct Editor {
     int player_announced_floor;
     bool view_manual_floor;
     Camera camera;
-    /* 3D map view. The camera projects floor-space geometry through the
-       canvas ImDrawList, so the 2D editor remains the source of truth. */
-    bool view_3d;
-    Camera3D cam3d;
-    bool view3d_orbit_active;
-    bool view3d_pan_active;
-    bool view3d_pan_vertical;
-    int view3d_button;
-    bool view3d_click_double;
-    Vec2 view3d_press_screen;
-    bool view3d_dragged;
-    float view3d_floor_alpha;
-    bool view3d_floor_hidden[FLOOR_MAX];
-    bool hover3d_valid;
-    RouteEndpoint3D hover3d_ep;
-    /* Smooth 0..1 swing amount per floor and door, for the GPU door panels. */
-    float door_open[FLOOR_MAX][LEVEL_MAX_DOORS];
-    float wall_height_frac;
     Rect canvas;
     float menu_height;
     float display_w;
@@ -552,9 +527,6 @@ static int build_waypoint_path(Editor* e, bool has_extra, Vec3 extra_pos,
 static void enforce_single_player(Editor* e, int keep_floor);
 static void floor_combo_items(char* out, size_t cap, int floor_count);
 static void cancel_transient(Editor* e);
-static void set_view_3d(Editor* e, bool on);
-static void fit_camera_3d(Editor* e);
-static void init_view3d_camera(Editor* e);
 static int sw_ref(int owner_floor, int idx);
 static bool sel_has(const Selection* s, SelKind kind, int index);
 static int sel_count_kind(const Selection* s, SelKind kind);
@@ -2040,133 +2012,6 @@ static void announce_stair_milestone(Editor* e, float prev_z, float z) {
     set_status(e, false, "%s", message);
 }
 
-/* Union bounds of every loaded floor, or a small default when the set is
-   empty. */
-static Rect floor_set_bounds(const Editor* e) {
-    Rect b = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
-    bool has = false;
-    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-        const Level* lv = level_for_floor_const(e, f);
-        if (!lv) continue;
-        Rect r = level_bounds(lv);
-        if (!has) {
-            b = r;
-            has = true;
-        } else {
-            b.min.x = fminf(b.min.x, r.min.x);
-            b.min.y = fminf(b.min.y, r.min.y);
-            b.max.x = fmaxf(b.max.x, r.max.x);
-            b.max.y = fmaxf(b.max.y, r.max.y);
-        }
-    }
-    if (!has) {
-        b.min = v2(-200.0f, -200.0f);
-        b.max = v2(200.0f, 200.0f);
-    }
-    float pad = 12.0f;
-    b.min.x -= pad;
-    b.min.y -= pad;
-    b.max.x += pad;
-    b.max.y += pad;
-    return b;
-}
-
-static void init_view3d_camera(Editor* e) {
-    Vec2 target = e->camera.center;
-    float z = current_view_z(e);
-    if (e->play_mode && e->player_floor >= 0) {
-        const Level* owner = level_for_floor_const(e, e->player_floor);
-        if (owner && owner->player_present) {
-            target = owner->player_pos;
-            z = e->player_z;
-        }
-    }
-    e->cam3d.target = v3(target.x, target.y, z);
-    e->cam3d.initialized = true;
-    float h = e->canvas.max.y - e->canvas.min.y;
-    if (h < 20.0f) h = e->display_h > 120.0f ? e->display_h - 100.0f : 800.0f;
-    float fov = e->cam3d.fov_y > 0.1f ? e->cam3d.fov_y : VIEW3D_DEFAULT_FOV;
-    float focal = (h * 0.5f) / tanf(fov * 0.5f);
-    float zoom = e->camera.zoom > 0.001f ? e->camera.zoom : 1.0f;
-    e->cam3d.distance = clampf(focal / zoom, 90.0f, 1400.0f);
-}
-
-static void fit_camera_3d(Editor* e) {
-    e->follow_player = false;
-    Rect b = floor_set_bounds(e);
-    float z_min = 0.0f;
-    float z_max = e->floor_count > 1 ? (float)(e->floor_count - 1) : 0.0f;
-    float cw = e->canvas.max.x - e->canvas.min.x;
-    float ch = e->canvas.max.y - e->canvas.min.y;
-    if (cw < 20.0f) cw = e->display_w > 240.0f ? e->display_w - 200.0f : 1280.0f;
-    if (ch < 20.0f) ch = e->display_h > 120.0f ? e->display_h - 100.0f : 800.0f;
-    view3d_fit_bounds(&e->cam3d, b, z_min, z_max, cw, ch);
-    e->cam3d.initialized = true;
-}
-
-static void recenter_camera_3d(Editor* e) {
-    if (e->player_floor < 0) {
-        set_status(e, true, "No player to center on");
-        return;
-    }
-    const Level* owner = level_for_floor_const(e, e->player_floor);
-    if (!owner || !owner->player_present) {
-        set_status(e, true, "No player to center on");
-        return;
-    }
-    e->cam3d.target = v3(owner->player_pos.x, owner->player_pos.y,
-                         e->player_z);
-    e->cam3d.initialized = true;
-    e->follow_player = true;
-    set_status(e, false, "3D camera centered on the player");
-}
-
-/* Advances every white door's swing toward open when the player is on its
-   floor and close to its centre. */
-static void update_doors(Editor* e, float dt) {
-    if (dt < 0.0f) dt = 0.0f;
-    if (dt > 0.05f) dt = 0.05f;
-    float k = 1.0f - expf(-12.0f * dt);
-    const Level* owner =
-        e->player_floor >= 0 ? level_for_floor_const(e, e->player_floor) : NULL;
-    Vec2 player_pos = (owner && owner->player_present)
-                          ? owner->player_pos
-                          : v2(0.0f, 0.0f);
-    for (int f = 0; f < FLOOR_MAX; f++) {
-        const Level* lv = level_for_floor_const(e, f);
-        for (int d = 0; d < LEVEL_MAX_DOORS; d++) {
-            float want = 0.0f;
-            if (e->play_mode && owner && owner->player_present && lv &&
-                d < lv->door_count && !lv->doors[d].hidden &&
-                fabsf(e->player_z - (float)f) <= 0.45f) {
-                Vec2 c = level_door_center(lv, &lv->doors[d]);
-                if (v2_dist(c, player_pos) <= 18.0f) want = 1.0f;
-            }
-            e->door_open[f][d] += (want - e->door_open[f][d]) * k;
-        }
-    }
-}
-
-static void set_view_3d(Editor* e, bool on) {
-    if (!on && !e->view_3d) return;
-    if (on && e->view_3d && e->cam3d.initialized) return;
-    cancel_transient(e);
-    cancel_gesture(e);
-    e->view3d_orbit_active = false;
-    e->view3d_pan_active = false;
-    e->view3d_pan_vertical = false;
-    e->view3d_dragged = false;
-    e->hover3d_valid = false;
-    e->preview_count = 0;
-    e->view_3d = on;
-    if (on) {
-        if (!e->cam3d.initialized) init_view3d_camera(e);
-        set_status(e, false,
-                   "3D view (drag: orbit, middle-drag: pan, wheel: zoom, V: 2D)");
-    } else {
-        set_status(e, false, "2D view");
-    }
-}
 
 /* Re-derives the stairwell reference and progress from the player's current
    position and elevation. */
@@ -3329,10 +3174,6 @@ static void place_player_endpoint_3d(Editor* e, RouteEndpoint3D ep) {
     e->view_manual_floor = false;
     e->follow_player = true;
     e->camera.center = v3_xy(ep.pos);
-    if (e->view_3d) {
-        e->cam3d.target = ep.pos;
-        e->cam3d.initialized = true;
-    }
     set_status(e, false, "Player placed");
 }
 
@@ -3935,14 +3776,7 @@ static void update_player_preview(Editor* e) {
     bool has_hover = false;
     Vec3 hover = v3(0.0f, 0.0f, 0.0f);
     int hover_key = -3;
-    if (e->view_3d) {
-        if (e->hover3d_valid) {
-            has_hover = true;
-            hover = e->hover3d_ep.pos;
-            hover_key = e->hover3d_ep.nav_cell >= 0 ? e->hover3d_ep.nav_cell
-                                                    : -4;
-        }
-    } else if (e->cursor_valid) {
+    if (e->cursor_valid) {
         RouteEndpoint3D ep;
         if (resolve_endpoint_3d(e, view_z, e->cursor_world, false, &ep)) {
             has_hover = true;
@@ -4417,8 +4251,6 @@ static void new_level(Editor* e) {
     e->floor_loaded[0] = true;
     e->player_floor = -1;
     e->marquee_mode = MARQUEE_FULL;
-    for (int i = 0; i < FLOOR_MAX; i++) e->view3d_floor_hidden[i] = false;
-    e->cam3d.initialized = false;
     level_init(&e->level);
     reset_onion_editor(e);
     history_reset(&e->floor_history[e->floor_index], &e->level);
@@ -4468,8 +4300,6 @@ static bool open_level(Editor* e, const char* path) {
     e->floor_loaded[0] = true;
     e->player_floor = e->level.player_present ? 0 : -1;
     e->marquee_mode = MARQUEE_FULL;
-    for (int i = 0; i < FLOOR_MAX; i++) e->view3d_floor_hidden[i] = false;
-    e->cam3d.initialized = false;
     snprintf(e->floor_paths[0], sizeof e->floor_paths[0], "%s", path);
     history_reset(&e->floor_history[e->floor_index], &e->level);
     restore_onion_state(e);
@@ -7556,12 +7386,12 @@ static void draw_floor_selector(Editor* e, ImVec2 mouse, bool have_pointer) {
     if (e->floor_count <= 1) return;
     ImDrawList* dl = igGetWindowDrawList();
     int hover = have_pointer ? floor_tab_at(e, mouse) : -1;
-    int check_hover = have_pointer && (!e->play_mode || e->view_3d)
+    int check_hover = have_pointer && !e->play_mode
                           ? floor_check_at(e, mouse)
                           : -1;
     ImFont* font = igGetFont();
     bool crossfading = e->play_mode && !e->view_manual_floor &&
-                       !e->view_3d && e->player_floor >= 0;
+                       e->player_floor >= 0;
     float view_z = current_view_z(e);
     int f_lo = (int)floorf(view_z);
     if (f_lo < 0) f_lo = 0;
@@ -7609,10 +7439,9 @@ static void draw_floor_selector(Editor* e, ImVec2 mouse, bool have_pointer) {
         }
 
         ImVec2 ca, cb;
-        if (e->play_mode && !e->view_3d) continue;
+        if (e->play_mode) continue;
         if (!floor_check_rect(e, i, &ca, &cb)) continue;
-        bool checked = e->view_3d ? !e->view3d_floor_hidden[i]
-                                  : e->onion_floor == i;
+        bool checked = e->onion_floor == i;
         bool check_lit = checked || i == check_hover;
         ImU32 box_fill = checked ? col32a(ACCENT_UI, 230)
                                  : col32a(0x0d0f12, 210);
@@ -7668,1030 +7497,213 @@ typedef struct {
     float edge_px;
 } Poly3D;
 
-static bool floor_hidden_3d(const Editor* e, int floor) {
-    return floor >= 0 && floor < FLOOR_MAX && e->view3d_floor_hidden[floor];
-}
-
-static bool project3d(const View3DBasis* b, Vec3 p, ImVec2* out) {
-    Vec2 s;
-    if (!view3d_project_point(b, p, &s, NULL)) return false;
-    *out = (ImVec2){ s.x, s.y };
-    return true;
-}
-
-static void line3d(ImDrawList* dl, const View3DBasis* b, Vec3 a, Vec3 c,
-                   ImU32 col, float thickness) {
-    Vec2 sa, sb;
-    if (!view3d_clip_segment(b, a, c, &sa, &sb, NULL)) return;
-    ImDrawList_AddLineEx(dl, (ImVec2){ sa.x, sa.y }, (ImVec2){ sb.x, sb.y },
-                         col, thickness, 0);
-}
-
-static int poly3d_depth_cmp(const void* pa, const void* pb) {
-    const Poly3D* a = (const Poly3D*)pa;
-    const Poly3D* b = (const Poly3D*)pb;
-    if (a->depth > b->depth) return -1;
-    if (a->depth < b->depth) return 1;
-    return 0;
-}
-
-static void poly3d_add(Poly3D* polys, int* count, int max,
-                       const View3DBasis* b, const Vec3* world, int wc,
-                       ImU32 fill, ImU32 edge, float edge_px) {
-    if (*count >= max) return;
-    Vec2 screen[8];
-    if (wc > 8) wc = 8;
-    int n = view3d_clip_poly(b, world, wc, screen, 8, &polys[*count].depth);
-    if (n < 3) return;
-    Poly3D* p = &polys[*count];
-    p->count = n;
-    for (int i = 0; i < n; i++) {
-        p->pts[i] = (ImVec2){ screen[i].x, screen[i].y };
-    }
-    p->fill = fill;
-    p->edge = edge;
-    p->edge_px = edge_px;
-    (*count)++;
-}
-
-static void draw_polys3d(ImDrawList* dl, Poly3D* polys, int count) {
-    if (count <= 0) return;
-    qsort(polys, (size_t)count, sizeof polys[0], poly3d_depth_cmp);
-    for (int i = 0; i < count; i++) {
-        const Poly3D* p = &polys[i];
-        if (p->fill != 0) {
-            ImDrawList_AddConvexPolyFilled(dl, p->pts, p->count, p->fill, 0);
-        }
-        if (p->edge != 0) {
-            ImDrawList_AddPolyline(dl, p->pts, p->count, p->edge, p->edge_px,
-                                   ImDrawFlags_Closed);
-        }
-    }
-}
-
-typedef struct {
-    Vec3 pts[ROUTE3D_MAX];
-    unsigned rgb[ROUTE3D_MAX];
-    int count;
-} Route3D;
-
-static void collect_route_3d(const Editor* e, Route3D* route) {
-    route->count = 0;
-    if (!e->play_mode || e->player_floor < 0) return;
-    const Level* owner = level_for_floor_const(e, e->player_floor);
-    if (!owner || !owner->player_present) return;
-    int n = 0;
-    if (e->player_moving && e->player_path_count > 0) {
-        route->pts[n++] = v3(owner->player_pos.x, owner->player_pos.y,
-                             e->player_z);
-        for (int i = e->player_path_index; i < e->player_path_count &&
-                                         n < ROUTE3D_MAX;
-             i++) {
-            route->pts[n++] = v3(e->player_path[i].x, e->player_path[i].y,
-                                 e->player_path_z[i]);
-        }
-    } else if (!e->player_moving && e->preview_count > 0) {
-        route->pts[n++] = v3(owner->player_pos.x, owner->player_pos.y,
-                             e->player_z);
-        for (int i = 0; i < e->preview_count && n < ROUTE3D_MAX; i++) {
-            route->pts[n++] = v3(e->preview_path[i].x, e->preview_path[i].y,
-                                 e->preview_z[i]);
-        }
-    }
-    if (n < 2) return;
-    int target[ROUTE3D_MAX];
-    int wp = 0;
-    for (int i = 0; i < n; i++) {
-        target[i] = wp < e->player_waypoint_count ? wp : -1;
-        if (wp < e->player_waypoint_count) {
-            int fl = floor_of_z(e, route->pts[i].z);
-            if (e->player_waypoint_floors[wp] == fl &&
-                fabsf(e->player_waypoint_z[wp] - route->pts[i].z) < 0.75f &&
-                v2_dist(v3_xy(route->pts[i]), e->player_waypoints[wp]) <=
-                    2.5f) {
-                wp++;
-            }
-        }
-    }
-    route->count = n;
-    for (int i = 0; i + 1 < n; i++) {
-        int t = target[i + 1];
-        route->rgb[i] = t >= 0 ? e->player_waypoint_colors[t] : 0x7df0aa;
-    }
-}
-
-static void draw_route_segment3d(ImDrawList* dl, const View3DBasis* b,
-                                 Vec3 a, Vec3 c, unsigned rgb, float lift,
-                                 float glow_px, unsigned glow_a,
-                                 float core_px, unsigned core_a) {
-    a.z += lift;
-    c.z += lift;
-    Vec2 sa, sb;
-    if (!view3d_clip_segment(b, a, c, &sa, &sb, NULL)) return;
-    ImVec2 pa = { sa.x, sa.y };
-    ImVec2 pb = { sb.x, sb.y };
-    ImDrawList_AddLineEx(dl, pa, pb, col32a(rgb, glow_a), glow_px, 0);
-    ImDrawList_AddLineEx(dl, pa, pb, col32a(rgb, core_a), core_px, 0);
-}
-
-static void draw_route_xray_3d(Editor* e, ImDrawList* dl,
-                               const View3DBasis* b, const Route3D* r) {
-    (void)e;
-    for (int i = 0; i + 1 < r->count; i++) {
-        Vec3 a = r->pts[i];
-        Vec3 c = r->pts[i + 1];
-        a.z += 0.03f;
-        c.z += 0.03f;
-        line3d(dl, b, a, c, col32a(r->rgb[i], 55), 2.0f);
-    }
-}
-
-static EDITOR_UNUSED void draw_route_floor_3d(ImDrawList* dl, const View3DBasis* b,
-                                const Route3D* r, int floor) {
-    for (int i = 0; i + 1 < r->count; i++) {
-        float mid = 0.5f * (r->pts[i].z + r->pts[i + 1].z);
-        if (fabsf(mid - (float)floor) > 0.08f) continue;
-        draw_route_segment3d(dl, b, r->pts[i], r->pts[i + 1], r->rgb[i], 0.03f,
-                             5.0f, 80, 2.4f, 240);
-    }
-}
-
-static EDITOR_UNUSED void draw_route_band_3d(ImDrawList* dl, const View3DBasis* b,
-                               const Route3D* r, int floor) {
-    for (int i = 0; i + 1 < r->count; i++) {
-        float mid = 0.5f * (r->pts[i].z + r->pts[i + 1].z);
-        if (mid <= (float)floor + 0.08f || mid > (float)(floor + 1) - 0.08f) {
-            continue;
-        }
-        draw_route_segment3d(dl, b, r->pts[i], r->pts[i + 1], r->rgb[i], 0.04f,
-                             5.5f, 95, 2.6f, 250);
-    }
-}
-
-static void draw_ground_grid_3d(const Editor* e, ImDrawList* dl,
-                                const View3DBasis* b) {
-    if (!e->show_grid) return;
-    Rect bounds = floor_set_bounds(e);
-    float step = e->grid_size * 4.0f;
-    if (step < 16.0f) step = 64.0f;
-    ImU32 col = col32a(0x506070, 26);
-    float x0 = floorf(bounds.min.x / step) * step;
-    float y0 = floorf(bounds.min.y / step) * step;
-    for (float x = x0; x <= bounds.max.x; x += step) {
-        line3d(dl, b, v3(x, bounds.min.y, 0.0f),
-               v3(x, bounds.max.y, 0.0f), col, 1.0f);
-    }
-    for (float y = y0; y <= bounds.max.y; y += step) {
-        line3d(dl, b, v3(bounds.min.x, y, 0.0f),
-               v3(bounds.max.x, y, 0.0f), col, 1.0f);
-    }
-}
-
-static EDITOR_UNUSED void draw_floor_3d(Editor* e, ImDrawList* dl, const View3DBasis* b,
-                          int floor) {
-    if (floor_hidden_3d(e, floor)) return;
-    const Level* lv = level_for_floor_const(e, floor);
-    if (!lv) return;
-    bool active = e->play_mode ? fabsf(current_view_z(e) - (float)floor) < 0.6f
-                               : floor == e->floor_index;
-    unsigned plane_alpha = (unsigned)(e->view3d_floor_alpha * 110.0f);
-    Rect bb = level_bounds(lv);
-    bb.min.x -= 12.0f;
-    bb.min.y -= 12.0f;
-    bb.max.x += 12.0f;
-    bb.max.y += 12.0f;
-    Vec3 plate[4] = {
-        v3(bb.min.x, bb.min.y, (float)floor),
-        v3(bb.max.x, bb.min.y, (float)floor),
-        v3(bb.max.x, bb.max.y, (float)floor),
-        v3(bb.min.x, bb.max.y, (float)floor),
-    };
-    Vec2 sp[VIEW3D_MAX_CLIP_VERTS];
-    int pn = view3d_clip_poly(b, plate, 4, sp, VIEW3D_MAX_CLIP_VERTS, NULL);
-    if (pn >= 3) {
-        ImVec2 pts[VIEW3D_MAX_CLIP_VERTS];
-        for (int i = 0; i < pn; i++) {
-            pts[i] = (ImVec2){ sp[i].x, sp[i].y };
-        }
-        ImDrawList_AddConvexPolyFilled(dl, pts, pn,
-                                       col32a(0x2a3442, plane_alpha), 0);
-        ImDrawList_AddPolyline(dl, pts, pn,
-                               col32a(active ? ACCENT_COL : WALL_COL,
-                                      active ? 95 : 42),
-                               1.0f, ImDrawFlags_Closed);
-    }
-    ImVec2 badge;
-    if (project3d(b, v3(bb.min.x + 6.0f, bb.min.y + 6.0f, (float)floor),
-                  &badge)) {
-        ImDrawList_AddTextImFontPtrEx(dl, igGetFont(), 15.0f, badge,
-                                      col32a(active ? ACCENT_COL : 0x9aa0a7,
-                                             active ? 235 : 150),
-                                      FLOOR_LABELS[floor], NULL, 0.0f, NULL);
-    }
-    /* Closed room fills. */
-    for (int si = 0; si < lv->shape_count; si++) {
-        const Shape* shape = &lv->shapes[si];
-        if (!shape->closed) continue;
-        Vec2 poly[VIEW3D_MAX_CLIP_VERTS];
-        int n = level_shape_polygon(lv, shape->id, poly,
-                                    VIEW3D_MAX_CLIP_VERTS);
-        if (n < 3) continue;
-        Vec3 wp[VIEW3D_MAX_CLIP_VERTS];
-        for (int i = 0; i < n; i++) {
-            wp[i] = v3(poly[i].x, poly[i].y, (float)floor);
-        }
-        Vec2 sp2[VIEW3D_MAX_CLIP_VERTS];
-        int m = view3d_clip_poly(b, wp, n, sp2, VIEW3D_MAX_CLIP_VERTS, NULL);
-        if (m < 3) continue;
-        ImVec2 pts[VIEW3D_MAX_CLIP_VERTS];
-        for (int i = 0; i < m; i++) pts[i] = (ImVec2){ sp2[i].x, sp2[i].y };
-        ImDrawList_AddConcavePolyFilled(
-            dl, pts, m,
-            col32a(active ? 0x263242 : 0x1a202a,
-                   (unsigned)(e->view3d_floor_alpha *
-                              (active ? 255.0f : 180.0f))));
-    }
-    /* Legacy 2D stair footprints and treads. */
-    for (int i = 0; i < lv->stairs_count; i++) {
-        const Stairs* st = &lv->stairs[i];
-        Rect r = level_stairs_rect(st);
-        ImU32 scol = col32a(STAIR_COL, 70);
-        line3d(dl, b, v3(r.min.x, r.min.y, (float)floor),
-               v3(r.max.x, r.min.y, (float)floor), scol, 1.0f);
-        line3d(dl, b, v3(r.max.x, r.min.y, (float)floor),
-               v3(r.max.x, r.max.y, (float)floor), scol, 1.0f);
-        line3d(dl, b, v3(r.max.x, r.max.y, (float)floor),
-               v3(r.min.x, r.max.y, (float)floor), scol, 1.0f);
-        line3d(dl, b, v3(r.min.x, r.max.y, (float)floor),
-               v3(r.min.x, r.min.y, (float)floor), scol, 1.0f);
-        bool horizontal = st->dir == STAIRS_H;
-        float run = horizontal ? r.max.x - r.min.x : r.max.y - r.min.y;
-        int steps = st->steps > 0 ? st->steps : 1;
-        for (int k = 0; k <= steps; k++) {
-            float t = (float)k / (float)steps;
-            if (horizontal) {
-                float x = r.min.x + run * t;
-                line3d(dl, b, v3(x, r.min.y, (float)floor),
-                       v3(x, r.max.y, (float)floor), scol, 1.0f);
-            } else {
-                float y = r.min.y + run * t;
-                line3d(dl, b, v3(r.min.x, y, (float)floor),
-                       v3(r.max.x, y, (float)floor), scol, 1.0f);
-            }
-        }
-    }
-    for (int i = 0; i < lv->wall_count; i++) {
-        const Wall* w = &lv->walls[i];
-        line3d(dl, b, v3(w->a.x, w->a.y, (float)floor),
-               v3(w->b.x, w->b.y, (float)floor),
-               col32a(WALL_COL, active ? 185 : 105),
-               active ? 1.5f : 1.0f);
-    }
-    for (int i = 0; i < lv->door_count; i++) {
-        const Door* d = &lv->doors[i];
-        if (d->hidden) continue;
-        Vec2 a, c;
-        level_door_span(lv, d, &a, &c);
-        line3d(dl, b, v3(a.x, a.y, (float)floor),
-               v3(c.x, c.y, (float)floor),
-               col32a(DOOR_WHITE_COL, active ? 235 : 140),
-               active ? 2.6f : 1.8f);
-    }
-}
-
-static EDITOR_UNUSED void draw_stairwells_band_3d(Editor* e, ImDrawList* dl,
-                                    const View3DBasis* b, int band) {
-    static Poly3D polys[POLY3D_MAX];
-    int pn = 0;
-    float f = (float)band;
-    for (int lf = 0; lf < e->floor_count && lf < FLOOR_MAX; lf++) {
-        const Level* lv = level_for_floor_const(e, lf);
-        if (!lv) continue;
-        for (int si = 0; si < lv->stairwell_count; si++) {
-            const Stairwell* sw = &lv->stairwells[si];
-            if (floor_hidden_3d(e, sw->low_floor) &&
-                floor_hidden_3d(e, sw->high_floor)) {
-                continue;
-            }
-            if (sw->high_floor <= band || sw->low_floor >= band + 1) continue;
-            int ref = sw_ref(lf, si);
-            bool hot = e->play_mode ? ref == e->player_sw_ref
-                                    : sel_has(&e->selection, SEL_STAIRWELL,
-                                              ref);
-            for (int k = 0; k < sw->flight_count; k++) {
-                const StairwellFlight* fl = &sw->flights[k];
-                if (fl->z_low >= f + 1.0f - 1e-4f ||
-                    fl->z_high <= f + 1e-4f) {
-                    continue;
-                }
-                bool horizontal = stairwell_flight_is_horizontal(fl->dir);
-                Rect r = fl->rect;
-                float low = horizontal
-                                ? (fl->dir == STAIR_CLIMB_EAST ? r.min.x
-                                                               : r.max.x)
-                                : (fl->dir == STAIR_CLIMB_NORTH ? r.max.y
-                                                                : r.min.y);
-                float high = horizontal
-                                 ? (fl->dir == STAIR_CLIMB_EAST ? r.max.x
-                                                                : r.min.x)
-                                 : (fl->dir == STAIR_CLIMB_NORTH ? r.min.y
-                                                                 : r.max.y);
-                int steps = fl->steps;
-                if (steps < 1) steps = 1;
-                if (steps > 24) steps = 24;
-                ImU32 riser = col32a(hot ? 0x4c5a6b : 0x3a4350, 215);
-                ImU32 tread = col32a(hot ? 0x8ab8d8 : 0x6f7b8a, 230);
-                ImU32 edge = col32a(hot ? ACCENT_COL : STAIR_COL, 235);
-                for (int step = 0; step < steps; step++) {
-                    float t0 = (float)step / (float)steps;
-                    float t1 = (float)(step + 1) / (float)steps;
-                    float z0 = lerpf(fl->z_low, fl->z_high, t0);
-                    float z1 = lerpf(fl->z_low, fl->z_high, t1);
-                    float mid = 0.5f * (z0 + z1);
-                    if (mid <= f || mid > f + 1.0f) continue;
-                    float c0 = lerpf(low, high, t0);
-                    float c1 = lerpf(low, high, t1);
-                    Vec3 riser_pts[4];
-                    Vec3 tread_pts[4];
-                    if (horizontal) {
-                        riser_pts[0] = v3(c0, r.min.y, z0);
-                        riser_pts[1] = v3(c0, r.max.y, z0);
-                        riser_pts[2] = v3(c0, r.max.y, z1);
-                        riser_pts[3] = v3(c0, r.min.y, z1);
-                        tread_pts[0] = v3(c0, r.min.y, z1);
-                        tread_pts[1] = v3(c1, r.min.y, z1);
-                        tread_pts[2] = v3(c1, r.max.y, z1);
-                        tread_pts[3] = v3(c0, r.max.y, z1);
-                    } else {
-                        riser_pts[0] = v3(r.min.x, c0, z0);
-                        riser_pts[1] = v3(r.max.x, c0, z0);
-                        riser_pts[2] = v3(r.max.x, c0, z1);
-                        riser_pts[3] = v3(r.min.x, c0, z1);
-                        tread_pts[0] = v3(r.min.x, c0, z1);
-                        tread_pts[1] = v3(r.max.x, c0, z1);
-                        tread_pts[2] = v3(r.max.x, c1, z1);
-                        tread_pts[3] = v3(r.min.x, c1, z1);
-                    }
-                    poly3d_add(polys, &pn, POLY3D_MAX, b, riser_pts, 4, riser,
-                               col32a(0x232a33, 180), 0.7f);
-                    poly3d_add(polys, &pn, POLY3D_MAX, b, tread_pts, 4, tread,
-                               edge, 1.0f);
-                }
-            }
-            for (int k = 0; k < sw->landing_count; k++) {
-                const StairwellLanding* ld = &sw->landings[k];
-                if (ld->z <= f || ld->z > f + 1.0f) continue;
-                Rect r = ld->rect;
-                float z = ld->z;
-                Vec3 top[4] = {
-                    v3(r.min.x, r.min.y, z),
-                    v3(r.max.x, r.min.y, z),
-                    v3(r.max.x, r.max.y, z),
-                    v3(r.min.x, r.max.y, z),
-                };
-                poly3d_add(polys, &pn, POLY3D_MAX, b, top, 4,
-                           col32a(0x4b4a56, 225), col32a(0xffb86c, 230), 1.6f);
-                float zb = z - 0.06f;
-                Vec3 sides[4][4] = {
-                    { v3(r.min.x, r.min.y, zb), v3(r.max.x, r.min.y, zb),
-                      v3(r.max.x, r.min.y, z), v3(r.min.x, r.min.y, z) },
-                    { v3(r.max.x, r.min.y, zb), v3(r.max.x, r.max.y, zb),
-                      v3(r.max.x, r.max.y, z), v3(r.max.x, r.min.y, z) },
-                    { v3(r.max.x, r.max.y, zb), v3(r.min.x, r.max.y, zb),
-                      v3(r.min.x, r.max.y, z), v3(r.max.x, r.max.y, z) },
-                    { v3(r.min.x, r.max.y, zb), v3(r.min.x, r.min.y, zb),
-                      v3(r.min.x, r.min.y, z), v3(r.min.x, r.max.y, z) },
-                };
-                for (int side = 0; side < 4; side++) {
-                    poly3d_add(polys, &pn, POLY3D_MAX, b, sides[side], 4,
-                               col32a(0x282b34, 220), 0, 0.0f);
-                }
-            }
-        }
-    }
-    draw_polys3d(dl, polys, pn);
-
-    /* Sloped rails, landing labels, and floor-pair badges. */
-    for (int lf = 0; lf < e->floor_count && lf < FLOOR_MAX; lf++) {
-        const Level* lv = level_for_floor_const(e, lf);
-        if (!lv) continue;
-        for (int si = 0; si < lv->stairwell_count; si++) {
-            const Stairwell* sw = &lv->stairwells[si];
-            if (floor_hidden_3d(e, sw->low_floor) &&
-                floor_hidden_3d(e, sw->high_floor)) {
-                continue;
-            }
-            if (sw->high_floor <= band || sw->low_floor >= band + 1) continue;
-            int ref = sw_ref(lf, si);
-            bool hot = e->play_mode ? ref == e->player_sw_ref
-                                    : sel_has(&e->selection, SEL_STAIRWELL,
-                                              ref);
-            for (int k = 0; k < sw->flight_count; k++) {
-                const StairwellFlight* fl = &sw->flights[k];
-                if (fl->z_low >= f + 1.0f - 1e-4f ||
-                    fl->z_high <= f + 1e-4f) {
-                    continue;
-                }
-                Rect r = fl->rect;
-                float low = stairwell_flight_is_horizontal(fl->dir)
-                                ? (fl->dir == STAIR_CLIMB_EAST ? r.min.x
-                                                               : r.max.x)
-                                : (fl->dir == STAIR_CLIMB_NORTH ? r.max.y
-                                                                : r.min.y);
-                float high = stairwell_flight_is_horizontal(fl->dir)
-                                 ? (fl->dir == STAIR_CLIMB_EAST ? r.max.x
-                                                                : r.min.x)
-                                 : (fl->dir == STAIR_CLIMB_NORTH ? r.min.y
-                                                                 : r.max.y);
-                ImU32 rail = col32a(hot ? ACCENT_COL : STAIR_COL, 210);
-                float rail_px = hot ? 2.4f : 2.0f;
-                if (stairwell_flight_is_horizontal(fl->dir)) {
-                    line3d(dl, b, v3(low, r.min.y, fl->z_low),
-                           v3(high, r.min.y, fl->z_high), rail, rail_px);
-                    line3d(dl, b, v3(low, r.max.y, fl->z_low),
-                           v3(high, r.max.y, fl->z_high), rail, rail_px);
-                } else {
-                    line3d(dl, b, v3(r.min.x, low, fl->z_low),
-                           v3(r.min.x, high, fl->z_high), rail, rail_px);
-                    line3d(dl, b, v3(r.max.x, low, fl->z_low),
-                           v3(r.max.x, high, fl->z_high), rail, rail_px);
-                }
-            }
-            for (int k = 0; k < sw->landing_count; k++) {
-                const StairwellLanding* ld = &sw->landings[k];
-                if (ld->z <= f || ld->z > f + 1.0f) continue;
-                ImVec2 p;
-                if (project3d(b, v3(0.5f * (ld->rect.min.x + ld->rect.max.x),
-                                    0.5f * (ld->rect.min.y + ld->rect.max.y),
-                                    ld->z + 0.04f),
-                              &p)) {
-                    char label[16];
-                    snprintf(label, sizeof label, "%.1fF", ld->z + 1.0f);
-                    ImDrawList_AddTextImFontPtrEx(
-                        dl, igGetFont(), 12.0f,
-                        (ImVec2){ p.x - 10.0f, p.y - 6.0f },
-                        col32a(0xffb86c, 235), label, NULL, 0.0f, NULL);
-                }
-            }
-            if (!e->play_mode || e->play_debug) {
-                Rect sb = stairwell_bounds(sw);
-                ImVec2 p;
-                if (project3d(b, v3(0.5f * (sb.min.x + sb.max.x),
-                                    0.5f * (sb.min.y + sb.max.y),
-                                    0.5f * (f + f + 1.0f)),
-                              &p)) {
-                    char pair[24];
-                    snprintf(pair, sizeof pair, "%s<->%s",
-                             FLOOR_LABELS[sw->low_floor],
-                             FLOOR_LABELS[sw->high_floor]);
-                    ImDrawList_AddTextImFontPtrEx(
-                        dl, igGetFont(), 11.0f, (ImVec2){ p.x + 4.0f, p.y },
-                        col32a(STAIR_FLIGHT_LINE_COL, 210), pair, NULL, 0.0f,
-                        NULL);
-                }
-            }
-        }
-    }
-}
-
-static void draw_waypoint_3d(const Editor* e, ImDrawList* dl,
-                             const View3DBasis* b, int i) {
-    ImVec2 base, top;
-    Vec3 p = v3(e->player_waypoints[i].x, e->player_waypoints[i].y,
-                e->player_waypoint_z[i]);
-    if (!project3d(b, p, &base) ||
-        !project3d(b, v3(p.x, p.y, p.z + 0.10f), &top)) {
-        return;
-    }
-    unsigned rgb = e->player_waypoint_colors[i];
-    ImDrawList_AddLineEx(dl, base, top, col32a(rgb, 190), 1.6f, 0);
-    const float half = 7.0f;
-    ImDrawList_AddRectFilledEx(dl, (ImVec2){ top.x - half, top.y - half },
-                               (ImVec2){ top.x + half, top.y + half },
-                               col32a(rgb, 235), 0.0f, 0);
-    ImDrawList_AddRectEx(dl, (ImVec2){ top.x - half - 1.0f, top.y - half - 1.0f },
-                         (ImVec2){ top.x + half + 1.0f, top.y + half + 1.0f },
-                         col32a(0xf8f8f2, 220), 0.0f, 1.2f, 0);
-    char label[8];
-    snprintf(label, sizeof label, "%d", i + 1);
-    ImVec2 sz = ImFont_CalcTextSizeA(igGetFont(), 10.0f, FLT_MAX, 0.0f, label);
-    ImDrawList_AddTextImFontPtrEx(
-        dl, igGetFont(), 10.0f,
-        (ImVec2){ top.x - sz.x * 0.5f, top.y - sz.y * 0.5f },
-        col32(0x282a36), label, NULL, 0.0f, NULL);
-}
-
-static EDITOR_UNUSED bool z_on_floor_3d(float z, int floor) {
-    return fabsf(z - (float)floor) <= 0.08f;
-}
-
-static EDITOR_UNUSED bool z_in_band_3d(float z, int band) {
-    return z > (float)band + 0.08f && z <= (float)(band + 1) - 0.08f;
-}
-
-static float pixels_per_world_3d(const View3DBasis* b, Vec3 p) {
-    ImVec2 a, c;
-    if (!project3d(b, p, &a) ||
-        !project3d(b, v3(p.x + 1.0f, p.y, p.z), &c)) {
-        return 0.0f;
-    }
-    return screen_dist(a, c);
-}
-
-static void draw_player_ring_3d(const Editor* e, ImDrawList* dl,
-                                const View3DBasis* b, unsigned alpha) {
-    if (e->player_floor < 0) return;
-    const Level* owner = level_for_floor_const(e, e->player_floor);
-    if (!owner || !owner->player_present) return;
-    Vec3 center = v3(owner->player_pos.x, owner->player_pos.y,
-                     e->player_z + 0.015f);
-    ImVec2 c;
-    if (!project3d(b, center, &c)) return;
-    float ps = pixels_per_world_3d(b, center);
-    float radius = fmaxf(6.0f, 2.6f * ps);
-    ImDrawList_AddCircleEx(dl, c, radius, col32a(0x8be9fd, alpha), 16, 1.0f,
-                           0);
-}
-
-static EDITOR_UNUSED void draw_player_3d(const Editor* e, ImDrawList* dl,
-                           const View3DBasis* b) {
-    if (e->player_floor < 0) return;
-    const Level* owner = level_for_floor_const(e, e->player_floor);
-    if (!owner || !owner->player_present) return;
-    float heading = owner->player_heading;
-    Vec2 pos = owner->player_pos;
-    Vec2 fwd = v2(sinf(heading), -cosf(heading));
-    float z = e->player_z + 0.03f;
-    ImVec2 center, ahead;
-    if (!project3d(b, v3(pos.x, pos.y, z), &center) ||
-        !project3d(b, v3(pos.x + fwd.x, pos.y + fwd.y, z), &ahead)) {
-        return;
-    }
-    float dir_len = screen_dist(center, ahead);
-    ImVec2 sd = { 1.0f, 0.0f };
-    if (dir_len > 0.01f) {
-        sd.x = (ahead.x - center.x) / dir_len;
-        sd.y = (ahead.y - center.y) / dir_len;
-    }
-    float ps = pixels_per_world_3d(b, v3(pos.x, pos.y, z));
-    float size = clampf(3.0f * ps, 6.0f, 16.0f);
-    ImVec2 side = { -sd.y * size * 0.55f, sd.x * size * 0.55f };
-    ImVec2 tip = { center.x + sd.x * size, center.y + sd.y * size };
-    ImVec2 base = { center.x - sd.x * size * 0.55f,
-                    center.y - sd.y * size * 0.55f };
-    ImVec2 tris[3] = {
-        tip,
-        { base.x + side.x, base.y + side.y },
-        { base.x - side.x, base.y - side.y },
-    };
-    ImDrawList_AddConvexPolyFilled(dl, tris, 3, col32a(0xf3f3f3, 235), 0);
-    ImDrawList_AddPolyline(dl, tris, 3, col32a(0x1e2028, 230), 1.4f,
-                           ImDrawFlags_Closed);
-    line3d(dl, b, v3(pos.x, pos.y, e->player_z),
-           v3(pos.x, pos.y, e->player_z + 0.12f), col32a(0x8be9fd, 210),
-           1.6f);
-    draw_player_ring_3d(e, dl, b, 120);
-}
-
-static void draw_tag3d(ImDrawList* dl, ImVec2 anchor, const char* text,
-                       ImU32 text_col) {
-    ImVec2 sz = ImFont_CalcTextSizeA(igGetFont(), 11.0f, FLT_MAX, 0.0f, text);
-    ImVec2 p0 = { anchor.x - 2.0f, anchor.y - sz.y - 3.0f };
-    ImVec2 p1 = { p0.x + sz.x + 6.0f, p0.y + sz.y + 3.0f };
-    ImDrawList_AddRectFilledEx(dl, p0, p1, col32a(0x101114, 210), 3.0f, 0);
-    ImDrawList_AddRectEx(dl, p0, p1, col32a(0x3a4048, 210), 3.0f, 1.0f, 0);
-    ImDrawList_AddTextImFontPtrEx(
-        dl, igGetFont(), 11.0f, (ImVec2){ p0.x + 3.0f, p0.y + 1.0f },
-        text_col, text, NULL, 0.0f, NULL);
-}
-
-static void draw_hover3d(const Editor* e, ImDrawList* dl,
-                         const View3DBasis* b) {
-    if (!e->play_mode || !e->hover3d_valid || e->view3d_orbit_active ||
-        e->view3d_pan_active || e->view3d_dragged) {
-        return;
-    }
-    const RouteEndpoint3D* ep = &e->hover3d_ep;
-    if (ep->sw_ref >= 0) {
-        ImVec2 p;
-        if (!project3d(b, v3(ep->pos.x, ep->pos.y, ep->pos.z + 0.03f), &p)) {
-            return;
-        }
-        float r = 7.0f;
-        ImDrawList_AddQuadFilled(dl, (ImVec2){ p.x, p.y - r },
-                                 (ImVec2){ p.x + r, p.y },
-                                 (ImVec2){ p.x, p.y + r },
-                                 (ImVec2){ p.x - r, p.y },
-                                 col32a(0x8be9fd, 90));
-        ImDrawList_AddQuadEx(dl, (ImVec2){ p.x, p.y - r },
-                             (ImVec2){ p.x + r, p.y },
-                             (ImVec2){ p.x, p.y + r },
-                             (ImVec2){ p.x - r, p.y },
-                             col32a(0x58d68d, 210), 2.0f, 0);
-        char label[16];
-        snprintf(label, sizeof label, "%.1fF", ep->pos.z + 1.0f);
-        draw_tag3d(dl, (ImVec2){ p.x + 9.0f, p.y - 4.0f }, label,
-                   col32(0x8be9fd));
-        return;
-    }
-    float half = NAV_CELL_SIZE * 0.5f;
-    Vec3 cell[4] = {
-        v3(ep->pos.x - half, ep->pos.y - half, ep->pos.z + 0.02f),
-        v3(ep->pos.x + half, ep->pos.y - half, ep->pos.z + 0.02f),
-        v3(ep->pos.x + half, ep->pos.y + half, ep->pos.z + 0.02f),
-        v3(ep->pos.x - half, ep->pos.y + half, ep->pos.z + 0.02f),
-    };
-    Vec2 sp[8];
-    int n = view3d_clip_poly(b, cell, 4, sp, 8, NULL);
-    if (n >= 3) {
-        ImVec2 pts[8];
-        for (int i = 0; i < n; i++) pts[i] = (ImVec2){ sp[i].x, sp[i].y };
-        ImDrawList_AddConvexPolyFilled(dl, pts, n, col32a(0x2f8f5a, 70), 0);
-        ImDrawList_AddPolyline(dl, pts, n, col32a(0x58d68d, 220), 1.8f,
-                               ImDrawFlags_Closed);
-        char label[8];
-        snprintf(label, sizeof label, "%s",
-                 FLOOR_LABELS[floor_of_z(e, ep->pos.z)]);
-        draw_tag3d(dl, (ImVec2){ pts[0].x, pts[0].y - 4.0f }, label,
-                   col32(0x58d68d));
-    }
-}
-
-static bool pick_point_3d(Editor* e, const View3DBasis* b, ImVec2 mouse,
-                          RouteEndpoint3D* out) {
-    Vec2 screen = { mouse.x, mouse.y };
-    Vec3 ro, rd;
-    view3d_screen_ray(b, screen, &ro, &rd);
-    ensure_nav(e);
-    float best_t = FLT_MAX;
-    bool found = false;
-    RouteEndpoint3D best;
-    /* Landings. */
-    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-        const Level* lv = level_for_floor_const(e, f);
-        if (!lv) continue;
-        for (int si = 0; si < lv->stairwell_count; si++) {
-            const Stairwell* sw = &lv->stairwells[si];
-            if (floor_hidden_3d(e, sw->low_floor) &&
-                floor_hidden_3d(e, sw->high_floor)) {
-                continue;
-            }
-            for (int k = 0; k < sw->landing_count; k++) {
-                const StairwellLanding* ld = &sw->landings[k];
-                Vec2 xy;
-                float t = 0.0f;
-                if (!view3d_ray_plane_z(ro, rd, ld->z * b->floor_spacing,
-                                        VIEW3D_NEAR_Z, &xy, &t)) {
-                    continue;
-                }
-                Rect r = ld->rect;
-                r.min.x -= 0.5f;
-                r.min.y -= 0.5f;
-                r.max.x += 0.5f;
-                r.max.y += 0.5f;
-                if (!rect_contains(r, xy) || t >= best_t) continue;
-                RouteEndpoint3D ep;
-                if (resolve_endpoint_3d(e, ld->z, xy, false, &ep)) {
-                    best = ep;
-                    best_t = t;
-                    found = true;
-                }
-            }
-        }
-    }
-    /* Exact sloped flights. */
-    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-        const Level* lv = level_for_floor_const(e, f);
-        if (!lv) continue;
-        for (int si = 0; si < lv->stairwell_count; si++) {
-            const Stairwell* sw = &lv->stairwells[si];
-            if (floor_hidden_3d(e, sw->low_floor) &&
-                floor_hidden_3d(e, sw->high_floor)) {
-                continue;
-            }
-            for (int k = 0; k < sw->flight_count; k++) {
-                const StairwellFlight* fl = &sw->flights[k];
-                Vec2 dir = stairwell_flight_dir_vec(fl->dir);
-                Vec2 xy;
-                float zw = 0.0f;
-                float t = 0.0f;
-                if (!view3d_ray_sloped_rect(
-                        ro, rd, fl->rect, dir, fl->z_low * b->floor_spacing,
-                        fl->z_high * b->floor_spacing, VIEW3D_NEAR_Z, &xy,
-                        &zw, &t)) {
-                    continue;
-                }
-                if (t >= best_t) continue;
-                RouteEndpoint3D ep;
-                if (resolve_endpoint_3d(e, zw / b->floor_spacing, xy, false,
-                                        &ep)) {
-                    best = ep;
-                    best_t = t;
-                    found = true;
-                }
-            }
-        }
-    }
-    /* Flat floor planes, top floor first. */
-    for (int f = e->floor_count - 1; f >= 0; f--) {
-        if (floor_hidden_3d(e, f)) continue;
-        Vec2 xy;
-        float t = 0.0f;
-        if (!view3d_ray_plane_z(ro, rd, (float)f * b->floor_spacing,
-                                VIEW3D_NEAR_Z, &xy, &t)) {
-            continue;
-        }
-        if (t >= best_t) continue;
-        RouteEndpoint3D ep;
-        if (resolve_endpoint_3d(e, (float)f, xy, false, &ep)) {
-            best = ep;
-            best_t = t;
-            found = true;
-        }
-    }
-    if (found && out) *out = best;
-    return found;
-}
-
-static void handle_canvas_input_3d(Editor* e, bool hovered,
-                                   bool have_pointer) {
-    ImGuiIO* io = igGetIO();
-    if (e->modal != MODAL_NONE) return;
-    e->cursor_valid = false;
-    if (!have_pointer) {
-        e->view3d_orbit_active = false;
-        e->view3d_pan_active = false;
-        e->view3d_dragged = false;
-        e->hover3d_valid = false;
-        return;
-    }
-    View3DBasis b;
-    view3d_basis(&e->cam3d, e->canvas, &b);
-    if (hovered && io->MouseWheel != 0.0f) {
-        view3d_zoom(&e->cam3d, io->MouseWheel);
-        return;
-    }
-    bool space = igIsKeyDown(ImGuiKey_Space);
-    bool down0 = io->MouseDown[0];
-    bool down1 = io->MouseDown[1];
-    bool down2 = io->MouseDown[2];
-    if (!e->view3d_orbit_active && !e->view3d_pan_active && hovered) {
-        bool want_pan = down2 || (down1 && io->KeyShift) ||
-                        (down0 && space && !e->play_mode);
-        bool want_orbit = down1 || down0;
-        if (want_pan || want_orbit) {
-            e->view3d_press_screen = v2(io->MousePos.x, io->MousePos.y);
-            e->view3d_dragged = false;
-            e->view3d_click_double =
-                down0 && (io->MouseDoubleClicked[0] != false);
-            if (want_pan) {
-                e->view3d_pan_active = true;
-                e->view3d_pan_vertical = down2 && io->KeyShift;
-                e->view3d_button = down2 ? 2 : (down1 ? 1 : 0);
-            } else {
-                e->view3d_orbit_active = true;
-                e->view3d_button = down1 ? 1 : 0;
-            }
-        }
-    }
-    if (e->view3d_orbit_active || e->view3d_pan_active) {
-        bool held = e->view3d_button == 0
-                        ? down0
-                        : (e->view3d_button == 1 ? down1 : down2);
-        if (held) {
-            float moved = screen_dist(io->MousePos,
-                                      v2_to_im(e->view3d_press_screen));
-            if (moved >= DRAG_START_PX) e->view3d_dragged = true;
-            float dx = io->MouseDelta.x;
-            float dy = io->MouseDelta.y;
-            if (e->view3d_pan_active) {
-                if (e->view3d_pan_vertical) {
-                    e->cam3d.target.z =
-                        clampf(e->cam3d.target.z - dy * 0.01f, 0.0f,
-                               (float)(e->floor_count > 1
-                                           ? e->floor_count - 1
-                                           : 0));
-                } else {
-                    view3d_pan(&e->cam3d, &b, dx, dy);
-                }
-            } else if (e->view3d_dragged) {
-                view3d_orbit(&e->cam3d, dx, dy);
-            }
-        } else {
-            bool was_click = !e->view3d_dragged;
-            int button = e->view3d_button;
-            e->view3d_orbit_active = false;
-            e->view3d_pan_active = false;
-            e->view3d_dragged = false;
-            if (was_click && e->play_mode && button == 0) {
-                if (e->paused) {
-                    set_status(e, false, "Paused; press Space to resume");
-                } else {
-                    RouteEndpoint3D ep;
-                    view3d_basis(&e->cam3d, e->canvas, &b);
-                    if (pick_point_3d(e, &b, io->MousePos, &ep)) {
-                        player_click_endpoint_3d(
-                            e, ep, e->view3d_click_double);
-                    }
-                }
-            }
-        }
-    }
-    e->hover3d_valid = false;
-    if (e->play_mode && hovered && !e->view3d_orbit_active &&
-        !e->view3d_pan_active && !e->view3d_dragged) {
-        RouteEndpoint3D ep;
-        if (pick_point_3d(e, &b, io->MousePos, &ep)) {
-            e->hover3d_valid = true;
-            e->hover3d_ep = ep;
-        }
-    }
-}
-
-static void view3d_pill_rect(const Editor* e, ImVec2* pmin, ImVec2* pmax) {
-    *pmin = (ImVec2){ e->canvas.min.x + 10.0f, e->canvas.min.y + 8.0f };
-    *pmax = (ImVec2){ pmin->x + 74.0f, pmin->y + 22.0f };
-}
-
-static void view3d_controls_rect(const Editor* e, ImVec2* pmin,
-                                 ImVec2* pmax) {
-    *pmin = (ImVec2){ e->canvas.min.x + 8.0f, e->canvas.min.y + 36.0f };
-    *pmax = (ImVec2){ pmin->x + 226.0f, pmin->y + 140.0f };
-}
-
-static bool im_rect_has(ImVec2 a, ImVec2 b, ImVec2 p) {
-    return p.x >= a.x && p.x <= b.x && p.y >= a.y && p.y <= b.y;
-}
-
-static void draw_view3d_hud(Editor* e, ImVec2 mouse, bool have_pointer) {
-    (void)mouse;
-    (void)have_pointer;
+static void draw_stairs_level(const Editor* e, const Level* level,
+                              float alpha_scale) {
     ImDrawList* dl = igGetWindowDrawList();
-    ImVec2 pmin, pmax;
-    view3d_pill_rect(e, &pmin, &pmax);
-    float mid = (pmin.x + pmax.x) * 0.5f;
-    ImDrawList_AddRectFilledEx(dl, pmin, pmax, col32a(0x16181c, 220), 4.0f,
-                               0);
-    ImDrawList_AddRectEx(dl, pmin, pmax, col32a(0x5aa0c8, 180), 4.0f, 1.0f, 0);
-    ImVec2 hi_min = e->view_3d ? (ImVec2){ mid, pmin.y } : pmin;
-    ImVec2 hi_max = e->view_3d ? pmax : (ImVec2){ mid, pmax.y };
-    ImDrawList_AddRectFilledEx(dl, hi_min, hi_max, col32a(ACCENT_UI, 220),
-                               4.0f, 0);
-    ImFont* font = igGetFont();
-    ImDrawList_AddTextImFontPtrEx(
-        dl, font, 13.0f, (ImVec2){ pmin.x + 11.0f, pmin.y + 4.0f },
-        col32a(0xf3f3f3, e->view_3d ? 150 : 245), "2D", NULL, 0.0f, NULL);
-    ImDrawList_AddTextImFontPtrEx(
-        dl, font, 13.0f, (ImVec2){ mid + 11.0f, pmin.y + 4.0f },
-        col32a(0xf3f3f3, e->view_3d ? 245 : 150), "3D", NULL, 0.0f, NULL);
-    if (!e->view_3d) return;
-    ImVec2 cmin, cmax;
-    view3d_controls_rect(e, &cmin, &cmax);
-    ImDrawList_AddRectFilledEx(dl, cmin, cmax, col32a(0x101114, 210), 4.0f,
-                               0);
-    ImDrawList_AddRectEx(dl, cmin, cmax, col32a(0x2a2e34, 230), 4.0f, 1.0f, 0);
-    igSetCursorScreenPos((ImVec2){ cmin.x + 8.0f, cmin.y + 6.0f });
-    igBeginGroup();
-    igPushItemWidth(92.0f);
-    igSliderFloatEx("Spacing##3d", &e->cam3d.floor_spacing,
-                    VIEW3D_SPACING_MIN, VIEW3D_SPACING_MAX, "%.0f", 0);
-    igSliderFloatEx("Floor opacity##3d", &e->view3d_floor_alpha, 0.15f, 1.00f,
-                    "%.2f", 0);
-    igSliderFloatEx("Wall height##3d", &e->wall_height_frac, 0.30f, 1.00f,
-                    "%.2f", 0);
-    igPopItemWidth();
-    if (igButtonEx("Fit", (ImVec2){ 64.0f, 20.0f })) fit_camera_3d(e);
-    igSameLineEx(0.0f, 6.0f);
-    if (igButtonEx("Reset", (ImVec2){ 64.0f, 20.0f })) {
-        view3d_reset_angles(&e->cam3d);
-    }
-    igEndGroup();
-}
-
-static void draw_canvas_3d(Editor* e) {
-    ImDrawList* dl = igGetWindowDrawList();
-    View3DBasis b;
-    view3d_basis(&e->cam3d, e->canvas, &b);
-    draw_ground_grid_3d(e, dl, &b);
-    static Route3D route;
-    collect_route_3d(e, &route);
-    draw_route_xray_3d(e, dl, &b, &route);
-    /* Floor badges. */
-    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-        if (floor_hidden_3d(e, f)) continue;
-        const Level* lv = level_for_floor_const(e, f);
-        if (!lv) continue;
-        Rect bb = level_bounds(lv);
-        ImVec2 p;
-        bool active = e->play_mode
-                          ? fabsf(current_view_z(e) - (float)f) < 0.6f
-                          : f == e->floor_index;
-        if (project3d(&b, v3(bb.min.x - 6.0f, bb.min.y - 6.0f, (float)f),
-                      &p)) {
-            ImDrawList_AddTextImFontPtrEx(
-                dl, igGetFont(), 15.0f, p,
-                col32a(active ? ACCENT_COL : 0x9aa0a7, active ? 235 : 150),
-                FLOOR_LABELS[f], NULL, 0.0f, NULL);
-        }
-    }
-    /* Landing labels and stairwell pair badges. */
-    for (int lf = 0; lf < e->floor_count && lf < FLOOR_MAX; lf++) {
-        const Level* lv = level_for_floor_const(e, lf);
-        if (!lv) continue;
-        for (int si = 0; si < lv->stairwell_count; si++) {
-            const Stairwell* sw = &lv->stairwells[si];
-            if (floor_hidden_3d(e, sw->low_floor) &&
-                floor_hidden_3d(e, sw->high_floor)) {
-                continue;
-            }
-            for (int k = 0; k < sw->landing_count; k++) {
-                const StairwellLanding* ld = &sw->landings[k];
-                ImVec2 p;
-                if (!project3d(&b, v3(0.5f * (ld->rect.min.x + ld->rect.max.x),
-                                      0.5f * (ld->rect.min.y + ld->rect.max.y),
-                                      ld->z + 0.04f),
-                               &p)) {
-                    continue;
-                }
-                char label[16];
-                snprintf(label, sizeof label, "%.1fF", ld->z + 1.0f);
-                ImDrawList_AddTextImFontPtrEx(
-                    dl, igGetFont(), 12.0f, (ImVec2){ p.x - 10.0f, p.y - 6.0f },
-                    col32a(0xffb86c, 235), label, NULL, 0.0f, NULL);
-            }
-            if (!e->play_mode || e->play_debug) {
-                Rect sb = stairwell_bounds(sw);
-                ImVec2 p;
-                if (project3d(&b, v3(0.5f * (sb.min.x + sb.max.x),
-                                    0.5f * (sb.min.y + sb.max.y),
-                                    0.5f * (sw->low_floor + sw->high_floor)),
-                              &p)) {
-                    char pair[24];
-                    snprintf(pair, sizeof pair, "%s<->%s",
-                             FLOOR_LABELS[sw->low_floor],
-                             FLOOR_LABELS[sw->high_floor]);
-                    ImDrawList_AddTextImFontPtrEx(
-                        dl, igGetFont(), 11.0f, (ImVec2){ p.x + 4.0f, p.y },
-                        col32a(STAIR_FLIGHT_LINE_COL, 210), pair, NULL, 0.0f,
-                        NULL);
-                }
-            }
-        }
-    }
-    for (int i = 0; i < e->player_waypoint_count; i++) {
-        if (!floor_hidden_3d(e, e->player_waypoint_floors[i])) {
-            draw_waypoint_3d(e, dl, &b, i);
-        }
-    }
-    if (e->player_floor >= 0) {
-        draw_player_ring_3d(e, dl, &b, 70);
-    }
-    if (e->play_mode && e->hover3d_valid) {
-        draw_hover3d(e, dl, &b);
+    for (int i = 0; i < level->stairs_count; i++) {
+        const Stairs* s = &level->stairs[i];
+        stair_treads(e, dl, level_stairs_rect(s), s->dir, s->steps, s->bottom,
+                     s->fade, s->min_alpha * alpha_scale,
+                     s->max_alpha * alpha_scale, STAIR_COL);
     }
 }
 
-static void update_camera_3d(Editor* e, float dt) {
-    if (!e->view_3d || !e->play_mode || !e->follow_player ||
-        e->view3d_orbit_active || e->view3d_pan_active ||
-        e->player_floor < 0) {
-        return;
-    }
-    const Level* owner = level_for_floor_const(e, e->player_floor);
-    if (!owner || !owner->player_present) return;
-    Vec3 target = v3(owner->player_pos.x, owner->player_pos.y, e->player_z);
-    float t = dt > 0.0f ? 1.0f - expf(-10.0f * dt) : 1.0f;
-    e->cam3d.target.x = lerpf(e->cam3d.target.x, target.x, t);
-    e->cam3d.target.y = lerpf(e->cam3d.target.y, target.y, t);
-    e->cam3d.target.z = lerpf(e->cam3d.target.z, target.z, t);
+static void draw_stairs(const Editor* e) {
+    draw_stairs_level(e, &e->level, 1.0f);
 }
 
-/* GPU geometry replaces the old 2D stairwell pass, so keep its selection
-   outline and corner handles in the ImDrawList overlay. */
-static void draw_stairwell_selection_2d(Editor* e) {
-    if (sel_count(&e->selection) <= 0) return;
-    ImDrawList* dl = igGetWindowDrawList();
-    ImU32 col = col32(SELECT_COL);
+static void draw_stairwells_for_floor(const Editor* e, int floor,
+                                      float alpha_scale, bool selected_ok) {
     for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
         const Level* lv = level_for_floor_const(e, f);
         if (!lv) continue;
         for (int i = 0; i < lv->stairwell_count; i++) {
-            if (!sel_has(&e->selection, SEL_STAIRWELL, sw_ref(f, i))) continue;
-            Rect b = stairwell_bounds(&lv->stairwells[i]);
-            ImVec2 pmin = world_to_screen(e, b.min);
-            ImVec2 pmax = world_to_screen(e, b.max);
-            ImDrawList_AddRectEx(dl, pmin, pmax, col, 0.0f, 2.0f, 0);
-            float h = 4.0f;
-            ImVec2 corners[4] = { pmin, { pmax.x, pmin.y }, pmax,
-                                  { pmin.x, pmax.y } };
-            for (int k = 0; k < 4; k++) {
-                ImDrawList_AddRectFilledEx(
-                    dl, (ImVec2){ corners[k].x - h, corners[k].y - h },
-                    (ImVec2){ corners[k].x + h, corners[k].y + h }, col, 0.0f,
-                    0);
-            }
+            const Stairwell* sw = &lv->stairwells[i];
+            if (!stairwell_visible_on(sw, floor)) continue;
+            int ref = sw_ref(f, i);
+            bool selected =
+                selected_ok && sel_has(&e->selection, SEL_STAIRWELL, ref);
+            bool guides = e->play_mode ? e->play_debug : true;
+            draw_stairwell(e, sw, alpha_scale, selected, guides);
         }
     }
+}
+
+static void draw_wall_segment(const Editor* e, ImDrawList* dl,
+                              const Wall* wall, float t0, float t1,
+                              ImU32 col, float thickness) {
+    if (t1 - t0 <= 0.00001f) return;
+    Vec2 a = segment_point(wall->a, wall->b, t0);
+    Vec2 b = segment_point(wall->a, wall->b, t1);
+    ImDrawList_AddLineEx(dl, world_to_screen(e, a), world_to_screen(e, b),
+                         col, thickness, 0);
+}
+
+static void draw_walls_level(const Editor* e, const Level* level,
+                             float alpha_scale) {
+    ImDrawList* dl = igGetWindowDrawList();
+    float wall_px = 2.0f;
+    bool nav_on = level == &e->level && !e->play_mode && e->show_nav_cells;
+    unsigned rgb = nav_on ? WALL_NAV_COL : WALL_COL;
+    unsigned alpha = (unsigned)(
+        WALL_ALPHA * alpha_scale * (nav_on ? 2.0f : 1.0f) + 0.5f);
+    ImU32 wall_col = col32a(rgb, alpha);
+    for (int i = 0; i < level->wall_count; i++) {
+        const Wall* w = &level->walls[i];
+        float t0[LEVEL_MAX_DOORS + 1];
+        float t1[LEVEL_MAX_DOORS + 1];
+        int n = level_wall_solid_spans_ex(level, w->id, 0.0f, true, t0, t1,
+                                          LEVEL_MAX_DOORS + 1);
+        for (int k = 0; k < n; k++) {
+            draw_wall_segment(e, dl, w, t0[k], t1[k], wall_col, wall_px);
+        }
+    }
+}
+
+static void draw_walls(const Editor* e) {
+    draw_walls_level(e, &e->level, 1.0f);
+}
+
+static void draw_doors_level(const Editor* e, const Level* level,
+                             float alpha_scale) {
+    ImDrawList* dl = igGetWindowDrawList();
+    unsigned alpha = (unsigned)(255.0f * alpha_scale + 0.5f);
+    for (int i = 0; i < level->door_count; i++) {
+        const Door* d = &level->doors[i];
+        if (d->hidden) continue;
+        const Wall* w = level_wall_by_id_const(level, d->wall);
+        if (!w) continue;
+        Vec2 a, b;
+        level_door_span(level, d, &a, &b);
+        draw_door_bar(dl, e, w, a, b, col32a(DOOR_WHITE_COL, alpha), 0.0f);
+    }
+}
+
+static void draw_doors(const Editor* e) {
+    draw_doors_level(e, &e->level, 1.0f);
+}
+
+static void draw_onion_skin(const Editor* e) {
+    if (e->play_mode || e->floor_count <= 1) return;
+    if (e->onion_floor < 0 || e->onion_floor >= e->floor_count ||
+        e->onion_floor == e->floor_index) {
+        return;
+    }
+    if (!e->floor_loaded[e->onion_floor]) return;
+    const Level* skin = &e->floor_levels[e->onion_floor];
+    float a = clampf(e->onion_alpha, 0.0f, 1.0f);
+    if (a <= 0.0f) return;
+    draw_stairs_level(e, skin, a);
+    draw_walls_level(e, skin, a);
+    draw_doors_level(e, skin, a);
+    draw_labels_level(e, skin, a);
+}
+
+static void draw_play_floors_crossfade(Editor* e) {
+    bool crossfading = e->play_mode && !e->view_manual_floor &&
+                       e->player_floor >= 0 && e->floor_count > 1;
+    float view_z = current_view_z(e);
+    int f_lo = (int)floorf(view_z);
+    if (f_lo < 0) f_lo = 0;
+    if (f_lo > e->floor_count - 1) f_lo = e->floor_count - 1;
+    int f_hi = f_lo + 1;
+    if (f_hi > e->floor_count - 1) f_hi = e->floor_count - 1;
+    float frac = f_lo == f_hi ? 0.0f : clampf(view_z - (float)f_lo, 0.0f, 1.0f);
+    if (frac <= 0.001f) {
+        const Level* lv = level_for_floor_const(e, f_lo);
+        if (lv) {
+            draw_stairs_level(e, lv, 1.0f);
+            draw_walls_level(e, lv, 1.0f);
+            draw_doors_level(e, lv, 1.0f);
+            draw_labels_level(e, lv, 1.0f);
+        }
+    } else {
+        const Level* lo = level_for_floor_const(e, f_lo);
+        const Level* hi = level_for_floor_const(e, f_hi);
+        if (lo) {
+            draw_stairs_level(e, lo, 1.0f - frac);
+            draw_walls_level(e, lo, 1.0f - frac);
+            draw_doors_level(e, lo, 1.0f - frac);
+            draw_labels_level(e, lo, 1.0f - frac);
+        }
+        if (hi) {
+            draw_stairs_level(e, hi, frac);
+            draw_walls_level(e, hi, frac);
+            draw_doors_level(e, hi, frac);
+            draw_labels_level(e, hi, frac);
+        }
+    }
+
+    const Stairwell* active_sw = NULL;
+    int active_stored_floor = -1;
+    if (crossfading && e->player_sw_ref >= 0) {
+        int af = sw_ref_floor(e->player_sw_ref);
+        int ai = sw_ref_index(e->player_sw_ref);
+        const Level* alv = level_for_floor_const(e, af);
+        if (alv && ai >= 0 && ai < alv->stairwell_count) {
+            active_sw = &alv->stairwells[ai];
+            active_stored_floor = af;
+        }
+    }
+    /* Pass 1: every non-active spanning stairwell, dimmed with elevation and
+       further damped when it overlaps the active stacked flight. */
+    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
+        const Level* lv = level_for_floor_const(e, f);
+        if (!lv) continue;
+        for (int i = 0; i < lv->stairwell_count; i++) {
+            const Stairwell* sw = &lv->stairwells[i];
+            if (sw == active_sw) continue;
+            bool spans = sw->low_floor <= f_hi && sw->high_floor >= f_lo;
+            if (!spans) continue;
+            float dist = 0.0f;
+            if (view_z < (float)sw->low_floor) {
+                dist = (float)sw->low_floor - view_z;
+            } else if (view_z > (float)sw->high_floor) {
+                dist = view_z - (float)sw->high_floor;
+            }
+            float alpha = clampf(1.0f - dist, 0.0f, 1.0f);
+            if (active_sw &&
+                rect_overlaps(stairwell_bounds(sw), stairwell_bounds(active_sw))) {
+                alpha *= 0.45f;
+            }
+            draw_stairwell(e, sw, alpha, false, e->play_debug);
+        }
+    }
+    (void)active_stored_floor;
+    /* Pass 2: the stairwell under the player stays crisp on top. */
+    if (active_sw) {
+        draw_stairwell(e, active_sw, 1.0f, false, e->play_debug);
+    }
+}
+
+static void draw_player(const Editor* e) {
+
+    if (!e->player_texture) return;
+    const Level* owner =
+        e->player_floor >= 0 ? level_for_floor_const(e, e->player_floor) : NULL;
+    if (!owner || !owner->player_present) return;
+    if (fabsf(e->player_z - current_view_z(e)) >= 0.99f) return;
+    ImDrawList* dl = igGetWindowDrawList();
+    Vec2 pos = owner->player_pos;
+    float heading = owner->player_heading;
+    Vec2 fwd = v2(sinf(heading), -cosf(heading));
+    Vec2 right = v2(cosf(heading), sinf(heading));
+    float half = PLAYER_SPRITE_WORLD * ZOOM_MAX * 0.5f;
+    ImVec2 c = world_to_screen(e, pos);
+    ImVec2 sf = { fwd.x, fwd.y };
+    ImVec2 sr = { right.x, right.y };
+    ImVec2 p[4] = {
+        { c.x + sf.x * half - sr.x * half, c.y + sf.y * half - sr.y * half },
+        { c.x + sf.x * half + sr.x * half, c.y + sf.y * half + sr.y * half },
+        { c.x - sf.x * half + sr.x * half, c.y - sf.y * half + sr.y * half },
+        { c.x - sf.x * half - sr.x * half, c.y - sf.y * half - sr.y * half },
+    };
+    ImTextureRef tex = { 0 };
+    tex._TexID = e->player_texture;
+    ImDrawList_AddImageQuadEx(dl, tex, p[0], p[1], p[2], p[3],
+                              (ImVec2){ 0, 0 }, (ImVec2){ 1, 0 },
+                              (ImVec2){ 1, 1 }, (ImVec2){ 0, 1 },
+                              IM_COL32_WHITE);
 }
 
 static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
@@ -8711,7 +7723,6 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     igPopStyleVarEx(2);
 
     igSetCursorScreenPos((ImVec2){ e->canvas.min.x, e->canvas.min.y });
-    igSetNextItemAllowOverlap();
     igInvisibleButton("##canvas_input",
                       (ImVec2){ e->canvas.max.x - e->canvas.min.x,
                                 e->canvas.max.y - e->canvas.min.y },
@@ -8719,95 +7730,65 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     bool hovered = have_pointer && igIsItemHovered(0);
     bool inside = have_pointer && rect_contains(e->canvas, v2(mouse.x, mouse.y));
     if (e->fit_pending) {
-        if (e->view_3d) fit_camera_3d(e);
-        else fit_camera(e);
+        fit_camera(e);
         e->fit_pending = false;
-    }
-
-    ImVec2 pill_min, pill_max, ctl_min, ctl_max;
-    view3d_pill_rect(e, &pill_min, &pill_max);
-    view3d_controls_rect(e, &ctl_min, &ctl_max);
-    bool over_pill = have_pointer && im_rect_has(pill_min, pill_max, mouse);
-    bool over_controls = e->view_3d && have_pointer &&
-                         im_rect_has(ctl_min, ctl_max, mouse);
-    bool over_hud = over_pill || over_controls;
-    if (over_pill && igIsMouseClicked(0)) {
-        set_view_3d(e, !e->view_3d);
-        over_controls = e->view_3d && have_pointer &&
-                        im_rect_has(ctl_min, ctl_max, mouse);
-        over_hud = true;
     }
 
     bool over_floors = false;
     if (have_pointer && e->floor_count > 1) {
-        int check = (e->play_mode && !e->view_3d) ? -1
-                                                   : floor_check_at(e, mouse);
+        int check = e->play_mode ? -1 : floor_check_at(e, mouse);
         int tab = floor_tab_at(e, mouse);
         if (check >= 0) {
             over_floors = true;
             if (igIsMouseClicked(0)) {
-                if (e->view_3d) {
-                    e->view3d_floor_hidden[check] =
-                        !e->view3d_floor_hidden[check];
-                    e->hover3d_valid = false;
-                    e->preview_count = 0;
-                } else {
-                    e->onion_floor = e->onion_floor == check ? -1 : check;
-                }
+                e->onion_floor = e->onion_floor == check ? -1 : check;
             }
         } else if (tab >= 0) {
             over_floors = true;
             if (igIsMouseClicked(0)) {
                 if (e->play_mode) e->view_manual_floor = true;
                 enter_floor(e, tab);
-                if (e->view_3d) {
-                    e->cam3d.target.z = (float)e->floor_index;
-                    e->cam3d.initialized = true;
-                    e->follow_player = false;
-                }
             }
         }
     }
-    if (e->view_3d) {
-        handle_canvas_input_3d(e, hovered && inside && !over_floors &&
-                                      !over_hud,
-                               have_pointer);
-    } else {
-        handle_canvas_input(e, hovered && inside && !over_floors && !over_hud,
-                            have_pointer);
-    }
+    handle_canvas_input(e, hovered && inside && !over_floors, have_pointer);
 
     ImDrawList* dl = igGetWindowDrawList();
-    if (e->view_3d) {
-        draw_canvas_3d(e);
+    ImDrawList_AddRectFilledEx(dl, v2_to_im(e->canvas.min),
+                               v2_to_im(e->canvas.max), col32(CANVAS_BG), 0.0f,
+                               0);
+    draw_grid(e);
+    draw_image_onion(e);
+    draw_onion_skin(e);
+    draw_nav_cells(e);
+    draw_nav_hover(e);
+    draw_shape_preview(e);
+    if (e->play_mode) {
+        draw_play_floors_crossfade(e);
     } else {
-        draw_grid(e);
-        draw_image_onion(e);
-        draw_nav_cells(e);
-        draw_nav_hover(e);
-        draw_shape_preview(e);
-        draw_spans(e);
-        draw_vertex_handles(e);
-        if (e->tool == TOOL_DOOR && e->cursor_valid && !gesture_active(e)) {
-            draw_door_ghost(e);
-        }
-        if (!e->play_mode) draw_labels(e);
-        draw_player_path(e);
-        draw_waypoints(e);
-        draw_snap_indicator(e);
-
-        if (have_pointer && e->gesture.kind == GESTURE_CHAIN) {
-            draw_chain_preview(e, mouse);
-        }
-        draw_stairwell_selection_2d(e);
-        draw_selection(e);
-        draw_marquee(e);
+        draw_stairs(e);
+        draw_walls(e);
+        draw_doors(e);
+        draw_stairwells_for_floor(e, e->floor_index, 1.0f, true);
     }
-    draw_view3d_hud(e, mouse, have_pointer);
+    draw_spans(e);
+    draw_vertex_handles(e);
+    if (e->tool == TOOL_DOOR && e->cursor_valid && !gesture_active(e)) {
+        draw_door_ghost(e);
+    }
+    if (!e->play_mode) draw_labels(e);
+    draw_player_path(e);
+    draw_waypoints(e);
+    draw_player(e);
+    draw_snap_indicator(e);
+
+    if (have_pointer && e->gesture.kind == GESTURE_CHAIN) {
+        draw_chain_preview(e, mouse);
+    }
+    draw_selection(e);
+    draw_marquee(e);
     draw_floor_selector(e, mouse, have_pointer);
     draw_status_strip(e);
-    /* Frame rate sits in the top right corner of the canvas, away from the
-       status strip, so it never moves while the status text changes. */
     {
         char fps[32];
         snprintf(fps, sizeof fps, "%.0f fps", (double)igGetIO()->Framerate);
@@ -8882,9 +7863,6 @@ static void draw_menu(Editor* e) {
         if (igBeginMenu("View")) {
             if (igMenuItemEx("Fit level", "F", false, true)) e->fit_pending = true;
             if (igMenuItemEx("Show grid##menu", "G", e->show_grid, true)) e->show_grid = !e->show_grid;
-            if (igMenuItemEx("3D View", "V", e->view_3d, true)) {
-                set_view_3d(e, !e->view_3d);
-            }
             igEndMenu();
         }
         if (igBeginMenu("Help")) {
@@ -9738,7 +8716,6 @@ static void draw_inspector(Editor* e) {
         igTextDisabled("Ctrl+Z undo, Ctrl+Shift+Z redo");
         igTextDisabled("Ctrl+S save, Ctrl+O open");
         igTextDisabled("P play mode   Space pause   C center player   Esc stop");
-        igTextDisabled("V 2D/3D   R reset 3D angle   [ ] spacing");
         igTextDisabled("D in play mode toggles the stair guide drawing");
         igTextDisabled("Play: click waypoints, double-click to walk");
         igTextDisabled("Middle-drag or Space+drag pans");
@@ -9821,13 +8798,6 @@ static void draw_help_modal(Editor* e) {
     igText("Ctrl+0 resets the zoom to 100 percent.");
     igBullet();
     igText("F fits the level, G toggles the grid, S toggles snapping.");
-    igText("3D View");
-    igBullet();
-    igText("V toggles the stacked 3D map view; drag orbits, middle-drag pans, wheel zooms.");
-    igBullet();
-    igText("R resets the 3D camera angle, F fits all floors, [ and ] change floor spacing.");
-    igBullet();
-    igText("In 3D Play mode, hover any floor, landing, or sloped flight to preview, then click to queue and double-click to walk.");
     igBullet();
     igText("Shift+S toggles object snapping.");
     igBullet();
@@ -10346,11 +9316,6 @@ static void handle_shortcuts(Editor* e) {
         set_play_mode(e, !e->play_mode);
         return;
     }
-    if (!io->KeyCtrl && !io->KeyAlt &&
-        igIsKeyPressedEx(ImGuiKey_V, false)) {
-        set_view_3d(e, !e->view_3d);
-        return;
-    }
     if (e->play_mode) {
         if (io->KeyCtrl && igIsKeyPressedEx(ImGuiKey_S, false)) {
             if (io->KeyShift) open_path_modal(e, MODAL_SAVE_AS);
@@ -10365,8 +9330,7 @@ static void handle_shortcuts(Editor* e) {
             return;
         }
         if (igIsKeyPressedEx(ImGuiKey_C, false)) {
-            if (e->view_3d) recenter_camera_3d(e);
-            else recenter_player_camera(e);
+            recenter_player_camera(e);
         }
         else if (igIsKeyPressedEx(ImGuiKey_Escape, false)) {
             clear_cross_target(e);
@@ -10380,21 +9344,7 @@ static void handle_shortcuts(Editor* e) {
             e->paused = false;
             set_status(e, false, "Player stopped");
         } else if (igIsKeyPressedEx(ImGuiKey_F, false)) {
-            if (e->view_3d) fit_camera_3d(e);
-            else e->fit_pending = true;
-        } else if (e->view_3d && igIsKeyPressedEx(ImGuiKey_R, false)) {
-            view3d_reset_angles(&e->cam3d);
-            set_status(e, false, "3D camera angle reset");
-        } else if (e->view_3d &&
-                   igIsKeyPressedEx(ImGuiKey_LeftBracket, false)) {
-            e->cam3d.floor_spacing =
-                clampf(e->cam3d.floor_spacing - 8.0f, VIEW3D_SPACING_MIN,
-                       VIEW3D_SPACING_MAX);
-        } else if (e->view_3d &&
-                   igIsKeyPressedEx(ImGuiKey_RightBracket, false)) {
-            e->cam3d.floor_spacing =
-                clampf(e->cam3d.floor_spacing + 8.0f, VIEW3D_SPACING_MIN,
-                       VIEW3D_SPACING_MAX);
+            e->fit_pending = true;
         } else if (igIsKeyPressedEx(ImGuiKey_G, false)) {
             e->show_grid = !e->show_grid;
         } else if (igIsKeyPressedEx(ImGuiKey_S, false)) {
@@ -10412,19 +9362,11 @@ static void handle_shortcuts(Editor* e) {
     if (e->floor_count > 1) {
         if (igIsKeyPressedEx(ImGuiKey_UpArrow, false)) {
             enter_floor(e, (e->floor_index + 1) % e->floor_count);
-            if (e->view_3d) {
-                e->cam3d.target.z = (float)e->floor_index;
-                e->cam3d.initialized = true;
-            }
             return;
         }
         if (igIsKeyPressedEx(ImGuiKey_DownArrow, false)) {
             enter_floor(e, (e->floor_index + e->floor_count - 1) %
                                e->floor_count);
-            if (e->view_3d) {
-                e->cam3d.target.z = (float)e->floor_index;
-                e->cam3d.initialized = true;
-            }
             return;
         }
     }
@@ -10435,8 +9377,7 @@ static void handle_shortcuts(Editor* e) {
         return;
     }
     if (!io->KeyCtrl && igIsKeyPressedEx(ImGuiKey_C, false)) {
-        if (e->view_3d) recenter_camera_3d(e);
-        else recenter_player_camera(e);
+        recenter_player_camera(e);
         return;
     }
 
@@ -10488,38 +9429,13 @@ static void handle_shortcuts(Editor* e) {
 
     for (int i = 0; i < TOOL_COUNT; i++) {
         if (igIsKeyPressedEx(ImGuiKey_1 + i, false)) {
-            if (e->view_3d) {
-                set_status(e, false, "Switch to 2D view (V) to edit");
-                return;
-            }
             switch_tool(e, (Tool)i);
             return;
         }
     }
-    if (e->view_3d && igIsKeyPressedEx(ImGuiKey_R, false)) {
-        view3d_reset_angles(&e->cam3d);
-        set_status(e, false, "3D camera angle reset");
-        return;
-    }
-    if (e->view_3d && igIsKeyPressedEx(ImGuiKey_LeftBracket, false)) {
-        e->cam3d.floor_spacing =
-            clampf(e->cam3d.floor_spacing - 8.0f, VIEW3D_SPACING_MIN,
-                   VIEW3D_SPACING_MAX);
-        return;
-    }
-    if (e->view_3d && igIsKeyPressedEx(ImGuiKey_RightBracket, false)) {
-        e->cam3d.floor_spacing =
-            clampf(e->cam3d.floor_spacing + 8.0f, VIEW3D_SPACING_MIN,
-                   VIEW3D_SPACING_MAX);
-        return;
-    }
     if (igIsKeyPressedEx(ImGuiKey_F, false)) {
-        if (e->view_3d) {
-            fit_camera_3d(e);
-        } else {
-            e->fit_pending = true;
-            set_status(e, false, "Fit level");
-        }
+        e->fit_pending = true;
+        set_status(e, false, "Fit level");
     }
     if (io->KeyShift && igIsKeyPressedEx(ImGuiKey_S, false)) {
         e->snap_objects = !e->snap_objects;
@@ -10736,13 +9652,6 @@ Editor* editor_create(const char* startup_path) {
     e->camera.center = v2(0.0f, 0.0f);
     e->camera.zoom = ZOOM_100;
     e->camera_zoom_active = false;
-    view3d_init(&e->cam3d);
-    e->view_3d = false;
-    e->view3d_floor_alpha = 1.0f;
-    e->wall_height_frac = 0.78f;
-    for (int i = 0; i < FLOOR_MAX; i++) e->view3d_floor_hidden[i] = false;
-    const char* start_3d = getenv("INK_START_3D");
-    if (start_3d && start_3d[0] && start_3d[0] != '0') e->view_3d = true;
     e->tool = TOOL_SELECT;
     e->selection.primary.kind = SEL_NONE;
     e->selection.primary.index = -1;
@@ -10890,151 +9799,6 @@ Editor* editor_create(const char* startup_path) {
 }
 
 
-void editor_render_3d(Editor* e) {
-    if (!e) return;
-    Rect canvas = e->canvas;
-    if (canvas.max.x - canvas.min.x < 4.0f ||
-        canvas.max.y - canvas.min.y < 4.0f) {
-        return;
-    }
-    float spacing = e->cam3d.floor_spacing > 1.0f ? e->cam3d.floor_spacing
-                                                  : VIEW3D_SPACING_DEFAULT;
-    Mat4 mvp;
-    if (e->view_3d) {
-        view3d_perspective_mvp(&e->cam3d, canvas, VIEW3D_NEAR_Z, 4000.0f, &mvp);
-    } else {
-        float z_max = (float)(e->floor_count > 0 ? e->floor_count - 1 : 0) *
-                          spacing +
-                      spacing * 1.2f;
-        view3d_ortho_2d_mvp(e->camera.center, e->camera.zoom, canvas, -4.0f,
-                            z_max, &mvp);
-    }
-    render3d_begin(&mvp, canvas, sapp_dpi_scale());
-
-    bool floors_rendered[FLOOR_MAX] = { false, false, false };
-    float view_z = current_view_z(e);
-    if (e->view_3d) {
-        unsigned hidden_mask = 0;
-        for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-            if (floor_hidden_3d(e, f)) {
-                hidden_mask |= 1u << f;
-                continue;
-            }
-            const Level* lv = level_for_floor_const(e, f);
-            if (!lv) continue;
-            bool active = e->play_mode ? fabsf(view_z - (float)f) < 0.6f
-                                       : f == e->floor_index;
-            render3d_add_floor(lv, cached_floor_nav(e, f), f, spacing,
-                               e->wall_height_frac,
-                               active ? 1.0f : e->view3d_floor_alpha, active,
-                               e->door_open[f]);
-            floors_rendered[f] = true;
-        }
-        for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-            const Level* lv = level_for_floor_const(e, f);
-            if (lv) {
-                render3d_add_stairwells(lv, spacing, 1.0f, -1, -1,
-                                        hidden_mask);
-            }
-        }
-    } else if (e->play_mode && e->player_floor >= 0) {
-        float lo_a = 1.0f;
-        float hi_a = 0.0f;
-        crossfade_alphas(e, &lo_a, &hi_a);
-        int f_lo = (int)floorf(view_z);
-        if (f_lo < 0) f_lo = 0;
-        if (f_lo > e->floor_count - 1) f_lo = e->floor_count - 1;
-        int f_hi = f_lo + 1;
-        if (f_hi > e->floor_count - 1) f_hi = e->floor_count - 1;
-        if (f_lo == f_hi) {
-            lo_a = 1.0f;
-            hi_a = 0.0f;
-        }
-        const Level* lv_lo = level_for_floor_const(e, f_lo);
-        if (lv_lo) {
-            render3d_add_floor(lv_lo, cached_floor_nav(e, f_lo), f_lo, spacing,
-                               e->wall_height_frac, lo_a, true,
-                               e->door_open[f_lo]);
-            floors_rendered[f_lo] = true;
-        }
-        if (f_hi != f_lo) {
-            const Level* lv_hi = level_for_floor_const(e, f_hi);
-            if (lv_hi) {
-                render3d_add_floor(lv_hi, cached_floor_nav(e, f_hi), f_hi,
-                                   spacing, e->wall_height_frac, hi_a, true,
-                                   e->door_open[f_hi]);
-                floors_rendered[f_hi] = true;
-            }
-        }
-        float stair_a = fmaxf(lo_a, hi_a);
-        for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-            const Level* lv = level_for_floor_const(e, f);
-            if (lv) {
-                render3d_add_stairwells(lv, spacing, stair_a, f_lo, f_hi, 0);
-            }
-        }
-    } else {
-        const Level* lv = level_for_floor_const(e, e->floor_index);
-        if (lv) {
-            render3d_add_floor(lv, cached_floor_nav(e, e->floor_index),
-                               e->floor_index, spacing, e->wall_height_frac,
-                               1.0f, true, e->door_open[e->floor_index]);
-            floors_rendered[e->floor_index] = true;
-        }
-        if (e->onion_floor >= 0 && e->onion_floor < e->floor_count &&
-            e->onion_floor != e->floor_index) {
-            const Level* onion = level_for_floor_const(e, e->onion_floor);
-            if (onion) {
-                render3d_add_floor(onion, cached_floor_nav(e, e->onion_floor),
-                                   e->onion_floor, spacing,
-                                   e->wall_height_frac, e->onion_alpha, false,
-                                   e->door_open[e->onion_floor]);
-                floors_rendered[e->onion_floor] = true;
-            }
-        }
-        for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-            const Level* lv = level_for_floor_const(e, f);
-            if (lv) {
-                render3d_add_stairwells(lv, spacing, 1.0f, e->floor_index, -1,
-                                        0);
-            }
-        }
-    }
-
-    if (e->play_mode && e->view_3d) {
-        static Route3D route;
-        collect_route_3d(e, &route);
-        for (int i = 0; i + 1 < route.count; i++) {
-            render3d_add_route(&route.pts[i], 2, spacing, route.rgb[i]);
-        }
-    }
-
-    if (e->player_floor >= 0) {
-        const Level* owner = level_for_floor_const(e, e->player_floor);
-        bool visible = false;
-        if (e->view_3d) {
-            visible = !floor_hidden_3d(e, e->player_floor);
-        } else if (e->play_mode) {
-            visible = floors_rendered[e->player_floor] ||
-                      fabsf(e->player_z - view_z) < 1.01f;
-        } else {
-            visible = fabsf(e->player_z - (float)e->floor_index) < 0.99f;
-        }
-
-        if (owner && owner->player_present && visible) {
-            float h = clampf(0.36f * spacing, 14.0f, 19.2f);
-            render3d_add_player(owner->player_pos, owner->player_heading,
-                                e->player_z, spacing, h);
-        }
-    }
-    render3d_end();
-}
-
-void editor_draw_3d(Editor* e) {
-    (void)e;
-    render3d_draw();
-}
-
 void editor_destroy(Editor* e) {
     if (!e) return;
     release_image_onion(e);
@@ -11045,7 +9809,6 @@ void editor_destroy(Editor* e) {
     if (e->player_view.id) sg_destroy_view(e->player_view);
     if (e->player_image.id) sg_destroy_image(e->player_image);
     for (int i = 0; i < FLOOR_MAX; i++) history_shutdown(&e->floor_history[i]);
-    render3d_shutdown();
     free(e);
 }
 
@@ -11064,22 +9827,12 @@ void editor_frame(Editor* e) {
     if (canvas_x1 < canvas_x0 + 80.0f) canvas_x1 = canvas_x0 + 80.0f;
     e->canvas = rect_from_points(v2(canvas_x0, e->menu_height), v2(canvas_x1, bottom));
 
-    if (e->view_3d && !e->cam3d.initialized) {
-        if (e->fit_pending) {
-            e->fit_pending = false;
-            fit_camera_3d(e);
-        } else {
-            init_view3d_camera(e);
-        }
-    }
     cross_repro_frame(e);
     if (!e->paused) {
         update_player(e, io->DeltaTime);
         update_camera(e, io->DeltaTime);
-        update_camera_3d(e, io->DeltaTime);
     }
     update_player_preview(e);
-    update_doors(e, io->DeltaTime);
     draw_left_panel(e);
     draw_inspector(e);
     draw_canvas(e, io->MousePos, mouse_available(io->MousePos));

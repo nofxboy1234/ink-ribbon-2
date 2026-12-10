@@ -17,7 +17,5 @@ bool editor_load_onion_image(Editor* editor, const char* path);
 /* Builds and handles the complete editor UI for one ImGui frame. Call after
    simgui_new_frame and before simgui_flush. */
 void editor_frame(Editor* editor);
-void editor_render_3d(Editor* editor);
-void editor_draw_3d(Editor* editor);
 
 #endif

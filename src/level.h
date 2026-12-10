@@ -474,28 +474,10 @@ int level_wall_solid_spans_ex(const Level* level, WallId wall_id, float radius,
                               int max);
 
 bool level_set_stairs(Level* level, int stairs_index, StairsDir dir, int steps);
-/* Splits a wall around hosted doors, writing solid [t0, t1] spans in wall
-   parameters. The plain helper ignores hidden nav-only openings; the _ex form
-   also takes a radius pad and can include hidden openings for nav. */
-int level_wall_solid_spans(const Level* level, WallId wall_id, float* t0,
-                           float* t1, int max);
-int level_wall_solid_spans_ex(const Level* level, WallId wall_id, float radius,
-                              bool include_hidden, float* t0, float* t1,
-                              int max);
-
 bool level_set_stairs_fade(Level* level, int stairs_index, StairFade fade,
                            float min_alpha, float max_alpha);
 /* Replaces the footprint. Rejects a non-finite or smaller-than-STAIR_MIN_SIZE
    box and leaves the stair unchanged. */
-/* Splits a wall around hosted doors, writing solid [t0, t1] spans in wall
-   parameters. The plain helper ignores hidden nav-only openings; the _ex form
-   also takes a radius pad and can include hidden openings for nav. */
-int level_wall_solid_spans(const Level* level, WallId wall_id, float* t0,
-                           float* t1, int max);
-int level_wall_solid_spans_ex(const Level* level, WallId wall_id, float radius,
-                              bool include_hidden, float* t0, float* t1,
-                              int max);
-
 bool level_set_stairs_rect(Level* level, int stairs_index, Rect rect);
 bool level_move_stairs(Level* level, int stairs_index, Vec2 pos);
 bool level_place_player(Level* level, Vec2 pos, float heading);
