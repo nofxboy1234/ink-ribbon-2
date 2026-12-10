@@ -117,10 +117,8 @@ static void r3d_init(void) {
     pd.cull_mode = SG_CULLMODE_NONE;
     pd.sample_count = sapp_sample_count();
     if (pd.sample_count < 1) pd.sample_count = 1;
-    pd.depth.pixel_format = SG_PIXELFORMAT_DEPTH;
     pd.depth.compare = SG_COMPAREFUNC_LESS_EQUAL;
     pd.depth.write_enabled = true;
-    pd.colors[0].pixel_format = SG_PIXELFORMAT_RGBA8;
     pd.label = "r3d-opaque";
     r3d.pip_opaque = sg_make_pipeline(&pd);
 
@@ -214,10 +212,10 @@ static void box(Mesh3D* m, Vec3 lo, Vec3 hi, uint32_t top, uint32_t side) {
     Vec3 p001 = v3(lo.x, lo.y, hi.z), p101 = v3(hi.x, lo.y, hi.z);
     Vec3 p111 = v3(hi.x, hi.y, hi.z), p011 = v3(lo.x, hi.y, hi.z);
     quad(m, p001, p101, p111, p011, v3(0, 0, 1), top);
-    quad(m, p000, p100, p101, p001, v3(0, 0, -1), side);
+    quad(m, p000, p100, p101, p001, v3(0, -1, 0), side);
     quad(m, p000, p010, p011, p001, v3(-1, 0, 0), side);
     quad(m, p100, p110, p111, p101, v3(1, 0, 0), side);
-    quad(m, p000, p100, p110, p010, v3(0, -1, 0), side);
+    quad(m, p000, p100, p110, p010, v3(0, 0, -1), side);
     quad(m, p010, p110, p111, p011, v3(0, 1, 0), side);
 }
 
@@ -390,16 +388,24 @@ void render3d_add_floor(const Level* level, const NavGrid* nav, int floor,
     }
 }
 
-void render3d_add_stairwells(const Level* level, float spacing,
-                             float alpha, int floor_filter) {
+void render3d_add_stairwells(const Level* level, float spacing, float alpha,
+                             int floor_lo, int floor_hi,
+                             unsigned hidden_mask) {
     if (!r3d.valid || !level) return;
     Mesh3D* m = mesh_for(alpha);
     for (int si = 0; si < level->stairwell_count; si++) {
         const Stairwell* sw = &level->stairwells[si];
-        if (floor_filter >= 0 &&
-            !(sw->low_floor <= floor_filter && floor_filter <= sw->high_floor)) {
+        if ((hidden_mask & (1u << sw->low_floor)) &&
+            (hidden_mask & (1u << sw->high_floor))) {
             continue;
         }
+        bool touches_lo = floor_lo < 0 ||
+                          (sw->low_floor <= floor_lo &&
+                           floor_lo <= sw->high_floor);
+        bool touches_hi = floor_hi >= 0 &&
+                          (sw->low_floor <= floor_hi &&
+                           floor_hi <= sw->high_floor);
+        if (!touches_lo && !touches_hi) continue;
         for (int k = 0; k < sw->flight_count; k++) {
             const StairwellFlight* fl = &sw->flights[k];
             Rect r = fl->rect;
@@ -424,18 +430,22 @@ void render3d_add_stairwells(const Level* level, float spacing,
                 float zb = lerpf(z0w, z1w, t1);
                 float c0 = lerpf(low, high, t0);
                 float c1 = lerpf(low, high, t1);
+                float s0 = fminf(c0, c1);
+                float s1 = fmaxf(c0, c1);
                 float tn = 0.9f;
                 if (horizontal) {
-                    rect_slab(m, c0, r.min.y, c1, r.max.y, zb, tn,
+                    rect_slab(m, s0, r.min.y, s1, r.max.y, zb, tn,
                               r3d_col(0x8b97a6, alpha),
                               r3d_col(0x4a5362, alpha));
-                    box(m, v3(c0 - 0.2f, r.min.y, za), v3(c0 + 0.2f, r.max.y, zb),
+                    box(m, v3(c0 - 0.25f, r.min.y, za),
+                        v3(c0 + 0.25f, r.max.y, zb),
                         r3d_col(0x3d4654, alpha), r3d_col(0x3d4654, alpha));
                 } else {
-                    rect_slab(m, r.min.x, c0, r.max.x, c1, zb, tn,
+                    rect_slab(m, r.min.x, s0, r.max.x, s1, zb, tn,
                               r3d_col(0x8b97a6, alpha),
                               r3d_col(0x4a5362, alpha));
-                    box(m, v3(r.min.x, c0 - 0.2f, za), v3(r.max.x, c0 + 0.2f, zb),
+                    box(m, v3(r.min.x, c0 - 0.25f, za),
+                        v3(r.max.x, c0 + 0.25f, zb),
                         r3d_col(0x3d4654, alpha), r3d_col(0x3d4654, alpha));
                 }
             }
@@ -531,11 +541,13 @@ void render3d_add_player(Vec2 pos, float heading, float player_z,
                      sinf(t0), sinf(t1), purple);
     }
     Vec2 fwd = v2(sinf(heading), -cosf(heading));
+    Vec2 right = v2(cosf(heading), sinf(heading));
     Vec2 visor = v2_add(pos, v2_scale(fwd, r * 0.9f));
     float vz = z + h * 0.72f;
-    box(m, v3(visor.x - 0.8f, visor.y - 0.8f, vz - 0.7f),
-        v3(visor.x + 0.8f, visor.y + 0.8f, vz + 0.7f),
-        r3d_col(0xf8f8f2, 1.0f), r3d_col(0xd8d8d8, 1.0f));
+    Vec2 va = v2_add(visor, v2_scale(right, -0.85f));
+    Vec2 vb = v2_add(visor, v2_scale(right, 0.85f));
+    add_panel(m, va, vb, vz - 0.7f, vz + 0.7f, 1.6f,
+              r3d_col(0xf8f8f2, 1.0f), r3d_col(0xd8d8d8, 1.0f));
 
 }
 

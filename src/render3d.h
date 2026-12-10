@@ -17,8 +17,9 @@ void render3d_shutdown(void);
 void render3d_add_floor(const Level* level, const NavGrid* nav, int floor,
                         float spacing, float wall_height_frac, float alpha,
                         bool active, const float* door_open);
-void render3d_add_stairwells(const Level* level, float spacing,
-                             float alpha, int floor_filter);
+void render3d_add_stairwells(const Level* level, float spacing, float alpha,
+                             int floor_lo, int floor_hi,
+                             unsigned hidden_mask);
 void render3d_add_player(Vec2 pos, float heading, float player_z,
                          float spacing, float height_world);
 void render3d_add_route(const Vec3* points, int count, float spacing,

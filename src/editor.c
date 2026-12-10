@@ -5096,7 +5096,7 @@ static void draw_image_onion(const Editor* e) {
 
 /* A faint copy of the checked floor's linework, drawn under the active floor.
    The opacity slider scales every wall, tread, door, and label in the skin. */
-static void draw_onion_skin(const Editor* e) {
+static EDITOR_UNUSED void draw_onion_skin(const Editor* e) {
     if (e->play_mode || e->floor_count <= 1 || e->onion_floor < 0 ||
         e->onion_floor >= e->floor_count ||
         !e->floor_loaded[e->onion_floor]) {
@@ -8784,7 +8784,7 @@ static void draw_view3d_hud(Editor* e, ImVec2 mouse, bool have_pointer) {
     igPushItemWidth(92.0f);
     igSliderFloatEx("Spacing##3d", &e->cam3d.floor_spacing,
                     VIEW3D_SPACING_MIN, VIEW3D_SPACING_MAX, "%.0f", 0);
-    igSliderFloatEx("Plane opacity##3d", &e->view3d_floor_alpha, 0.05f, 0.50f,
+    igSliderFloatEx("Floor opacity##3d", &e->view3d_floor_alpha, 0.15f, 1.00f,
                     "%.2f", 0);
     igSliderFloatEx("Wall height##3d", &e->wall_height_frac, 0.30f, 1.00f,
                     "%.2f", 0);
@@ -9012,7 +9012,6 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     } else {
         draw_grid(e);
         draw_image_onion(e);
-        draw_onion_skin(e);
         draw_nav_cells(e);
         draw_nav_hover(e);
         draw_shape_preview(e);
@@ -10968,7 +10967,7 @@ Editor* editor_create(const char* startup_path) {
     e->camera_zoom_active = false;
     view3d_init(&e->cam3d);
     e->view_3d = false;
-    e->view3d_floor_alpha = 0.16f;
+    e->view3d_floor_alpha = 0.85f;
     e->wall_height_frac = 0.78f;
     for (int i = 0; i < FLOOR_MAX; i++) e->view3d_floor_hidden[i] = false;
     const char* start_3d = getenv("INK_START_3D");
@@ -11142,55 +11141,65 @@ void editor_render_3d(Editor* e) {
     render3d_begin(&mvp, canvas, sapp_dpi_scale());
 
     bool floors_rendered[FLOOR_MAX] = { false, false, false };
+    float view_z = current_view_z(e);
     if (e->view_3d) {
+        unsigned hidden_mask = 0;
         for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-            if (floor_hidden_3d(e, f)) continue;
+            if (floor_hidden_3d(e, f)) {
+                hidden_mask |= 1u << f;
+                continue;
+            }
             const Level* lv = level_for_floor_const(e, f);
             if (!lv) continue;
+            bool active = e->play_mode ? fabsf(view_z - (float)f) < 0.6f
+                                       : f == e->floor_index;
             render3d_add_floor(lv, cached_floor_nav(e, f), f, spacing,
-                               e->wall_height_frac, 1.0f, true,
-                               e->door_open[f]);
+                               e->wall_height_frac, e->view3d_floor_alpha,
+                               active, e->door_open[f]);
             floors_rendered[f] = true;
         }
         for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
             const Level* lv = level_for_floor_const(e, f);
-            if (lv) render3d_add_stairwells(lv, spacing, 1.0f, -1);
+            if (lv) {
+                render3d_add_stairwells(lv, spacing, 1.0f, -1, -1,
+                                        hidden_mask);
+            }
         }
     } else if (e->play_mode && e->player_floor >= 0) {
         float lo_a = 1.0f;
         float hi_a = 0.0f;
         crossfade_alphas(e, &lo_a, &hi_a);
-        float view_z = current_view_z(e);
         int f_lo = (int)floorf(view_z);
         if (f_lo < 0) f_lo = 0;
         if (f_lo > e->floor_count - 1) f_lo = e->floor_count - 1;
         int f_hi = f_lo + 1;
         if (f_hi > e->floor_count - 1) f_hi = e->floor_count - 1;
-        float frac = f_lo == f_hi ? 0.0f : clampf(view_z - (float)f_lo, 0.0f,
-                                                  1.0f);
-        if (!floor_hidden_3d(e, f_lo)) {
-            const Level* lv = level_for_floor_const(e, f_lo);
-            if (lv) {
-                render3d_add_floor(lv, cached_floor_nav(e, f_lo), f_lo, spacing,
-                                   e->wall_height_frac,
-                                   frac <= 0.001f ? 1.0f : 1.0f - frac, true,
-                                   e->door_open[f_lo]);
-                floors_rendered[f_lo] = true;
-            }
+        if (f_lo == f_hi) {
+            lo_a = 1.0f;
+            hi_a = 0.0f;
         }
-        if (f_hi != f_lo && frac > 0.001f &&
-            !floor_hidden_3d(e, f_hi)) {
-            const Level* lv = level_for_floor_const(e, f_hi);
-            if (lv) {
-                render3d_add_floor(lv, cached_floor_nav(e, f_hi), f_hi, spacing,
-                                   e->wall_height_frac, frac, true,
+        const Level* lv_lo = level_for_floor_const(e, f_lo);
+        if (lv_lo) {
+            render3d_add_floor(lv_lo, cached_floor_nav(e, f_lo), f_lo, spacing,
+                               e->wall_height_frac, lo_a, true,
+                               e->door_open[f_lo]);
+            floors_rendered[f_lo] = true;
+        }
+        if (f_hi != f_lo) {
+            const Level* lv_hi = level_for_floor_const(e, f_hi);
+            if (lv_hi) {
+                render3d_add_floor(lv_hi, cached_floor_nav(e, f_hi), f_hi,
+                                   spacing, e->wall_height_frac, hi_a, true,
                                    e->door_open[f_hi]);
                 floors_rendered[f_hi] = true;
             }
         }
+        float stair_a = fmaxf(lo_a, hi_a);
         for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
             const Level* lv = level_for_floor_const(e, f);
-            if (lv) render3d_add_stairwells(lv, spacing, 1.0f, f_lo);
+            if (lv) {
+                render3d_add_stairwells(lv, spacing, stair_a, f_lo, f_hi, 0);
+            }
         }
     } else {
         const Level* lv = level_for_floor_const(e, e->floor_index);
@@ -11213,11 +11222,14 @@ void editor_render_3d(Editor* e) {
         }
         for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
             const Level* lv = level_for_floor_const(e, f);
-            if (lv) render3d_add_stairwells(lv, spacing, 1.0f, e->floor_index);
+            if (lv) {
+                render3d_add_stairwells(lv, spacing, 1.0f, e->floor_index, -1,
+                                        0);
+            }
         }
     }
 
-    if (e->play_mode) {
+    if (e->play_mode && e->view_3d) {
         static Route3D route;
         collect_route_3d(e, &route);
         for (int i = 0; i + 1 < route.count; i++) {
@@ -11227,10 +11239,18 @@ void editor_render_3d(Editor* e) {
 
     if (e->player_floor >= 0) {
         const Level* owner = level_for_floor_const(e, e->player_floor);
-        if (owner && owner->player_present &&
-            (e->view_3d ? !floor_hidden_3d(e, e->player_floor)
-                        : floors_rendered[e->player_floor])) {
-            float h = clampf(0.40f * spacing, 14.0f, 24.0f);
+        bool visible = false;
+        if (e->view_3d) {
+            visible = !floor_hidden_3d(e, e->player_floor);
+        } else if (e->play_mode) {
+            visible = floors_rendered[e->player_floor] ||
+                      fabsf(e->player_z - view_z) < 1.01f;
+        } else {
+            visible = fabsf(e->player_z - (float)e->floor_index) < 0.99f;
+        }
+
+        if (owner && owner->player_present && visible) {
+            float h = clampf(0.36f * spacing, 14.0f, 19.2f);
             render3d_add_player(owner->player_pos, owner->player_heading,
                                 e->player_z, spacing, h);
         }
