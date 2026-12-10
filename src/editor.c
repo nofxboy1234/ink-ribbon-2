@@ -10738,7 +10738,7 @@ Editor* editor_create(const char* startup_path) {
     e->camera_zoom_active = false;
     view3d_init(&e->cam3d);
     e->view_3d = false;
-    e->view3d_floor_alpha = 0.85f;
+    e->view3d_floor_alpha = 1.0f;
     e->wall_height_frac = 0.78f;
     for (int i = 0; i < FLOOR_MAX; i++) e->view3d_floor_hidden[i] = false;
     const char* start_3d = getenv("INK_START_3D");
@@ -10925,8 +10925,9 @@ void editor_render_3d(Editor* e) {
             bool active = e->play_mode ? fabsf(view_z - (float)f) < 0.6f
                                        : f == e->floor_index;
             render3d_add_floor(lv, cached_floor_nav(e, f), f, spacing,
-                               e->wall_height_frac, e->view3d_floor_alpha,
-                               active, e->door_open[f]);
+                               e->wall_height_frac,
+                               active ? 1.0f : e->view3d_floor_alpha, active,
+                               e->door_open[f]);
             floors_rendered[f] = true;
         }
         for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
