@@ -384,6 +384,9 @@ struct Editor {
     int vis_mode; /* 0 brush, 1 room */
     bool preview_hidden;
     bool block_hidden_nav;
+    bool vis_box_active;
+    Vec2 vis_box_start;
+    Vec2 vis_box_cur;
     Selection selection;
     Gesture gesture;
     /* The wall sections Select marked to cut. It sits beside the selection
@@ -7370,7 +7373,7 @@ static void apply_visibility(Editor* e, Vec2 world) {
         return;
     }
     int changed = 0;
-    if (e->vis_mode == 1) {
+    if (e->vis_mode == 2) {
         int room = level_room_at(&e->level, world);
         if (room >= 0) changed = level_vis_set_room(&e->level, room,
                                                     e->vis_show_cells);
@@ -7504,6 +7507,30 @@ static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
 
     update_drag(e, true);
     update_shape_drag(e, have_pointer);
+
+    if (!e->play_mode && e->tool == TOOL_VISIBILITY && e->vis_mode == 1) {
+        if (hovered && igIsMouseClicked(0)) {
+            e->vis_box_active = true;
+            e->vis_box_start = world;
+            e->vis_box_cur = world;
+            return;
+        }
+        if (e->vis_box_active) {
+            e->vis_box_cur = world;
+            if (!io->MouseDown[0]) {
+                Rect r = rect_from_points(e->vis_box_start, e->vis_box_cur);
+                int changed = level_vis_set_rect(&e->level, r,
+                                                 e->vis_show_cells);
+                e->vis_box_active = false;
+                if (changed > 0) {
+                    e->floor_nav_valid[e->floor_index] = false;
+                    e->nav_ready = false;
+                    commit(e, e->vis_show_cells ? "Cells shown" : "Cells hidden");
+                }
+            }
+            return;
+        }
+    }
 
     if (hovered && igIsMouseClicked(1) && !e->pan_active && !e->play_mode) {
         if (e->tool == TOOL_ROOM_COLOR) apply_room_color(e, world, true);
@@ -8077,6 +8104,12 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     if (have_pointer && e->gesture.kind == GESTURE_CHAIN) {
         draw_chain_preview(e, mouse);
     }
+    if (e->vis_box_active) {
+        ImVec2 a = world_to_screen(e, e->vis_box_start);
+        ImVec2 b = world_to_screen(e, e->vis_box_cur);
+        ImDrawList_AddRectEx(dl, a, b, col32a(0xffb86c, 230), 0.0f, 1.6f, 0);
+        ImDrawList_AddRectFilledEx(dl, a, b, col32a(0x5c1619, 55), 0.0f, 0);
+    }
     draw_stair_cues(e);
     draw_selection(e);
     draw_marquee(e);
@@ -8429,7 +8462,9 @@ static void draw_left_panel(Editor* e) {
             }
             int mode = e->vis_mode;
             igSetNextItemWidth(104.0f);
-            if (igCombo("Mode##vis", &mode, "Brush\0Room\0")) e->vis_mode = mode;
+            if (igCombo("Mode##vis", &mode, "Brush\0Box\0Room\0")) {
+                e->vis_mode = mode;
+            }
             if (e->vis_mode == 0) {
                 int brush = e->vis_brush;
                 igSetNextItemWidth(104.0f);
