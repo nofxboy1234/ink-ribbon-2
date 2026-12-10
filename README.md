@@ -307,6 +307,17 @@ The player graphic is authored in `assets/player.svg`, rasterised with Krita to
 `assets/player.png`, and packed by `tools/gen_player_sprite.py` into
 `src/player_sprite.h` so the editor needs no image decoder at runtime.
 
+## Building the RPD levels
+
+The traced 1F–3F documents live in `tools/rpd_base/`. Run:
+
+```bash
+python3 tools/build_rpd_levels.py
+python3 docs/re2-overhaul/verify_rpd_layout.py /tmp/re2-layout-check
+```
+
+The first command materializes `levels/re2-library-{1f,2f,}.lvl`; the second writes cyan/yellow wall, magenta/green door, green stairwell, orange ladder, and purple room overlays for comparison with `docs/re2-overhaul/ref/aligned_*.png`.
+
 ## Verification
 
 ```sh

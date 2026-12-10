@@ -3107,6 +3107,8 @@ static void test_stairwell_network(void) {
     check(floors[0].stairwell_count >= 6 && floors[1].stairwell_count >= 4 &&
               floors[2].stairwell_count == 0,
           "the 1F/2F documents hold the full 10-stairwell network");
+    check(floors[1].ladder_count == 2,
+          "the 2F document holds both cross-floor ladders");
 
     NavGrid navs[3];
     for (int i = 0; i < 3; i++) {
@@ -3139,6 +3141,35 @@ static void test_stairwell_network(void) {
         }
     }
 
+    for (int i = 0; i < floors[1].ladder_count; i++) {
+        const Ladder* ld = &floors[1].ladders[i];
+        int lc = nav_nearest_open_cell_clear(&navs[ld->low_floor], ld->entry_low,
+                                             3, 0);
+        int hc = nav_nearest_open_cell_clear(&navs[ld->high_floor],
+                                             ld->entry_high, 3, 0);
+        check(lc >= 0 && nav_cell_is_open(&navs[ld->low_floor], lc),
+              "ladder low entry is walkable");
+        check(hc >= 0 && nav_cell_is_open(&navs[ld->high_floor], hc),
+              "ladder high entry is walkable");
+    }
+    for (int f = 0; f < 3; f++) {
+        for (int ri = 0; ri < floors[f].room_count; ri++) {
+            const RoomRegion* room = &floors[f].rooms[ri];
+            bool found = false;
+            for (int k = 0; k < room->rect_count && !found; k++) {
+                Rect r = room->rects[k];
+                for (int y = 0; y < navs[f].rows && !found; y++) {
+                    for (int x = 0; x < navs[f].cols && !found; x++) {
+                        int cell = y * navs[f].cols + x;
+                        if (!nav_cell_is_open(&navs[f], cell)) continue;
+                        found = rect_contains(r, nav_cell_center(&navs[f], cell));
+                    }
+                }
+            }
+            check(found, "every room region has a walkable interior cell");
+        }
+    }
+
     /* Multi-floor BFS via union-find over all floor components. */
     int parent[3 * 4096];
     for (int i = 0; i < 3 * 4096; i++) parent[i] = i;
@@ -3158,6 +3189,20 @@ static void test_stairwell_network(void) {
                 uf_join(parent, sw->low_floor * 4096 + cl,
                         sw->high_floor * 4096 + ch);
             }
+        }
+    }
+    for (int i = 0; i < floors[1].ladder_count; i++) {
+        const Ladder* ld = &floors[1].ladders[i];
+        int lc = nav_nearest_open_cell_clear(&navs[ld->low_floor], ld->entry_low,
+                                             3, 0);
+        int hc = nav_nearest_open_cell_clear(&navs[ld->high_floor],
+                                             ld->entry_high, 3, 0);
+        if (lc < 0 || hc < 0) continue;
+        uint16_t cl = nav_cell_component(&navs[ld->low_floor], lc);
+        uint16_t ch = nav_cell_component(&navs[ld->high_floor], hc);
+        if (cl && ch) {
+            uf_join(parent, ld->low_floor * 4096 + cl,
+                    ld->high_floor * 4096 + ch);
         }
     }
     int main_cell = label_cell(&navs[0], &floors[0], "Main Hall");

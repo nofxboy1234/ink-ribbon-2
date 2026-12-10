@@ -133,10 +133,7 @@ label 262.000 -13.500 11.000 Balcony
 label -205.000 126.500 12.000 Clock Tower
 room_region 0 1 -344.000 -184.000 -64.000 168.000 | Library
 room_region 0 1 -64.000 -136.000 128.000 184.000 | Main Hall
-room_region 0 1 -40.000 -136.000 104.000 136.000 | Main Hall
 room_region 0 1 -320.000 -120.000 -224.000 128.000 | West Storage Room
-room_region 0 1 -216.000 -152.000 -184.000 -128.000 | Library
-room_region 0 1 -192.000 -72.000 -88.000 -23.500 | Library
 room_region 0 1 -248.000 96.000 -64.000 168.000 | Clock Tower
 room_region 0 1 -160.000 120.000 -128.000 144.000 | Clock Tower
 visgrid -416.000 -392.000 112 98 8.000 1 1:10976

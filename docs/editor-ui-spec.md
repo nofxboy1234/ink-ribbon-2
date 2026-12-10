@@ -210,6 +210,8 @@ The visible tool set is:
 2. **Door Color** — White, Blue, and Red swatches; click a door, right-click cycles, reset floor doors.
 3. **Visibility Cells** — Show/Hide, Brush (1×1/3×3/5×5/9×9) or Room mode, Preview Hidden, Block hidden nav, Show all, Hide all, and live visible-cell counts.
 
+The level documents can be rebuilt from the traced base with `python3 tools/build_rpd_levels.py` and checked against the reference panoramas with `python3 docs/re2-overhaul/verify_rpd_layout.py /tmp/re2-layout-check`.
+
 The classic legacy geometry tools remain compiled but are not exposed; navigation still uses the complete 3D stairwell/ladder model behind the flat map.
 
 ## Tool options in the left panel
