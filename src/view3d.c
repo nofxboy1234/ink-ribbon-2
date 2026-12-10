@@ -129,7 +129,7 @@ Vec3 view3d_world_to_cam(const View3DBasis* b, Vec3 p_floor_z) {
 
 static bool project_cam(const View3DBasis* b, Vec3 cam, Vec2* out_screen,
                         float* out_depth) {
-    if (cam.z < b->near_z) return false;
+    if (cam.z < b->near_z - 1e-4f) return false;
     float inv = 1.0f / cam.z;
     out_screen->x = b->cx + cam.x * inv * b->focal;
     out_screen->y = b->cy - cam.y * inv * b->focal;
@@ -157,11 +157,13 @@ bool view3d_clip_segment(const View3DBasis* b, Vec3 a, Vec3 b_pt,
         if (fabsf(dz) < 1e-6f) return false;
         float t = (b->near_z - ca.z) / dz;
         ca = v3_lerp(ca, cb, t);
+        ca.z = b->near_z;
     } else if (!inb) {
         float dz = cb.z - ca.z;
         if (fabsf(dz) < 1e-6f) return false;
         float t = (b->near_z - ca.z) / dz;
         cb = v3_lerp(ca, cb, t);
+        cb.z = b->near_z;
     }
     if (!project_cam(b, ca, out_a, NULL) || !project_cam(b, cb, out_b, NULL)) {
         return false;
@@ -193,7 +195,9 @@ int view3d_clip_poly(const View3DBasis* b, const Vec3* in_pts, int in_count,
             if (fabsf(dz) < 1e-6f) continue;
             float t = (b->near_z - a.z) / dz;
             if (n < (int)(sizeof clip / sizeof clip[0])) {
-                clip[n++] = v3_lerp(a, c, t);
+                clip[n] = v3_lerp(a, c, t);
+                clip[n].z = b->near_z;
+                n++;
             }
         }
     }

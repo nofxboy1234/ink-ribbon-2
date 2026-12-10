@@ -8166,13 +8166,17 @@ static void draw_stairwells_band_3d(Editor* e, ImDrawList* dl,
                 floor_hidden_3d(e, sw->high_floor)) {
                 continue;
             }
+            if (sw->high_floor <= band || sw->low_floor >= band + 1) continue;
             int ref = sw_ref(lf, si);
             bool hot = e->play_mode ? ref == e->player_sw_ref
                                     : sel_has(&e->selection, SEL_STAIRWELL,
                                               ref);
             for (int k = 0; k < sw->flight_count; k++) {
                 const StairwellFlight* fl = &sw->flights[k];
-                if (fl->z_low > f + 1.0f || fl->z_high < f) continue;
+                if (fl->z_low >= f + 1.0f - 1e-4f ||
+                    fl->z_high <= f + 1e-4f) {
+                    continue;
+                }
                 bool horizontal = stairwell_flight_is_horizontal(fl->dir);
                 Rect r = fl->rect;
                 float low = horizontal
@@ -8270,13 +8274,17 @@ static void draw_stairwells_band_3d(Editor* e, ImDrawList* dl,
                 floor_hidden_3d(e, sw->high_floor)) {
                 continue;
             }
+            if (sw->high_floor <= band || sw->low_floor >= band + 1) continue;
             int ref = sw_ref(lf, si);
             bool hot = e->play_mode ? ref == e->player_sw_ref
                                     : sel_has(&e->selection, SEL_STAIRWELL,
                                               ref);
             for (int k = 0; k < sw->flight_count; k++) {
                 const StairwellFlight* fl = &sw->flights[k];
-                if (fl->z_low > f + 1.0f || fl->z_high < f) continue;
+                if (fl->z_low >= f + 1.0f - 1e-4f ||
+                    fl->z_high <= f + 1e-4f) {
+                    continue;
+                }
                 Rect r = fl->rect;
                 float low = stairwell_flight_is_horizontal(fl->dir)
                                 ? (fl->dir == STAIR_CLIMB_EAST ? r.min.x
@@ -8367,7 +8375,7 @@ static void draw_waypoint_3d(const Editor* e, ImDrawList* dl,
 }
 
 static bool z_on_floor_3d(float z, int floor) {
-    return fabsf(z - (float)floor) <= 0.0801f;
+    return fabsf(z - (float)floor) <= 0.08f;
 }
 
 static bool z_in_band_3d(float z, int band) {
@@ -8419,7 +8427,7 @@ static void draw_player_3d(const Editor* e, ImDrawList* dl,
         sd.y = (ahead.y - center.y) / dir_len;
     }
     float ps = pixels_per_world_3d(b, v3(pos.x, pos.y, z));
-    float size = clampf(8.0f / (ps > 0.01f ? ps : 1.0f), 2.5f, 16.0f);
+    float size = clampf(3.0f * ps, 6.0f, 16.0f);
     ImVec2 side = { -sd.y * size * 0.55f, sd.x * size * 0.55f };
     ImVec2 tip = { center.x + sd.x * size, center.y + sd.y * size };
     ImVec2 base = { center.x - sd.x * size * 0.55f,
@@ -8718,10 +8726,10 @@ static void draw_view3d_hud(Editor* e, ImVec2 mouse, bool have_pointer) {
     ImDrawList_AddRectFilledEx(dl, pmin, pmax, col32a(0x16181c, 220), 4.0f,
                                0);
     ImDrawList_AddRectEx(dl, pmin, pmax, col32a(0x5aa0c8, 180), 4.0f, 1.0f, 0);
-    ImDrawList_AddRectFilledEx(
-        dl, pmin, (ImVec2){ mid, pmax.y },
-        col32a(e->view_3d ? 0x1d2025 : ACCENT_UI, e->view_3d ? 180 : 220),
-        4.0f, 0);
+    ImVec2 hi_min = e->view_3d ? (ImVec2){ mid, pmin.y } : pmin;
+    ImVec2 hi_max = e->view_3d ? pmax : (ImVec2){ mid, pmax.y };
+    ImDrawList_AddRectFilledEx(dl, hi_min, hi_max, col32a(ACCENT_UI, 220),
+                               4.0f, 0);
     ImFont* font = igGetFont();
     ImDrawList_AddTextImFontPtrEx(
         dl, font, 13.0f, (ImVec2){ pmin.x + 11.0f, pmin.y + 4.0f },
@@ -8736,6 +8744,7 @@ static void draw_view3d_hud(Editor* e, ImVec2 mouse, bool have_pointer) {
                                0);
     ImDrawList_AddRectEx(dl, cmin, cmax, col32a(0x2a2e34, 230), 4.0f, 1.0f, 0);
     igSetCursorScreenPos((ImVec2){ cmin.x + 8.0f, cmin.y + 6.0f });
+    igBeginGroup();
     igPushItemWidth(92.0f);
     igSliderFloatEx("Spacing##3d", &e->cam3d.floor_spacing,
                     VIEW3D_SPACING_MIN, VIEW3D_SPACING_MAX, "%.0f", 0);
@@ -8747,6 +8756,7 @@ static void draw_view3d_hud(Editor* e, ImVec2 mouse, bool have_pointer) {
     if (igButtonEx("Reset", (ImVec2){ 64.0f, 20.0f })) {
         view3d_reset_angles(&e->cam3d);
     }
+    igEndGroup();
 }
 
 static void draw_canvas_3d(Editor* e) {
@@ -8839,7 +8849,8 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     bool hovered = have_pointer && igIsItemHovered(0);
     bool inside = have_pointer && rect_contains(e->canvas, v2(mouse.x, mouse.y));
     if (e->fit_pending) {
-        fit_camera(e);
+        if (e->view_3d) fit_camera_3d(e);
+        else fit_camera(e);
         e->fit_pending = false;
     }
 
@@ -9868,6 +9879,7 @@ static void draw_inspector(Editor* e) {
         igTextDisabled("Ctrl+Z undo, Ctrl+Shift+Z redo");
         igTextDisabled("Ctrl+S save, Ctrl+O open");
         igTextDisabled("P play mode   Space pause   C center player   Esc stop");
+        igTextDisabled("V 2D/3D   R reset 3D angle   [ ] spacing");
         igTextDisabled("D in play mode toggles the stair guide drawing");
         igTextDisabled("Play: click waypoints, double-click to walk");
         igTextDisabled("Middle-drag or Space+drag pans");
