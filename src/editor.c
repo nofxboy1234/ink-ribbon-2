@@ -507,7 +507,7 @@ struct Editor {
 
 static const char* TOOL_NAMES[TOOL_COUNT] = {
     "Select", "Line", "Rectangle", "Door", "Stairs", "Label",
-    "Room Color", "Door Color", "Visibility Cells",
+    "Room Color", "Door Color", "Visibility",
 };
 
 static const char* TOOL_HINTS[TOOL_COUNT] = {
@@ -8245,6 +8245,7 @@ static void draw_left_panel(Editor* e) {
     igDummy((ImVec2){ 0.0f, 4.0f });
     heading("Tool options");
 
+    if (0) {
     static const float grid_sizes[4] = { 4.0f, 8.0f, 16.0f, 32.0f };
     int grid_index = 1;
     for (int i = 0; i < 4; i++) {
@@ -8259,6 +8260,7 @@ static void draw_left_panel(Editor* e) {
     igCheckbox("Show grid##panel", &e->show_grid);
     igCheckbox("Snap objects", &e->snap_objects);
 
+    }
     switch (e->tool) {
         case TOOL_LINE:
             igDummy((ImVec2){ 0.0f, 3.0f });
@@ -8413,11 +8415,11 @@ static void draw_left_panel(Editor* e) {
                            full)) {
                 e->room_brush = ROOM_COLOR_NONE;
             }
-            if (dir_button("Red - Currently Searching",
+            if (dir_button("Red - Searching",
                            e->room_brush == ROOM_COLOR_RED, full)) {
                 e->room_brush = ROOM_COLOR_RED;
             }
-            if (dir_button("Blue - Search Completed",
+            if (dir_button("Blue - Complete",
                            e->room_brush == ROOM_COLOR_BLUE, full)) {
                 e->room_brush = ROOM_COLOR_BLUE;
             }
@@ -8427,6 +8429,16 @@ static void draw_left_panel(Editor* e) {
                     e->level.rooms[i].color = ROOM_COLOR_NONE;
                 }
                 commit(e, "Floor room colors reset");
+            }
+            if (igButtonEx("Reset all rooms", (ImVec2){ -FLT_MIN, 22.0f })) {
+                for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
+                    Level* lv = level_for_floor(e, f);
+                    if (!lv) continue;
+                    for (int i = 0; i < lv->room_count; i++) {
+                        lv->rooms[i].color = ROOM_COLOR_NONE;
+                    }
+                }
+                commit(e, "All room colors reset");
             }
             break;
         }
@@ -8451,6 +8463,16 @@ static void draw_left_panel(Editor* e) {
                     e->level.doors[i].color = DOOR_COLOR_WHITE;
                 }
                 commit(e, "Floor door colors reset");
+            }
+            if (igButtonEx("Reset all doors", (ImVec2){ -FLT_MIN, 22.0f })) {
+                for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
+                    Level* lv = level_for_floor(e, f);
+                    if (!lv) continue;
+                    for (int i = 0; i < lv->door_count; i++) {
+                        lv->doors[i].color = DOOR_COLOR_WHITE;
+                    }
+                }
+                commit(e, "All door colors reset");
             }
             break;
         }
@@ -10260,16 +10282,22 @@ static void map_floor(const Editor* e, const Level* lv, float alpha) {
             ImVec2 p1 = world_to_screen(e, room->rects[k].max);
             map_render_quad(p0.x, p0.y, p1.x, p1.y, map_col(rgb, a),
                             map_col(rgb, a), map_col(rgb, a), map_col(rgb, a));
-            float edge = 7.0f;
-            unsigned shade = map_col(0x0d0709, a * 0.55f);
-            map_render_quad(p0.x, p0.y, p1.x, p0.y + edge, shade, shade, shade,
-                            shade);
-            map_render_quad(p0.x, p1.y - edge, p1.x, p1.y, shade, shade, shade,
-                            shade);
-            map_render_quad(p0.x, p0.y + edge, p0.x + edge, p1.y - edge, shade,
-                            shade, shade, shade);
-            map_render_quad(p1.x - edge, p0.y + edge, p1.x, p1.y - edge, shade,
-                            shade, shade, shade);
+            unsigned edge_rgb = room->color == ROOM_COLOR_RED ? 0x260709
+                                : room->color == ROOM_COLOR_BLUE ? 0x0d1c26
+                                                                 : 0x040506;
+            for (int band = 0; band < 3; band++) {
+                float e0 = 3.0f * (float)band;
+                float e1 = e0 + 3.0f;
+                unsigned shade = map_col(edge_rgb, a * 0.18f);
+                map_render_quad(p0.x + e0, p0.y + e0, p1.x - e0, p0.y + e1,
+                                shade, shade, shade, shade);
+                map_render_quad(p0.x + e0, p1.y - e1, p1.x - e0, p1.y - e0,
+                                shade, shade, shade, shade);
+                map_render_quad(p0.x + e0, p0.y + e1, p0.x + e1, p1.y - e1,
+                                shade, shade, shade, shade);
+                map_render_quad(p1.x - e1, p0.y + e1, p1.x - e0, p1.y - e1,
+                                shade, shade, shade, shade);
+            }
         }
     }
     float wall_px = fmaxf(2.0f, e->camera.zoom * 0.35f);
