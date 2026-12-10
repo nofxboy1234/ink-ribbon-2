@@ -596,6 +596,9 @@ static int stairwell_floor_rails(const Editor* e, int floor, Vec2 rails[][2],
             const Stairwell* sw = &lv->stairwells[i];
             if (sw->low_floor > floor || sw->high_floor < floor) continue;
             for (int k = 0; k < sw->flight_count && n + 2 <= max; k++) {
+                /* nav's stair_rails() already adds the entry flight's rails
+                   for records stored on this floor. */
+                if (f == floor && k == 0) continue;
                 const StairwellFlight* fl = &sw->flights[k];
                 if ((float)floor + 1e-3f < fl->z_low ||
                     (float)floor - 1e-3f > fl->z_high) {
@@ -2817,7 +2820,10 @@ static bool plan_unified_route_3d_raw(Editor* e, RouteEndpoint3D start,
                                 (float)fl);
                 Vec3 aligned = stairwell_axis_point(stairs[si].sw, high_end,
                                                     first);
-                if (v3_dist_2d(aligned, first) > 0.01f) {
+                if (v3_dist_2d(aligned, first) > 0.01f &&
+                    (count == 0 ||
+                     nav_line_clear(nav, v3_xy(raw_pts[count - 1]),
+                                    v3_xy(aligned)))) {
                     if (!append_route_point(aligned, -1, false, raw_pts,
                                             raw_sw, raw_pinned, &count)) {
                         return false;
@@ -3304,6 +3310,44 @@ static void clear_cross_target(Editor* e) {
 
 /* Moves the single player marker into the document that owns its current
    elevation, without changing its world position or heading. */
+/* True when the stairwell the player is traversing owns a landing at this
+   elevation. This distinguishes a real 1.5F / 2.5F landing from a
+   single-flight straight stair that merely crosses the half height. */
+static bool stairwell_has_landing_at_z(const Editor* e, int sw_ref, float z) {
+    const Stairwell* sw =
+        sw_ref >= 0 ? stairwell_by_ref_const(e, sw_ref) : NULL;
+    if (!sw) return false;
+    for (int k = 0; k < sw->landing_count; k++) {
+        if (fabsf(sw->landings[k].z - z) <= 0.55f) return true;
+    }
+    return false;
+}
+
+/* True when the 3D point sits on any intermediate landing rather than on a
+   sloped flight. Scanning every record also covers a landing whose owner
+   reference is momentarily being refreshed during a floor handoff. */
+static bool stairwell_point_is_landing(const Editor* e, Vec2 p, float z) {
+    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
+        const Level* lv = level_for_floor_const(e, f);
+        if (!lv) continue;
+        for (int i = 0; i < lv->stairwell_count; i++) {
+            const Stairwell* sw = &lv->stairwells[i];
+            for (int k = 0; k < sw->landing_count; k++) {
+                Rect r = sw->landings[k].rect;
+                r.min.x -= 0.5f;
+                r.min.y -= 0.5f;
+                r.max.x += 0.5f;
+                r.max.y += 0.5f;
+                if (rect_contains(r, p) &&
+                    fabsf(sw->landings[k].z - z) <= 0.55f) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 static bool sync_player_floor_owner(Editor* e, Vec2 pos, float heading) {
     int new_floor = floor_of_z(e, e->player_z);
     Level* source = player_move_level(e);
@@ -3338,8 +3382,23 @@ static bool sync_player_floor_owner(Editor* e, Vec2 pos, float heading) {
     }
     char message[96];
     if (fabsf(e->player_z - roundf(e->player_z)) > 0.05f) {
-        snprintf(message, sizeof message, "Mid-landing %.1fF",
-                 e->player_z + 1.0f);
+        bool on_landing = stairwell_has_landing_at_z(
+            e, e->player_sw_ref, e->player_z);
+        if (!on_landing && e->player_sw_ref < 0) {
+            /* Fallback for a handoff frame where the reference has not been
+               re-derived yet. */
+            on_landing = stairwell_point_is_landing(e, pos, e->player_z);
+        }
+        if (on_landing) {
+            snprintf(message, sizeof message, "Mid-landing %.1fF",
+                     e->player_z + 1.0f);
+        } else if (new_floor > old_floor) {
+            snprintf(message, sizeof message, "Climbing to %s",
+                     FLOOR_LABELS[new_floor]);
+        } else {
+            snprintf(message, sizeof message, "Descending to %s",
+                     FLOOR_LABELS[new_floor]);
+        }
     } else {
         stair_transition_message(message, sizeof message, old_floor, new_floor);
     }

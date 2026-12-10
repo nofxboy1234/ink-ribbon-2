@@ -162,8 +162,9 @@ weighted, and interpolates position and `z` together. Whenever the nearest
 whole floor changes, the single player marker moves into the arriving floor's
 document at the exact position and elevation: there is no tripwire gate, hold
 flag, or position snap. Whole-floor milestones read `Stairs up to 2F` /
-`Stairs down to 1F`; half-landing crossings read `Mid-landing 1.5F` /
-`Mid-landing 2.5F`, and the final point reports `Target reached`.
+`Stairs down to 1F`; real half-landing crossings read `Mid-landing 1.5F` /
+`Mid-landing 2.5F` (a single-flight straight stair reports `Climbing to 2F` /
+`Descending to 1F`), and the final point reports `Target reached`.
 
 Stairwells are stored as
 `stairwell <low_floor> <high_floor> <preset> <fade> <min_a> <max_a> <flight_count>`
