@@ -193,6 +193,15 @@ A `Stairwell` is one procedural 3D volume from `low_floor` to `high_floor`, stor
 - The shipped RE2 library levels carry two stairwells on the top-right switchback: `1F <-> 2F` on `re2-library-1f.lvl` and `2F <-> 3F` on `re2-library-2f.lvl`. Each is a two-flight U-switchback with flights at `x 312..328` and `x 328..344` and a landing at `(312, -152)..(344, -128)`, at `z 0.5` and `z 1.5` respectively.
 - Legacy `stair_flight` and `teleport` records still load and save in `ink-level 4` for backward compatibility. Legacy `stair_connector` lines are accepted and skipped, so an old file opens cleanly, but the editor does not author, render, select, or route over them.
 
+## 3D map view
+
+`V` (or **View -> 3D View**) toggles a stacked 3D inspection view without changing the level data. The same toggle is available as a `2D | 3D` pill in the canvas's top-left corner. The pure-C `src/view3d.c` module owns the camera basis, perspective projection, near-plane clipping, and ray picking, so the view works through the existing `ImDrawList` with no new shaders or platform code.
+
+- **Camera:** the target stores `(x, y, floor_z)`; rendering multiplies `z` by a floor spacing (default `64`, adjustable `24..160`). Left/right-drag orbits, middle-drag pans, Shift+middle-drag raises/lowers the target floor, and the wheel zooms. `F` fits every loaded floor, `R` resets the default yaw/pitch, and `[` / `]` change spacing. In Play mode, `C` centers on the player and the camera follows the live walk unless the user is orbiting or panning.
+- **Rendering:** painter order draws the `1F` plane, the `(1F, 2F]` stairwell band, `2F`, the `(2F, 3F]` band, then `3F`. Each floor is a translucent plate with faint closed-room fills, walls, white doors, legacy 2D stair outlines, and a floor badge. Each stair band emits step risers/treads, sloped side rails, and landing top slabs plus thickness skirts into a depth-sorted quad buffer; landings carry `1.5F` / `2.5F` labels and stairwells carry a floor-pair badge in edit or play-debug.
+- **Overlays:** the active 3D route draws at full glow on its floor or stair band with a faint x-ray under-pass, numbered waypoints keep their Dracula colours with vertical stems, and the player is an oriented 3D chevron with an elevation ring. A green nav-cell reticle or cyan stair diamond previews the pick.
+- **Input:** a hidden floor's plane and its route/waypoints are omitted; the floor-tab checkboxes toggle visibility in 3D. Drawing tools are view-only in 3D (`1..6` report `Switch to 2D view (V) to edit`). In Play mode, a ray is cast from the cursor; the closest valid hit among landings, exact sloped flights, and flat floor planes is passed through `resolve_endpoint_3d`, so a click can queue a waypoint at any elevation and a double-click walks the 3D route. `F`, `G`, `P`, `Space`, `Esc`, `D`, `H`, and `Ctrl+S` keep their usual meaning.
+
 ## Tool options in the left panel
 
 Below the six tool buttons and the Q lock row:
