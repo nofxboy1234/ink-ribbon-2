@@ -414,7 +414,7 @@ static inline Vec2 cell_center_xy(const NavGrid* nav, int x, int y) {
 static bool nav_build_internal(NavGrid* nav, const Level* level, float cell,
                                float radius, Vec2 origin,
                                const Vec2 extra_rails[][2],
-                               int extra_rail_count) {
+                               int extra_rail_count, bool block_hidden) {
     if (!nav || !level || cell < 1.0f) return false;
     memset(nav, 0, sizeof *nav);
     nav->cell = cell;
@@ -633,6 +633,18 @@ static bool nav_build_internal(NavGrid* nav, const Level* level, float cell,
         }
     }
 
+    if (block_hidden && level->vis.initialized) {
+        for (int y = 0; y < nav->rows; y++) {
+            for (int x = 0; x < nav->cols; x++) {
+                int i = y * nav->cols + x;
+                if (!nav->open[i]) continue;
+                if (!level_vis_is_visible(level, cell_center_xy(nav, x, y))) {
+                    nav->open[i] = false;
+                }
+            }
+        }
+    }
+
     /* Symmetric edge building: exercise each cardinal edge once and set the
        bit on both cells. Diagonals then require both cardinal halves open. */
     memset(nav->links, 0, (size_t)total);
@@ -732,7 +744,7 @@ static bool nav_build_internal(NavGrid* nav, const Level* level, float cell,
 
 bool nav_build_at(NavGrid* nav, const Level* level, float cell, float radius,
                   Vec2 origin) {
-    return nav_build_internal(nav, level, cell, radius, origin, NULL, 0);
+    return nav_build_internal(nav, level, cell, radius, origin, NULL, 0, false);
 }
 
 bool nav_build(NavGrid* nav, const Level* level, float cell, float radius) {
@@ -744,6 +756,18 @@ bool nav_build(NavGrid* nav, const Level* level, float cell, float radius) {
     return nav_build_at(nav, level, cell, radius, origin);
 }
 
+bool nav_build_with_rails_ex(NavGrid* nav, const Level* level, float cell,
+                             float radius, const Vec2 extra_rails[][2],
+                             int extra_rail_count, bool block_hidden) {
+    if (!nav || !level || cell < 1.0f) return false;
+    Rect bounds = level_bounds(level);
+    float pad = cell * 2.0f;
+    Vec2 origin = v2(floorf((bounds.min.x - pad) / cell) * cell,
+                     floorf((bounds.min.y - pad) / cell) * cell);
+    return nav_build_internal(nav, level, cell, radius, origin, extra_rails,
+                              extra_rail_count, block_hidden);
+}
+
 bool nav_build_with_rails(NavGrid* nav, const Level* level, float cell,
                           float radius, const Vec2 extra_rails[][2],
                           int extra_rail_count) {
@@ -753,7 +777,7 @@ bool nav_build_with_rails(NavGrid* nav, const Level* level, float cell,
     Vec2 origin = v2(floorf((bounds.min.x - pad) / cell) * cell,
                      floorf((bounds.min.y - pad) / cell) * cell);
     return nav_build_internal(nav, level, cell, radius, origin, extra_rails,
-                              extra_rail_count);
+                              extra_rail_count, false);
 }
 
 int nav_cell_at(const NavGrid* nav, Vec2 p) {

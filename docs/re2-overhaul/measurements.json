@@ -1,0 +1,393 @@
+{
+  "source_video": "/home/dylan/Downloads/re2-map/video-2.mp4",
+  "source_range": "00:21:21 - 00:23:18",
+  "aligned_canvas_px": [
+    2800,
+    2350
+  ],
+  "world_transform": {
+    "origin_px": [
+      1280.0,
+      1200.0
+    ],
+    "px_per_world": 3.0,
+    "formula": "wx = (px - 1280.0) / 3.0, wy = (py - 1200.0) / 3.0"
+  },
+  "scale_metrics": {
+    "nav_cell_size_wu": 8.0,
+    "vis_cell_size_wu": 8.0,
+    "blueprint_grid_pitch_wu": 18.0,
+    "standard_corridor_width_wu": [
+      26.0,
+      32.0
+    ],
+    "narrow_corridor_width_wu": [
+      18.5,
+      22.5
+    ],
+    "door_width_wu": [
+      10.5,
+      12.0
+    ],
+    "door_thickness_wu": 3.2,
+    "unified_station_bounds_world": [
+      -400.0,
+      -376.0,
+      464.0,
+      376.0
+    ]
+  },
+  "palette": {
+    "canvas_bg": "#040506",
+    "blueprint_grid": "#1d242b",
+    "blueprint_grid_alpha": 0.42,
+    "wall": "#dcdcd6",
+    "wall_detail": "#b4b4ae",
+    "room_none": "#040506",
+    "room_red_core": "#5c1619",
+    "room_red_edge": "#260709",
+    "room_blue_core": "#1e3c4e",
+    "room_blue_edge": "#0d1c26",
+    "door_casing": "#050506",
+    "door_white": "#dcdcdc",
+    "door_blue": "#2d52c4",
+    "door_red": "#b42428",
+    "stair_tread": "#a8adb2",
+    "stair_rail": "#d0d4d8",
+    "ladder_fill": "#e4e6e8",
+    "ladder_outline": "#050506",
+    "player_arrow_apex": "#ffe999",
+    "player_arrow_tips": "#d8b35a",
+    "player_arrow_outline": "#181006",
+    "player_glow": "#fff1c4",
+    "cursor_line": "#c8c8c8",
+    "cursor_alpha": 0.62,
+    "cursor_ring_radius_px": 12.0
+  },
+  "shared_wall_axes": {
+    "x": {
+      "far_west_outer": {
+        "px": 132,
+        "world": -382.7,
+        "floors": [
+          0,
+          1
+        ]
+      },
+      "west_storage_outer": {
+        "px": 233,
+        "world": -349.0,
+        "floors": [
+          2
+        ]
+      },
+      "library_east_main_hall_west": {
+        "px": 995,
+        "world": -95.0,
+        "floors": [
+          0,
+          1,
+          2
+        ]
+      },
+      "main_hall_west_atrium": {
+        "px": 1078,
+        "world": -67.3,
+        "floors": [
+          0,
+          1,
+          2
+        ]
+      },
+      "main_hall_east_outer": {
+        "px": 1531,
+        "world": 83.7,
+        "floors": [
+          0,
+          1,
+          2
+        ]
+      },
+      "far_east_outer": {
+        "px": 2624,
+        "world": 448.0,
+        "floors": [
+          0,
+          1
+        ]
+      }
+    },
+    "y": {
+      "north_wing_top": {
+        "px": 599,
+        "world": -200.3,
+        "floors": [
+          0,
+          1,
+          2
+        ]
+      },
+      "main_hall_north": {
+        "px": 744,
+        "world": -152.0,
+        "floors": [
+          0,
+          1,
+          2
+        ]
+      },
+      "south_wing_bottom": {
+        "px": 1670,
+        "world": 156.7,
+        "floors": [
+          0,
+          1,
+          2
+        ]
+      }
+    }
+  },
+  "vertical_connectors": [
+    {
+      "id": "main_hall_west",
+      "kind": "stairwell",
+      "floors": [
+        0,
+        1
+      ],
+      "approx_bbox": {
+        "px": [
+          1078,
+          915,
+          1185,
+          1110
+        ],
+        "world": [
+          -67.3,
+          -95.0,
+          -31.7,
+          -30.0
+        ]
+      },
+      "notes": "Main Hall West Grand Staircase, straight climb North"
+    },
+    {
+      "id": "main_hall_east",
+      "kind": "stairwell",
+      "floors": [
+        0,
+        1
+      ],
+      "approx_bbox": {
+        "px": [
+          1425,
+          915,
+          1531,
+          1110
+        ],
+        "world": [
+          48.3,
+          -95.0,
+          83.7,
+          -30.0
+        ]
+      },
+      "notes": "Main Hall East Grand Staircase, straight climb North"
+    },
+    {
+      "id": "west_stairwell_lower",
+      "kind": "stairwell",
+      "floors": [
+        0,
+        1
+      ],
+      "approx_bbox": {
+        "px": [
+          742,
+          599,
+          995,
+          745
+        ],
+        "world": [
+          -179.3,
+          -200.3,
+          -95.0,
+          -151.7
+        ]
+      },
+      "notes": "1F Darkroom north <-> 2F Shower Room east (central void switchback)"
+    },
+    {
+      "id": "west_stairwell_upper",
+      "kind": "stairwell",
+      "floors": [
+        1,
+        2
+      ],
+      "approx_bbox": {
+        "px": [
+          742,
+          599,
+          995,
+          745
+        ],
+        "world": [
+          -179.3,
+          -200.3,
+          -95.0,
+          -151.7
+        ]
+      },
+      "notes": "2F Shower Room east <-> 3F Library north (stacked directly above lower)"
+    },
+    {
+      "id": "east_stairwell_lower",
+      "kind": "stairwell",
+      "floors": [
+        0,
+        1
+      ],
+      "approx_bbox": {
+        "px": [
+          2180,
+          690,
+          2305,
+          895
+        ],
+        "world": [
+          300.0,
+          -170.0,
+          341.7,
+          -101.7
+        ]
+      },
+      "notes": "1F Bathroom north <-> 2F Chief's Office east (U-switchback)"
+    },
+    {
+      "id": "east_stairwell_upper",
+      "kind": "stairwell",
+      "floors": [
+        1,
+        2
+      ],
+      "approx_bbox": {
+        "px": [
+          2180,
+          690,
+          2305,
+          895
+        ],
+        "world": [
+          300.0,
+          -170.0,
+          341.7,
+          -101.7
+        ]
+      },
+      "notes": "2F Chief's Office east <-> 3F East Storage Room east (stacked directly above lower)"
+    },
+    {
+      "id": "boiler_roof_stairs",
+      "kind": "stairwell",
+      "floors": [
+        0,
+        1
+      ],
+      "approx_bbox": {
+        "px": [
+          2340,
+          635,
+          2560,
+          725
+        ],
+        "world": [
+          353.3,
+          -188.3,
+          426.7,
+          -158.3
+        ]
+      },
+      "notes": "1F Boiler Room exterior yard <-> 2F Roof north edge"
+    },
+    {
+      "id": "fire_escape_stairs",
+      "kind": "stairwell",
+      "floors": [
+        0,
+        1
+      ],
+      "approx_bbox": {
+        "px": [
+          2400,
+          1495,
+          2605,
+          1645
+        ],
+        "world": [
+          373.3,
+          98.3,
+          441.7,
+          148.3
+        ]
+      },
+      "notes": "1F Fire Escape yard <-> 2F Fire Escape balcony (L-turn)"
+    },
+    {
+      "id": "library_se_stairs",
+      "kind": "stairwell",
+      "floors": [
+        1,
+        2
+      ],
+      "approx_bbox": {
+        "px": [
+          755,
+          1340,
+          995,
+          1465
+        ],
+        "world": [
+          -175.0,
+          46.7,
+          -95.0,
+          88.3
+        ]
+      },
+      "notes": "2F Library south <-> 3F Library SE catwalk (L-turn)"
+    },
+    {
+      "id": "library_ladder",
+      "kind": "ladder",
+      "floors": [
+        1,
+        2
+      ],
+      "pos_px": [
+        633,
+        1009
+      ],
+      "pos_world": [
+        -215.7,
+        -63.7
+      ],
+      "notes": "2F Library NW <-> 3F Library NW catwalk"
+    },
+    {
+      "id": "roof_balcony_ladder",
+      "kind": "ladder",
+      "floors": [
+        1,
+        2
+      ],
+      "pos_px": [
+        2216,
+        1063
+      ],
+      "pos_world": [
+        312.0,
+        -45.7
+      ],
+      "notes": "2F Roof west <-> 3F Balcony east"
+    }
+  ]
+}

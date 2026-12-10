@@ -7,7 +7,7 @@
 
 #include "geom.h"
 
-#define LEVEL_MAX_WALLS 512
+#define LEVEL_MAX_WALLS 1024
 #define LEVEL_MAX_SHAPES 512
 #define LEVEL_MAX_DOORS 256
 #define LEVEL_MAX_LABELS 128
@@ -15,6 +15,11 @@
 #define LEVEL_MAX_TELEPORTS 64
 #define LEVEL_MAX_STAIR_FLIGHTS 64
 #define LEVEL_MAX_STAIRWELLS 32
+#define LEVEL_MAX_ROOMS 64
+#define ROOM_MAX_RECTS 16
+#define LEVEL_MAX_LADDERS 16
+#define VIS_CELL_SIZE 8.0f
+#define VIS_MAX_CELLS 20000
 #define LEVEL_MAX_FLOORS 3
 #define LEVEL_LABEL_LEN 64
 #define LEVEL_ONION_PATH_LEN 512
@@ -52,12 +57,20 @@ typedef struct {
     bool detail;
 } Wall;
 
+typedef enum {
+    DOOR_COLOR_WHITE = 0,
+    DOOR_COLOR_BLUE = 1,
+    DOOR_COLOR_RED = 2,
+    DOOR_COLOR_COUNT
+} DoorColor;
+
 /* Doors are white and live on a wall: t is the centre parameter along the
    host and width is the world length of the bar. */
 typedef struct {
     WallId wall;
     float t;
     float width;
+    DoorColor color;
     bool locked;
     /* Navigation-only opening. The reference has archways and open passages
        that are not white door bars; the editor still needs a gap in the wall
@@ -219,6 +232,38 @@ typedef struct {
     float floor_alpha;
 } OnionSkin;
 
+typedef enum {
+    ROOM_COLOR_NONE = 0, /* Black / uncolored default */
+    ROOM_COLOR_RED = 1,  /* Currently Searching */
+    ROOM_COLOR_BLUE = 2, /* Search Completed */
+    ROOM_COLOR_COUNT
+} RoomColor;
+
+typedef struct {
+    char name[LEVEL_LABEL_LEN];
+    RoomColor color;
+    Rect rects[ROOM_MAX_RECTS];
+    int rect_count;
+} RoomRegion;
+
+typedef struct {
+    int low_floor;
+    int high_floor;
+    Vec2 pos;
+    Vec2 entry_low;
+    Vec2 entry_high;
+    bool horizontal;
+} Ladder;
+
+typedef struct {
+    bool initialized;
+    Vec2 origin;
+    int cols;
+    int rows;
+    float cell;
+    uint8_t visible[VIS_MAX_CELLS];
+} VisGrid;
+
 typedef struct {
     Wall walls[LEVEL_MAX_WALLS];
     int wall_count;
@@ -230,6 +275,14 @@ typedef struct {
 
     Door doors[LEVEL_MAX_DOORS];
     int door_count;
+
+    RoomRegion rooms[LEVEL_MAX_ROOMS];
+    int room_count;
+
+    Ladder ladders[LEVEL_MAX_LADDERS];
+    int ladder_count;
+
+    VisGrid vis;
 
     Label labels[LEVEL_MAX_LABELS];
     int label_count;
@@ -484,6 +537,23 @@ bool level_place_player(Level* level, Vec2 pos, float heading);
 bool level_remove_player(Level* level);
 Rect level_stairs_rect(const Stairs* stairs);
 float wall_length(const Wall* wall);
+
+/* ink-level 5 room, door-color, ladder, and visibility editing. */
+int level_add_room(Level* level, const char* name, RoomColor color,
+                   const Rect* rects, int rect_count);
+int level_room_at(const Level* level, Vec2 p);
+bool level_set_room_color(Level* level, int room_index, RoomColor color);
+bool level_set_door_color(Level* level, int door_index, DoorColor color);
+int level_add_ladder(Level* level, int low_floor, int high_floor, Vec2 pos,
+                     Vec2 entry_low, Vec2 entry_high, bool horizontal);
+bool ladder_visible_on(const Ladder* ladder, int floor);
+bool level_vis_init_bounds(Level* level, Rect bounds, float cell);
+bool level_vis_is_visible(const Level* level, Vec2 world);
+bool level_vis_set_cell(Level* level, int col, int row, bool visible);
+int level_vis_set_rect(Level* level, Rect world_rect, bool visible);
+int level_vis_set_room(Level* level, int room_index, bool visible);
+int level_vis_set_all(Level* level, bool visible);
+void level_vis_counts(const Level* level, int* out_visible, int* out_total);
 
 bool level_save(const Level* level, const char* path, LevelError* err);
 bool level_load(Level* level, const char* path, LevelError* err);

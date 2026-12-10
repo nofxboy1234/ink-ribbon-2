@@ -920,10 +920,10 @@ static void test_save_load(void) {
     char file[8192] = { 0 };
     if (f) {
         if (fgets(first, sizeof first, f)) {
-            check(strcmp(first, "ink-level 4\n") == 0,
-                  "saved file starts with ink-level 4");
+            check(strcmp(first, "ink-level 5\n") == 0,
+                  "saved file starts with ink-level 5");
         } else {
-            check(false, "saved file starts with ink-level 4");
+            check(false, "saved file starts with ink-level 5");
         }
         rewind(f);
         size_t got = fread(file, 1, sizeof file - 1, f);
@@ -1660,8 +1660,8 @@ static void test_save_load_shapes(void) {
         file[got] = '\0';
         fclose(f);
     }
-    check(strncmp(file, "ink-level 4\n", 12) == 0,
-          "shape save starts with ink-level 4");
+    check(strncmp(file, "ink-level 5\n", 12) == 0,
+          "shape save starts with ink-level 5");
     check(strstr(file, "shape 1 1 0\n") != NULL,
           "shape save writes the closed flag and the legacy fill column as 0");
     check(strstr(file, "wall 1 1 0.000 0.000 100.000 0.000\n") != NULL,
@@ -3176,6 +3176,107 @@ static void test_stairwell_network(void) {
     }
 }
 
+static void test_rooms_doors_ladders(void) {
+    Level level;
+    level_init(&level);
+    Rect room_rect = { { 0.0f, 0.0f }, { 40.0f, 40.0f } };
+    int room = level_add_room(&level, "Main Hall", ROOM_COLOR_RED, &room_rect, 1);
+    check(room == 0 && level.room_count == 1, "room region added");
+    check(level_room_at(&level, v2(10.0f, 10.0f)) == 0,
+          "level_room_at finds the room");
+    check(level_room_at(&level, v2(-10.0f, 10.0f)) == -1,
+          "level_room_at rejects outside points");
+    check(level_set_room_color(&level, room, ROOM_COLOR_BLUE),
+          "room color mutates");
+
+    int w0 = level_add_wall(&level, v2(0.0f, 0.0f), v2(40.0f, 0.0f));
+    int w1 = level_add_wall(&level, v2(40.0f, 0.0f), v2(40.0f, 40.0f));
+    int w2 = level_add_wall(&level, v2(40.0f, 40.0f), v2(0.0f, 40.0f));
+    int w3 = level_add_wall(&level, v2(0.0f, 40.0f), v2(0.0f, 0.0f));
+    check(w0 >= 0 && w1 >= 0 && w2 >= 0 && w3 >= 0, "room walls added");
+    int door = level_add_door(&level, level.walls[w0].id, 0.5f, 12.0f);
+    check(door >= 0, "door added for color test");
+    check(level_set_door_color(&level, door, DOOR_COLOR_RED),
+          "door color mutates");
+
+    check(level_add_ladder(&level, 0, 1, v2(20.0f, 20.0f),
+                           v2(12.0f, 20.0f), v2(28.0f, 20.0f), false) == 0,
+          "ladder added");
+    check(level.ladder_count == 1 && ladder_visible_on(&level.ladders[0], 0) &&
+              ladder_visible_on(&level.ladders[0], 1) &&
+              !ladder_visible_on(&level.ladders[0], 2),
+          "ladder visible on both connected floors");
+
+    Rect bounds = { { -50.0f, -50.0f }, { 90.0f, 90.0f } };
+    check(level_vis_init_bounds(&level, bounds, VIS_CELL_SIZE),
+          "visibility grid initializes");
+    int visible = 0;
+    int total = 0;
+    level_vis_counts(&level, &visible, &total);
+    check(visible == total && total > 0, "visibility starts fully visible");
+    Rect hide = { { 0.0f, 0.0f }, { 16.0f, 16.0f } };
+    int changed = level_vis_set_rect(&level, hide, false);
+    check(changed > 0, "visibility rect hides cells");
+    level_vis_counts(&level, &visible, &total);
+    check(visible < total, "hidden cells reduce the visible count");
+    check(!level_vis_is_visible(&level, v2(8.0f, 8.0f)),
+          "hidden cell reports invisible");
+    check(level_vis_is_visible(&level, v2(40.0f, 40.0f)),
+          "visible cell reports visible");
+
+    const char* path = "/tmp/ink-test-rooms-ladders.lvl";
+    LevelError err;
+    check(level_save(&level, path, &err), "ink-level 5 room save");
+    Level loaded;
+    level_init(&loaded);
+    check(level_load(&loaded, path, &err), "ink-level 5 room load");
+    check(loaded.room_count == 1 && loaded.rooms[0].color == ROOM_COLOR_BLUE &&
+              strcmp(loaded.rooms[0].name, "Main Hall") == 0,
+          "room round-trips");
+    check(loaded.door_count == 1 &&
+              loaded.doors[0].color == DOOR_COLOR_RED,
+          "door color round-trips");
+    check(loaded.ladder_count == 1 && loaded.ladders[0].low_floor == 0 &&
+              loaded.ladders[0].high_floor == 1,
+          "ladder round-trips");
+    check(loaded.vis.initialized && loaded.vis.cols == level.vis.cols &&
+              loaded.vis.rows == level.vis.rows,
+          "visibility grid round-trips");
+    check(!level_vis_is_visible(&loaded, v2(8.0f, 8.0f)),
+          "hidden visibility cell survives save/load");
+    remove(path);
+}
+
+static void test_visgrid_and_nav_blocking(void) {
+    Level level;
+    level_init(&level);
+    level_add_wall(&level, v2(0.0f, 0.0f), v2(80.0f, 0.0f));
+    level_add_wall(&level, v2(80.0f, 0.0f), v2(80.0f, 80.0f));
+    level_add_wall(&level, v2(80.0f, 80.0f), v2(0.0f, 80.0f));
+    level_add_wall(&level, v2(0.0f, 80.0f), v2(0.0f, 0.0f));
+    Rect bounds = { { -20.0f, -20.0f }, { 100.0f, 100.0f } };
+    level_vis_init_bounds(&level, bounds, VIS_CELL_SIZE);
+    level_vis_set_all(&level, false);
+    NavGrid blocked;
+    check(nav_build_with_rails_ex(&blocked, &level, NAV_CELL_SIZE, 3.2f, NULL,
+                                  0, true),
+          "hidden-blocking nav builds");
+    int open_cells = 0;
+    for (int i = 0; i < blocked.cols * blocked.rows; i++) {
+        open_cells += blocked.open[i] ? 1 : 0;
+    }
+    check(open_cells == 0, "hidden cells close the nav grid");
+    NavGrid open_nav;
+    check(nav_build_with_rails_ex(&open_nav, &level, NAV_CELL_SIZE, 3.2f, NULL,
+                                  0, false),
+          "non-blocking nav builds");
+    open_cells = 0;
+    for (int i = 0; i < open_nav.cols * open_nav.rows; i++) {
+        open_cells += open_nav.open[i] ? 1 : 0;
+    }
+    check(open_cells > 0, "hidden cells stay walkable when blocking is off");
+}
+
 int main(void) {
     test_geometry();
     test_polygon();
@@ -3219,6 +3320,8 @@ int main(void) {
     test_player();
     test_floors();
     test_stairwell_network();
+    test_rooms_doors_ladders();
+    test_visgrid_and_nav_blocking();
 
     if (failures == 0) {
         printf("ALL CORE TESTS PASSED\n");

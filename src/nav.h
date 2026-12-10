@@ -8,7 +8,7 @@
 #define NAV_CELL_SIZE 8.0f
 #define NAV_MAX_CELLS 20000
 #define NAV_MAX_PATH 4096
-#define NAV_MAX_SOLID_SEGS 1536
+#define NAV_MAX_SOLID_SEGS 2048
 /* Upper-floor rails supplied by the editor for stairwells stored on another
    floor. Each stairwell can contribute two rails for every flight. */
 #define NAV_MAX_EXTRA_RAILS (LEVEL_MAX_STAIRWELLS * STAIRWELL_MAX_FLIGHTS * 2)
@@ -62,6 +62,10 @@ bool nav_build_at(NavGrid* nav, const Level* level, float cell, float radius,
 bool nav_build_with_rails(NavGrid* nav, const Level* level, float cell,
                           float radius, const Vec2 extra_rails[][2],
                           int extra_rail_count);
+bool nav_build_with_rails_ex(NavGrid* nav, const Level* level, float cell,
+                             float radius,
+                             const Vec2 extra_rails[][2],
+                             int extra_rail_count, bool block_hidden);
 
 int nav_cell_at(const NavGrid* nav, Vec2 p);
 Vec2 nav_cell_center(const NavGrid* nav, int index);

@@ -1231,7 +1231,7 @@ int level_add_door(Level* level, WallId wall, float t, float width) {
     if (!level_wall_by_id_const(level, wall)) return -1;
 
     int index = level->door_count++;
-    level->doors[index] = (Door){ wall, t, width, false, false };
+    level->doors[index] = (Door){ wall, t, width, DOOR_COLOR_WHITE, false, false };
     level_set_door_span(level, index, t, width);
     return index;
 }
@@ -2400,6 +2400,168 @@ float wall_length(const Wall* wall) {
     return v2_dist(wall->a, wall->b);
 }
 
+int level_add_room(Level* level, const char* name, RoomColor color,
+                   const Rect* rects, int rect_count) {
+    if (!level || rect_count <= 0) return -1;
+    if (level->room_count >= LEVEL_MAX_ROOMS) return -1;
+    RoomRegion* room = &level->rooms[level->room_count];
+    memset(room, 0, sizeof *room);
+    sanitize_label(room->name, sizeof room->name, name ? name : "Room");
+    room->color = (color >= 0 && color < ROOM_COLOR_COUNT) ? color
+                                                           : ROOM_COLOR_NONE;
+    if (rect_count > ROOM_MAX_RECTS) rect_count = ROOM_MAX_RECTS;
+    for (int i = 0; i < rect_count; i++) {
+        if (rects[i].max.x <= rects[i].min.x ||
+            rects[i].max.y <= rects[i].min.y) {
+            continue;
+        }
+        room->rects[room->rect_count++] = rects[i];
+    }
+    if (room->rect_count == 0) return -1;
+    return level->room_count++;
+}
+
+int level_room_at(const Level* level, Vec2 p) {
+    if (!level) return -1;
+    for (int i = 0; i < level->room_count; i++) {
+        const RoomRegion* room = &level->rooms[i];
+        for (int k = 0; k < room->rect_count; k++) {
+            if (rect_contains(room->rects[k], p)) return i;
+        }
+    }
+    return -1;
+}
+
+bool level_set_room_color(Level* level, int room_index, RoomColor color) {
+    if (!level || room_index < 0 || room_index >= level->room_count) {
+        return false;
+    }
+    if (color < 0 || color >= ROOM_COLOR_COUNT) return false;
+    level->rooms[room_index].color = color;
+    return true;
+}
+
+bool level_set_door_color(Level* level, int door_index, DoorColor color) {
+    if (!level || door_index < 0 || door_index >= level->door_count) {
+        return false;
+    }
+    if (color < 0 || color >= DOOR_COLOR_COUNT) return false;
+    level->doors[door_index].color = color;
+    return true;
+}
+
+int level_add_ladder(Level* level, int low_floor, int high_floor, Vec2 pos,
+                     Vec2 entry_low, Vec2 entry_high, bool horizontal) {
+    if (!level || low_floor < 0 || high_floor >= LEVEL_MAX_FLOORS ||
+        low_floor >= high_floor) {
+        return -1;
+    }
+    if (level->ladder_count >= LEVEL_MAX_LADDERS) return -1;
+    level->ladders[level->ladder_count] =
+        (Ladder){ low_floor, high_floor, pos, entry_low, entry_high,
+                  horizontal };
+    return level->ladder_count++;
+}
+
+bool ladder_visible_on(const Ladder* ladder, int floor) {
+    return ladder && (floor == ladder->low_floor || floor == ladder->high_floor);
+}
+
+bool level_vis_init_bounds(Level* level, Rect bounds, float cell) {
+    if (!level || cell < 1.0f) return false;
+    memset(&level->vis, 0, sizeof level->vis);
+    float margin = cell * 2.0f;
+    float x0 = floorf((bounds.min.x - margin) / cell) * cell;
+    float y0 = floorf((bounds.min.y - margin) / cell) * cell;
+    float x1 = ceilf((bounds.max.x + margin) / cell) * cell;
+    float y1 = ceilf((bounds.max.y + margin) / cell) * cell;
+    int cols = (int)ceilf((x1 - x0) / cell);
+    int rows = (int)ceilf((y1 - y0) / cell);
+    if (cols <= 0 || rows <= 0 || cols * rows > VIS_MAX_CELLS) return false;
+    level->vis.initialized = true;
+    level->vis.origin = v2(x0, y0);
+    level->vis.cols = cols;
+    level->vis.rows = rows;
+    level->vis.cell = cell;
+    memset(level->vis.visible, 1, (size_t)cols * (size_t)rows);
+    return true;
+}
+
+bool level_vis_is_visible(const Level* level, Vec2 world) {
+    if (!level || !level->vis.initialized) return true;
+    const VisGrid* vis = &level->vis;
+    int col = (int)floorf((world.x - vis->origin.x) / vis->cell);
+    int row = (int)floorf((world.y - vis->origin.y) / vis->cell);
+    if (col < 0 || row < 0 || col >= vis->cols || row >= vis->rows) return true;
+    return vis->visible[row * vis->cols + col] != 0;
+}
+
+bool level_vis_set_cell(Level* level, int col, int row, bool visible) {
+    if (!level || !level->vis.initialized) return false;
+    VisGrid* vis = &level->vis;
+    if (col < 0 || row < 0 || col >= vis->cols || row >= vis->rows) return false;
+    uint8_t value = visible ? 1 : 0;
+    int idx = row * vis->cols + col;
+    if (vis->visible[idx] == value) return false;
+    vis->visible[idx] = value;
+    return true;
+}
+
+int level_vis_set_rect(Level* level, Rect world_rect, bool visible) {
+    if (!level || !level->vis.initialized) return 0;
+    VisGrid* vis = &level->vis;
+    int c0 = (int)floorf((world_rect.min.x - vis->origin.x) / vis->cell);
+    int r0 = (int)floorf((world_rect.min.y - vis->origin.y) / vis->cell);
+    int c1 = (int)ceilf((world_rect.max.x - vis->origin.x) / vis->cell);
+    int r1 = (int)ceilf((world_rect.max.y - vis->origin.y) / vis->cell);
+    int changed = 0;
+    for (int r = r0; r < r1; r++) {
+        for (int c = c0; c < c1; c++) {
+            if (c < 0 || r < 0 || c >= vis->cols || r >= vis->rows) continue;
+            Vec2 center = v2(vis->origin.x + (c + 0.5f) * vis->cell,
+                             vis->origin.y + (r + 0.5f) * vis->cell);
+            if (!rect_contains(world_rect, center)) continue;
+            if (level_vis_set_cell(level, c, r, visible)) changed++;
+        }
+    }
+    return changed;
+}
+
+int level_vis_set_room(Level* level, int room_index, bool visible) {
+    if (!level || room_index < 0 || room_index >= level->room_count) return 0;
+    int changed = 0;
+    const RoomRegion* room = &level->rooms[room_index];
+    for (int i = 0; i < room->rect_count; i++) {
+        changed += level_vis_set_rect(level, room->rects[i], visible);
+    }
+    return changed;
+}
+
+int level_vis_set_all(Level* level, bool visible) {
+    if (!level || !level->vis.initialized) return 0;
+    int total = level->vis.cols * level->vis.rows;
+    int changed = 0;
+    for (int i = 0; i < total; i++) {
+        uint8_t value = visible ? 1 : 0;
+        if (level->vis.visible[i] != value) {
+            level->vis.visible[i] = value;
+            changed++;
+        }
+    }
+    return changed;
+}
+
+void level_vis_counts(const Level* level, int* out_visible, int* out_total) {
+    int visible = 0;
+    int total = 0;
+    if (level && level->vis.initialized) {
+        total = level->vis.cols * level->vis.rows;
+        for (int i = 0; i < total; i++) visible += level->vis.visible[i] != 0;
+    }
+    if (out_visible) *out_visible = visible;
+    if (out_total) *out_total = total;
+}
+
 bool level_save(const Level* level, const char* path, LevelError* err) {
     if (err) err->message[0] = '\0';
     if (!level || !path) {
@@ -2420,7 +2582,7 @@ bool level_save(const Level* level, const char* path, LevelError* err) {
         return false;
     }
 
-    bool ok = fprintf(f, "ink-level 4\n") >= 0;
+    bool ok = fprintf(f, "ink-level 5\n") >= 0;
 
     for (int i = 0; ok && i < level->shape_count; i++) {
         const Shape* shape = &level->shapes[i];
@@ -2440,8 +2602,9 @@ bool level_save(const Level* level, const char* path, LevelError* err) {
     }
     for (int i = 0; ok && i < level->door_count; i++) {
         const Door* d = &level->doors[i];
-        ok = fprintf(f, "door 0 %" PRIu32 " %.3f %.3f %d\n",
-                     d->wall, d->t, d->width, d->hidden ? 1 : 0) >= 0;
+        ok = fprintf(f, "door %d %" PRIu32 " %.3f %.3f %d\n",
+                     (int)d->color, d->wall, d->t, d->width,
+                     d->hidden ? 1 : 0) >= 0;
     }
     for (int i = 0; ok && i < level->label_count; i++) {
         const Label* label = &level->labels[i];
@@ -2489,6 +2652,47 @@ bool level_save(const Level* level, const char* path, LevelError* err) {
             ok = fprintf(f, " %.3f %.3f %.3f %.3f %.3f", ld->rect.min.x,
                          ld->rect.min.y, ld->rect.max.x, ld->rect.max.y,
                          ld->z) >= 0;
+        }
+        if (ok) ok = fprintf(f, "\n") >= 0;
+    }
+    for (int i = 0; ok && i < level->room_count; i++) {
+        const RoomRegion* room = &level->rooms[i];
+        char name[LEVEL_LABEL_LEN];
+        sanitize_label(name, sizeof name, room->name);
+        ok = fprintf(f, "room_region %d %d", (int)room->color,
+                     room->rect_count) >= 0;
+        for (int k = 0; ok && k < room->rect_count; k++) {
+            ok = fprintf(f, " %.3f %.3f %.3f %.3f", room->rects[k].min.x,
+                         room->rects[k].min.y, room->rects[k].max.x,
+                         room->rects[k].max.y) >= 0;
+        }
+        if (ok) ok = fprintf(f, " | %s\n", name) >= 0;
+    }
+    for (int i = 0; ok && i < level->ladder_count; i++) {
+        const Ladder* ld = &level->ladders[i];
+        ok = fprintf(f,
+                     "ladder %d %d %.3f %.3f %.3f %.3f %.3f %.3f %d\n",
+                     ld->low_floor, ld->high_floor, ld->pos.x, ld->pos.y,
+                     ld->entry_low.x, ld->entry_low.y, ld->entry_high.x,
+                     ld->entry_high.y, ld->horizontal ? 1 : 0) >= 0;
+    }
+    if (ok && level->vis.initialized) {
+        const VisGrid* vis = &level->vis;
+        int total = vis->cols * vis->rows;
+        int pairs = 0;
+        for (int i = 0; i < total;) {
+            uint8_t v = vis->visible[i];
+            while (i < total && vis->visible[i] == v) i++;
+            pairs++;
+        }
+        ok = fprintf(f, "visgrid %.3f %.3f %d %d %.3f %d", vis->origin.x,
+                     vis->origin.y, vis->cols, vis->rows, vis->cell,
+                     pairs) >= 0;
+        for (int i = 0; ok && i < total;) {
+            uint8_t v = vis->visible[i];
+            int start = i;
+            while (i < total && vis->visible[i] == v) i++;
+            ok = fprintf(f, " %d:%d", (int)v, i - start) >= 0;
         }
         if (ok) ok = fprintf(f, "\n") >= 0;
     }
@@ -2598,9 +2802,10 @@ bool level_load(Level* level, const char* path, LevelError* err) {
                 (strcmp(version_text, "1") != 0 &&
                  strcmp(version_text, "2") != 0 &&
                  strcmp(version_text, "3") != 0 &&
-                 strcmp(version_text, "4") != 0)) {
+                 strcmp(version_text, "4") != 0 &&
+                 strcmp(version_text, "5") != 0)) {
                 ok = fail_line(err, line_no,
-                               "expected ink-level 1, 2, 3, or 4");
+                               "expected ink-level 1, 2, 3, 4, or 5");
                 break;
             }
             version = version_text[0] - '0';
@@ -2704,14 +2909,17 @@ bool level_load(Level* level, const char* path, LevelError* err) {
             char* extra = next_token(&save);
             int hidden_flag = 0;
             if (extra && parse_int(extra, &hidden_flag)) hidden = hidden_flag;
-            (void)color;
+            if (color < 0 || color >= DOOR_COLOR_COUNT) {
+                ok = fail_line(err, line_no, "bad door color");
+                break;
+            }
             if (tmp.door_count >= LEVEL_MAX_DOORS) {
                 ok = fail_line(err, line_no, "too many doors");
                 break;
             }
             door_lines[tmp.door_count] = line_no;
-            tmp.doors[tmp.door_count++] = (Door){ wall, t, width, false,
-                                                  hidden != 0 };
+            tmp.doors[tmp.door_count++] =
+                (Door){ wall, t, width, (DoorColor)color, false, hidden != 0 };
         } else if (strcmp(tag, "label") == 0) {
             float x, y, size;
             if (!read_float(&save, &x) || !read_float(&save, &y) ||
@@ -3029,6 +3237,101 @@ bool level_load(Level* level, const char* path, LevelError* err) {
             }
             tmp.onion.floor_index = index;
             tmp.onion.floor_alpha = clampf(alpha, 0.0f, 1.0f);
+        } else if (strcmp(tag, "room_region") == 0) {
+            int color, count;
+            if (version < 5 || !read_int(&save, &color) ||
+                !read_int(&save, &count) || count <= 0 ||
+                count > ROOM_MAX_RECTS || color < 0 ||
+                color >= ROOM_COLOR_COUNT) {
+                ok = fail_line(err, line_no, "malformed room_region record");
+                break;
+            }
+            Rect rects[ROOM_MAX_RECTS];
+            bool bad = false;
+            for (int k = 0; k < count; k++) {
+                if (!read_float(&save, &rects[k].min.x) ||
+                    !read_float(&save, &rects[k].min.y) ||
+                    !read_float(&save, &rects[k].max.x) ||
+                    !read_float(&save, &rects[k].max.y)) {
+                    bad = true;
+                    break;
+                }
+            }
+            if (bad) {
+                ok = fail_line(err, line_no, "malformed room_region rects");
+                break;
+            }
+            char* pipe = strchr(save, '|');
+            char* name = pipe ? pipe + 1 : save;
+            while (*name == ' ' || *name == '\t') name++;
+            size_t name_len = strlen(name);
+            while (name_len > 0 &&
+                   (name[name_len - 1] == '\n' || name[name_len - 1] == '\r')) {
+                name[--name_len] = '\0';
+            }
+            if (level_add_room(&tmp, name, (RoomColor)color, rects, count) < 0) {
+                ok = fail_line(err, line_no, "too many or empty rooms");
+                break;
+            }
+        } else if (strcmp(tag, "ladder") == 0) {
+            int low, high, horizontal;
+            float px, py, elx, ely, ehx, ehy;
+            if (version < 5 || !read_int(&save, &low) ||
+                !read_int(&save, &high) || !read_float(&save, &px) ||
+                !read_float(&save, &py) || !read_float(&save, &elx) ||
+                !read_float(&save, &ely) || !read_float(&save, &ehx) ||
+                !read_float(&save, &ehy) || !read_int(&save, &horizontal)) {
+                ok = fail_line(err, line_no, "malformed ladder record");
+                break;
+            }
+            if (level_add_ladder(&tmp, low, high, v2(px, py), v2(elx, ely),
+                                 v2(ehx, ehy), horizontal != 0) < 0) {
+                ok = fail_line(err, line_no, "invalid or too many ladders");
+                break;
+            }
+        } else if (strcmp(tag, "visgrid") == 0) {
+            float ox, oy, cell;
+            int cols, rows, pairs;
+            if (version < 5 || !read_float(&save, &ox) ||
+                !read_float(&save, &oy) || !read_int(&save, &cols) ||
+                !read_int(&save, &rows) || !read_float(&save, &cell) ||
+                !read_int(&save, &pairs) || cols <= 0 || rows <= 0 ||
+                cell < 1.0f || cols * rows > VIS_MAX_CELLS) {
+                ok = fail_line(err, line_no, "malformed visgrid record");
+                break;
+            }
+            tmp.vis.initialized = true;
+            tmp.vis.origin = v2(ox, oy);
+            tmp.vis.cols = cols;
+            tmp.vis.rows = rows;
+            tmp.vis.cell = cell;
+            memset(tmp.vis.visible, 1, (size_t)cols * (size_t)rows);
+            int at = 0;
+            bool vis_bad = false;
+            for (int p = 0; p < pairs; p++) {
+                char* pair = next_token(&save);
+                int value = 1;
+                int len = 0;
+                char* colon = pair ? strchr(pair, ':') : NULL;
+                if (!colon) {
+                    vis_bad = true;
+                    break;
+                }
+                *colon = '\0';
+                if (!parse_int(pair, &value) ||
+                    !parse_int(colon + 1, &len) || len < 0 ||
+                    at + len > cols * rows) {
+                    vis_bad = true;
+                    break;
+                }
+                for (int k = 0; k < len; k++) {
+                    tmp.vis.visible[at++] = value ? 1 : 0;
+                }
+            }
+            if (vis_bad || at != cols * rows) {
+                ok = fail_line(err, line_no, "malformed visgrid RLE");
+                break;
+            }
         } else {
             ok = fail_line(err, line_no, "unknown record '%s'", tag);
         }
@@ -3039,7 +3342,7 @@ bool level_load(Level* level, const char* path, LevelError* err) {
     if (!ok) return false;
 
     if (!saw_header) {
-        return fail_line(err, line_no + 1, "expected ink-level 1, 2, 3, or 4");
+        return fail_line(err, line_no + 1, "expected ink-level 1, 2, 3, 4, or 5");
     }
 
     if (version == 1) {
