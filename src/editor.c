@@ -7904,6 +7904,97 @@ static __attribute__((unused)) void draw_player(const Editor* e) {
                               IM_COL32_WHITE);
 }
 
+static void draw_floor_cue(ImDrawList* dl, ImFont* font, ImVec2 p,
+                           const char* text, ImU32 color) {
+    ImVec2 sz = ImFont_CalcTextSizeA(font, 11.0f, FLT_MAX, 0.0f, text);
+    ImVec2 p0 = { p.x - sz.x * 0.5f - 4.0f, p.y - sz.y - 3.0f };
+    ImVec2 p1 = { p0.x + sz.x + 8.0f, p0.y + sz.y + 4.0f };
+    ImDrawList_AddRectFilledEx(dl, p0, p1, col32a(0x0b0d10, 220), 3.0f, 0);
+    ImDrawList_AddRectEx(dl, p0, p1, col32a(0x3a4048, 220), 3.0f, 1.0f, 0);
+    ImDrawList_AddTextImFontPtrEx(dl, font, 11.0f,
+                                  (ImVec2){ p0.x + 4.0f, p0.y + 1.0f }, color,
+                                  text, NULL, 0.0f, NULL);
+}
+
+/* Compact floor/direction badges at stair mouths and ladders. */
+static void draw_stair_cues(const Editor* e) {
+    ImDrawList* dl = igGetWindowDrawList();
+    ImFont* font = igGetFont();
+    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
+        const Level* lv = level_for_floor_const(e, f);
+        if (!lv) continue;
+        for (int i = 0; i < lv->stairwell_count; i++) {
+            const Stairwell* sw = &lv->stairwells[i];
+            if (!stairwell_visible_on(sw, e->floor_index)) continue;
+            for (int end = 0; end < 2; end++) {
+                int to = end ? sw->high_floor : sw->low_floor;
+                if (to == e->floor_index) continue;
+                Vec3 p = stairwell_mouth_point(sw, end != 0, 4.0f);
+                ImVec2 sp = world_to_screen(e, v3_xy(p));
+                char text[24];
+                snprintf(text, sizeof text, "%s %s",
+                         to > e->floor_index ? "^" : "v",
+                         FLOOR_LABELS[to]);
+                draw_floor_cue(dl, font, sp, text,
+                               col32a(to > e->floor_index ? 0x8be9fd : 0xffb86c,
+                                      230));
+            }
+            for (int k = 0; k < sw->landing_count; k++) {
+                const StairwellLanding* ld = &sw->landings[k];
+                if (ld->z <= (float)e->floor_index ||
+                    ld->z >= (float)(e->floor_index + 1)) {
+                    continue;
+                }
+                ImVec2 sp = world_to_screen(
+                    e, v2((ld->rect.min.x + ld->rect.max.x) * 0.5f,
+                          (ld->rect.min.y + ld->rect.max.y) * 0.5f));
+                char text[16];
+                snprintf(text, sizeof text, "%.1fF", ld->z + 1.0f);
+                draw_floor_cue(dl, font, sp, text, col32a(0xffb86c, 230));
+            }
+        }
+        for (int i = 0; i < lv->ladder_count; i++) {
+            const Ladder* ld = &lv->ladders[i];
+            if (!ladder_visible_on(ld, e->floor_index)) continue;
+            int to = ld->high_floor == e->floor_index ? ld->low_floor
+                                                      : ld->high_floor;
+            ImVec2 sp = world_to_screen(e, ld->pos);
+            char text[24];
+            snprintf(text, sizeof text, "%s %s",
+                     to > e->floor_index ? "^" : "v",
+                     FLOOR_LABELS[to]);
+            draw_floor_cue(dl, font, sp, text, col32a(0xe4e6e8, 230));
+        }
+    }
+}
+
+/* RE2 edge-to-edge crosshair with a hollow center ring. */
+static void draw_re2_cursor(Editor* e, ImVec2 mouse, bool hovered) {
+    if (!hovered) return;
+    igSetMouseCursor(ImGuiMouseCursor_None);
+    ImDrawList* dl = igGetWindowDrawList();
+    const float ring = 12.0f;
+    ImU32 line = col32a(0xc8c8c8, 158);
+    ImU32 shadow = col32a(0x000000, 110);
+    ImDrawList_AddLineEx(dl, (ImVec2){ e->canvas.min.x, mouse.y },
+                         (ImVec2){ mouse.x - ring, mouse.y }, shadow, 2.0f, 0);
+    ImDrawList_AddLineEx(dl, (ImVec2){ mouse.x + ring, mouse.y },
+                         (ImVec2){ e->canvas.max.x, mouse.y }, shadow, 2.0f, 0);
+    ImDrawList_AddLineEx(dl, (ImVec2){ mouse.x, e->canvas.min.y },
+                         (ImVec2){ mouse.x, mouse.y - ring }, shadow, 2.0f, 0);
+    ImDrawList_AddLineEx(dl, (ImVec2){ mouse.x, mouse.y + ring },
+                         (ImVec2){ mouse.x, e->canvas.max.y }, shadow, 2.0f, 0);
+    ImDrawList_AddLineEx(dl, (ImVec2){ e->canvas.min.x, mouse.y },
+                         (ImVec2){ mouse.x - ring, mouse.y }, line, 1.0f, 0);
+    ImDrawList_AddLineEx(dl, (ImVec2){ mouse.x + ring, mouse.y },
+                         (ImVec2){ e->canvas.max.x, mouse.y }, line, 1.0f, 0);
+    ImDrawList_AddLineEx(dl, (ImVec2){ mouse.x, e->canvas.min.y },
+                         (ImVec2){ mouse.x, mouse.y - ring }, line, 1.0f, 0);
+    ImDrawList_AddLineEx(dl, (ImVec2){ mouse.x, mouse.y + ring },
+                         (ImVec2){ mouse.x, e->canvas.max.y }, line, 1.0f, 0);
+    ImDrawList_AddCircleEx(dl, mouse, ring, col32a(0xc8c8c8, 190), 20, 1.5f, 0);
+}
+
 static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                              ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
@@ -7970,8 +8061,10 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     if (have_pointer && e->gesture.kind == GESTURE_CHAIN) {
         draw_chain_preview(e, mouse);
     }
+    draw_stair_cues(e);
     draw_selection(e);
     draw_marquee(e);
+    draw_re2_cursor(e, mouse, hovered && inside);
     draw_floor_selector(e, mouse, have_pointer);
     draw_status_strip(e);
     {
@@ -10116,6 +10209,16 @@ static void map_floor(const Editor* e, const Level* lv, float alpha) {
             ImVec2 p1 = world_to_screen(e, room->rects[k].max);
             map_render_quad(p0.x, p0.y, p1.x, p1.y, map_col(rgb, a),
                             map_col(rgb, a), map_col(rgb, a), map_col(rgb, a));
+            float edge = 7.0f;
+            unsigned shade = map_col(0x0d0709, a * 0.55f);
+            map_render_quad(p0.x, p0.y, p1.x, p0.y + edge, shade, shade, shade,
+                            shade);
+            map_render_quad(p0.x, p1.y - edge, p1.x, p1.y, shade, shade, shade,
+                            shade);
+            map_render_quad(p0.x, p0.y + edge, p0.x + edge, p1.y - edge, shade,
+                            shade, shade, shade);
+            map_render_quad(p1.x - edge, p0.y + edge, p1.x, p1.y - edge, shade,
+                            shade, shade, shade);
         }
     }
     float wall_px = fmaxf(2.0f, e->camera.zoom * 0.35f);

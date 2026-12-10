@@ -193,11 +193,24 @@ A `Stairwell` is one procedural 3D volume from `low_floor` to `high_floor`, stor
 - The shipped RE2 library levels carry two stairwells on the top-right switchback: `1F <-> 2F` on `re2-library-1f.lvl` and `2F <-> 3F` on `re2-library-2f.lvl`. Each is a two-flight U-switchback with flights at `x 312..328` and `x 328..344` and a landing at `(312, -152)..(344, -128)`, at `z 0.5` and `z 1.5` respectively.
 - Legacy `stair_flight` and `teleport` records still load and save in `ink-level 4` for backward compatibility. Legacy `stair_connector` lines are accepted and skipped, so an old file opens cleanly, but the editor does not author, render, select, or route over them.
 
-## Classic 2D canvas
+## Sokol RE2 map renderer
 
-The canvas is a pure `ImDrawList` architectural blueprint. Room interiors stay empty `#040404`, wall loops draw as faint unfilled lines, doors draw as bright static white bars, stairs use smooth alpha-fading treads, and labels stay crisp at every zoom. The player marker is the classic beveled directional chevron, recoloured to Dracula purple `#bd93f9`.
+The canvas scene is drawn natively through `src/map_render.c` and `sokol_gfx`, with ImGui overlays for labels, routes, selection, waypoints, floor tabs, and status. The pipeline uses a screen-space vertex format, transient uploads, alpha blending, and a canvas viewport/scissor.
 
-Three-dimensional data remains the navigation source of truth even though it is not rendered as a 3D view. `Stairwell`, `StairwellFlight`, `StairwellLanding`, `player_z`, `RouteEndpoint3D`, `resolve_endpoint_3d`, `plan_unified_route_3d_raw`, `build_waypoint_path`, and `update_player_step` drive continuous elevation, stair milestones, cross-floor route planning, and the `1.5F` / `2.5F` floor cross-fade. In Play mode the canvas draws `f_lo` at `1 - frac` and `f_hi` at `frac`, while the stairwell under the player is drawn last at full opacity. The complete RPD 1F–3F map is one walkable component per floor with all 10 procedural stair connections.
+- **Map:** room fills (red *Currently Searching*, blue *Search Completed*, black default) with an inner wall shadow; off-white architectural wall spans; white/blue/red doors with dark casings; stair treads and rails; ladder rails/rungs; the golden V-chevron player arrow with a warm radial glow.
+- **Overlays:** floor labels, `1.5F`/`2.5F` landing tags, `^ 2F` / `v 1F` stair and ladder cues, the play-mode route, waypoints, the right-edge `3F / 2F / 1F` tabs, the elevation pill, bottom status, and top-right FPS.
+- **Cursor:** the edge-to-edge crosshair with a hollow center ring replaces the system cursor while over the canvas.
+- **Visibility:** hidden 8-unit cells mask to `#040506` in Play mode, show dimmed with Preview Hidden in Edit mode, and can be made non-walkable with **Block hidden nav**.
+
+## Streamlined tools
+
+The visible tool set is:
+
+1. **Room Color** — Default, Red, and Blue swatches; click a room region, right-click reset, reset floor rooms.
+2. **Door Color** — White, Blue, and Red swatches; click a door, right-click cycles, reset floor doors.
+3. **Visibility Cells** — Show/Hide, Brush (1×1/3×3/5×5/9×9) or Room mode, Preview Hidden, Block hidden nav, Show all, Hide all, and live visible-cell counts.
+
+The classic legacy geometry tools remain compiled but are not exposed; navigation still uses the complete 3D stairwell/ladder model behind the flat map.
 
 ## Tool options in the left panel
 
