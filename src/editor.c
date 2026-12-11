@@ -5871,20 +5871,6 @@ static void marquee_select(Editor* e, Rect rect, bool additive) {
 
 /* ---- Line tool ------------------------------------------------------- */
 
-static void begin_select(Editor* e, Vec2 world, ImVec2 mouse);
-
-static void begin_marquee(Editor* e, Vec2 world, ImVec2 mouse, bool additive) {
-    cancel_gesture(e);
-    if (!additive) sel_clear(e);
-    Gesture* g = &e->gesture;
-    g->kind = GESTURE_MARQUEE;
-    g->press_world = snapped(e, world);
-    g->cur_world = g->press_world;
-    g->press_screen = v2(mouse.x, mouse.y);
-    g->additive = additive;
-    g->moved = false;
-    set_status(e, false, additive ? "Additive marquee" : "Marquee");
-}
 static void begin_wall_click(Editor* e, Vec2 world, ImVec2 mouse);
 
 /* A plain Line drag does nothing. A plain Line click draws, and a click while
@@ -6596,16 +6582,6 @@ static void cancel_transient(Editor* e) {
 /* ---- Rectangle and Stairs tools --------------------------------------- */
 
 /* The Rectangle tool follows the same Snap setting as every other tool. */
-static void begin_rect_drag(Editor* e, Vec2 world, ImVec2 mouse) {
-    Gesture* g = &e->gesture;
-    cancel_gesture(e);
-    g->kind = GESTURE_RECT_DRAW;
-    g->press_world = draw_snap_point(e, world);
-    g->cur_world = g->press_world;
-    g->press_screen = v2(mouse.x, mouse.y);
-    set_status(e, false, "Drag a rectangle");
-}
-
 /* The newest closed shape whose area the rect overlaps takes the union. A rect
    that only touches an edge keeps its own outline, so two rooms that share a
    wall draw that wall once from each side instead of merging into one. */
@@ -6702,23 +6678,6 @@ static bool build_draft_stairwell(const Editor* e, const StairChainDraft* d,
     return stairwell_build_chain(d->rects, d->dirs, d->steps, d->count,
                                  d->low_floor, d->high_floor, e->stair_fade,
                                  e->stair_min_alpha, e->stair_max_alpha, out);
-}
-
-static void begin_stairs_drag(Editor* e, Vec2 world, ImVec2 mouse) {
-    if (e->floor_count < 2) {
-        set_status(e, true, "3D stairwells need a multi-floor level set");
-        return;
-    }
-    Gesture* g = &e->gesture;
-    cancel_gesture(e);
-    g->kind = GESTURE_STAIRWELL_DRAW;
-    g->press_world = draw_snap_point(e, world);
-    g->cur_world = g->press_world;
-    g->press_screen = v2(mouse.x, mouse.y);
-    g->moved = false;
-    set_status(e, false, e->stair_chain_mode
-                             ? "Drag a flight; Enter finishes the stairwell"
-                             : "Drag a stairwell box");
 }
 
 static void commit_stairwell(Editor* e, const Stairwell* sw, int owner_floor,
@@ -6945,232 +6904,6 @@ static void begin_vertex(Editor* e, int wall_index, Vec2 vertex) {
     set_status(e, false, "Drag the corner");
 }
 
-static void begin_select(Editor* e, Vec2 world, ImVec2 mouse) {
-    ImGuiIO* io = igGetIO();
-    bool shift = io->KeyShift;
-    bool ctrl = io->KeyCtrl;
-
-    if (e->marquee_armed && !ctrl) {
-        e->marquee_armed = false;
-        begin_marquee(e, world, mouse, shift);
-        return;
-    }
-
-    Hit hit = { HIT_NONE, -1 };
-
-    /* A section end is a handle: grabbing it resizes the section instead of
-       clearing it or starting a marquee. */
-    if (!shift && !ctrl) {
-        int span_index = -1;
-        int end = -1;
-        if (nearest_span_end(e, mouse, &span_index, &end)) {
-            const Wall* span_wall = level_wall_by_id_const(
-                &e->level, e->spans[span_index].wall);
-            if (span_wall && !span_wall->locked) {
-                begin_span_end(e, span_index, end);
-                e->gesture.press_screen = v2(mouse.x, mouse.y);
-                return;
-            }
-        }
-    }
-
-    /* A plain press drops the marked sections. Shift and Ctrl presses keep
-       them, because those add to the selection instead of starting over. */
-    if (!shift && !ctrl) span_clear(e);
-
-    /* A selected stairwell's flight or landing edge wins over the wall
-       corners and the room interior underneath it so it stays easy to drag. */
-    if (!shift && !ctrl && e->selection.primary.kind == SEL_STAIRWELL &&
-        sel_count(&e->selection) == 1) {
-        int ref = e->selection.primary.index;
-        if (!object_locked(e, SEL_STAIRWELL, ref)) {
-            int kind = 0;
-            int elem = 0;
-            int edge = stairwell_edge_at(e, ref, mouse, &kind, &elem);
-            if (edge != STAIR_EDGE_NONE) {
-                begin_stairwell_resize(e, ref, kind, elem, edge, world, mouse);
-                return;
-            }
-        }
-    }
-
-    /* A corner wins over the wall it ends, because a reshape press would
-       otherwise swallow the small handle. */
-    if (!shift && !ctrl) {
-        Vec2 vertex = world;
-        int wall = nearest_vertex(e, mouse, &vertex);
-        if (wall >= 0 && !e->level.walls[wall].locked) {
-            begin_vertex(e, wall, vertex);
-            e->gesture.press_screen = v2(mouse.x, mouse.y);
-            return;
-        }
-    }
-
-    hit = hit_test(e, world);
-    if (hit.kind == HIT_STAIRWELL && !shift && !ctrl) {
-        int refs[STAIRWELL_REF_MAX];
-        float tol = HIT_TOL_PX / (e->camera.zoom > 0.0001f ? e->camera.zoom
-                                                            : 1.0f);
-        int n = stairwell_refs_at(e, world, tol, refs, STAIRWELL_REF_MAX);
-        if (n > 1) {
-            int current = -1;
-            for (int k = 0; k < n; k++) {
-                if (refs[k] == e->selection.primary.index &&
-                    sel_has(&e->selection, SEL_STAIRWELL, refs[k])) {
-                    current = k;
-                    break;
-                }
-            }
-            if (current >= 0) hit.index = refs[(current + 1) % n];
-        }
-    }
-    if (hit.kind == HIT_NONE) {
-        /* A press just outside a stair box still grabs its edge, the way a wall
-           line is grabbable from either side. */
-        if (!shift && !ctrl) {
-            for (int i = e->level.stairs_count - 1; i >= 0; i--) {
-                int edge = stair_edge_at(e, i, mouse);
-                if (edge == STAIR_EDGE_NONE) continue;
-                sel_only(e, SEL_STAIRS, i);
-                if (e->level.stairs[i].locked) {
-                    set_status(e, false, "Selection is locked; press L to unlock");
-                    return;
-                }
-                cancel_gesture(e);
-                begin_stairs_resize(e, i, edge, world);
-                e->gesture.press_screen = v2(mouse.x, mouse.y);
-                return;
-            }
-        }
-        begin_marquee(e, world, mouse, shift);
-        return;
-    }
-
-    Target target;
-    target_from_hit(e, hit, &target);
-    if (target.kind == SEL_NONE ||
-        (target.kind == SEL_WALL && target.wall_count <= 0)) {
-        cancel_gesture(e);
-        set_status(e, true, "That object has no selectable contents");
-        return;
-    }
-
-    bool already = target_selected(e, &target);
-    if (ctrl) {
-        cancel_gesture(e);
-        target_toggle(e, &target);
-        if (target.index >= 0) sel_set_primary(e, target.kind, target.index);
-        int n = sel_count(&e->selection);
-        if (n == 0) set_status(e, false, "Selection cleared");
-        else set_status(e, false, "%d object%s selected", n, n == 1 ? "" : "s");
-        return;
-    }
-    if (shift) {
-        cancel_gesture(e);
-        target_add(e, &target);
-        if (target.index >= 0) sel_set_primary(e, target.kind, target.index);
-        int n = sel_count(&e->selection);
-        set_status(e, false, "%d object%s selected", n, n == 1 ? "" : "s");
-        return;
-    }
-
-    bool in_group = sel_count(&e->selection) > 1 && already;
-    if (in_group) {
-        if (target.index >= 0) sel_set_primary(e, target.kind, target.index);
-    } else {
-        target_only(e, &target);
-        if (target.index >= 0) sel_set_primary(e, target.kind, target.index);
-    }
-    cancel_gesture(e);
-    e->gesture.press_screen = v2(mouse.x, mouse.y);
-    e->gesture.collapse = target;
-    e->gesture.collapse_on_release = in_group;
-    if (selection_has_locked(e)) {
-        set_status(e, false, "Selection is locked; press L to unlock");
-        return;
-    }
-
-    if (target.kind == SEL_WALL) {
-        int edges = sel_count_kind(&e->selection, SEL_WALL);
-        bool only_walls = edges == sel_count(&e->selection);
-        if (only_walls && !selection_walls_whole_shape(e)) {
-            begin_reshape(e, target.index, world);
-            if (edges == 1) set_status(e, false, "Edge selected");
-            else set_status(e, false, "%d edges selected", edges);
-            return;
-        }
-        Vec2 anchor;
-        if (!primary_anchor(e, &anchor)) return;
-        begin_move(e, world, anchor);
-        if (edges == sel_count(&e->selection)) {
-            set_status(e, false, "%d edges selected", edges);
-        } else {
-            set_status(e, false, "%d objects selected", sel_count(&e->selection));
-        }
-        return;
-    }
-
-    if (target.kind == SEL_DOOR) {
-        int door_index = target.index;
-        Door* d = &e->level.doors[door_index];
-        const Wall* w = level_wall_by_id_const(&e->level, d->wall);
-        if (!w) return;
-        float len = wall_length(w);
-        if (len <= 0.0001f) return;
-        Vec2 a, b;
-        level_door_span(&e->level, d, &a, &b);
-        float da = screen_dist(mouse, world_to_screen(e, a));
-        float db = screen_dist(mouse, world_to_screen(e, b));
-        float half = d->width / (2.0f * len);
-        if (da <= DRAG_END_PX) {
-            e->gesture.kind = GESTURE_DOOR_RESIZE;
-            e->gesture.fixed_t = d->t + half;
-        } else if (db <= DRAG_END_PX) {
-            e->gesture.kind = GESTURE_DOOR_RESIZE;
-            e->gesture.fixed_t = d->t - half;
-        } else if (sel_count(&e->selection) > 1) {
-            Vec2 anchor;
-            if (!primary_anchor(e, &anchor)) return;
-            begin_move(e, world, anchor);
-            set_status(e, false, "%d objects selected", sel_count(&e->selection));
-            return;
-        } else {
-            e->gesture.kind = GESTURE_DOOR_SLIDE;
-        }
-        e->gesture.object_index = door_index;
-        e->gesture.moved = false;
-        set_status(e, false, "Door %d selected", door_index + 1);
-        return;
-    }
-
-    if (target.kind == SEL_STAIRWELL && !in_group) {
-        int kind = 0;
-        int elem = 0;
-        int edge = stairwell_edge_at(e, target.index, mouse, &kind, &elem);
-        if (edge != STAIR_EDGE_NONE) {
-            begin_stairwell_resize(e, target.index, kind, elem, edge, world,
-                                   mouse);
-            return;
-        }
-    }
-
-    if (target.kind == SEL_STAIRS && !in_group) {
-        int edge = stair_edge_at(e, target.index, mouse);
-        if (edge != STAIR_EDGE_NONE) {
-            begin_stairs_resize(e, target.index, edge, world);
-            return;
-        }
-    }
-
-    Vec2 anchor;
-    if (!primary_anchor(e, &anchor)) return;
-    begin_move(e, world, anchor);
-    set_status(e, false, "%s selected",
-               target.kind == SEL_LABEL ? "Label"
-               : target.kind == SEL_STAIRWELL ? "Stairwell"
-                                              : "Stairs");
-}
-
 static void begin_wall_click(Editor* e, Vec2 world, ImVec2 mouse) {
     Gesture* g = &e->gesture;
     if (g->kind != GESTURE_CHAIN) {
@@ -7219,55 +6952,10 @@ static void begin_wall_click(Editor* e, Vec2 world, ImVec2 mouse) {
     commit(e, "Wall added");
 }
 
-static void begin_label_click(Editor* e, Vec2 world) {
-    Vec2 p = draw_snap_point(e, world);
-    int idx = level_add_label(&e->level, p, "Label", e->label_size);
-    if (idx < 0) {
-        set_status(e, true, "Could not add label: level is full");
-        return;
-    }
-    sel_only(e, SEL_LABEL, idx);
-    e->focus_label_input = true;
-    commit(e, "Label added");
-    auto_select_after_action(e);
-}
-
 /* A Line press either continues an open chain or waits for the release so a
    plain drag stays a no-op. */
-static void line_press(Editor* e, Vec2 world, ImVec2 mouse) {
-    Gesture* g = &e->gesture;
-    bool had_chain = g->kind == GESTURE_CHAIN;
-
-    if (!had_chain) cancel_gesture(e);
-    g = &e->gesture;
-    g->kind = GESTURE_LINE_PENDING;
-    g->press_world = world;
-    g->cur_world = world;
-    g->press_screen = v2(mouse.x, mouse.y);
-    g->moved = false;
-    g->chain_active = had_chain;
-    set_status(e, false, had_chain ? "Press" : "Press: click draws");
-}
-
 /* The wall under the pointer answers. A click places a white door centred on
    the projected point. No marquee and no menu. */
-static void begin_door_click(Editor* e, Vec2 world) {
-    int wall = -1;
-    float t = 0.0f;
-    if (!door_hover(e, world, &wall, &t)) {
-        set_status(e, false, "Hover a wall to place a door");
-        return;
-    }
-    int idx = level_add_door(&e->level, e->level.walls[wall].id, t, e->door_width);
-    if (idx < 0) {
-        set_status(e, true, "Could not add the door: level is full");
-        return;
-    }
-    sel_only(e, SEL_DOOR, idx);
-    commit(e, "Door added");
-    auto_select_after_action(e);
-}
-
 static int nearest_door(const Editor* e, Vec2 world) {
     const Level* lv = &e->level;
     int best = -1;
@@ -7533,12 +7221,6 @@ static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
             return;
         }
         switch ((int)e->tool) {
-            case TOOL_SELECT: begin_select(e, world, io->MousePos); break;
-            case TOOL_LINE: line_press(e, world, io->MousePos); break;
-            case TOOL_RECT: begin_rect_drag(e, world, io->MousePos); break;
-            case TOOL_DOOR: begin_door_click(e, world); break;
-            case TOOL_STAIRS: begin_stairs_drag(e, world, io->MousePos); break;
-            case TOOL_LABEL: begin_label_click(e, world); break;
             case TOOL_ROOM_COLOR: apply_room_color(e, world, false); break;
             case TOOL_DOOR_COLOR: apply_door_color(e, world, false); break;
             case TOOL_VISIBILITY: apply_visibility(e, world, false); break;
@@ -8033,152 +7715,6 @@ static void draw_left_panel(Editor* e) {
     heading("Tool options");
 
     switch ((int)e->tool) {
-        case TOOL_LINE:
-            igDummy((ImVec2){ 0.0f, 3.0f });
-            small_note("Click to add a wall, then click the first point or press Enter to close the chain.");
-            break;
-        case TOOL_RECT:
-            igDummy((ImVec2){ 0.0f, 3.0f });
-            small_note("Drag a grid-aligned rectangle. Overlapping rectangles union; one that only touches or sits fully inside keeps its own outline.");
-            break;
-        case TOOL_DOOR:
-            igDummy((ImVec2){ 0.0f, 3.0f });
-            igSetNextItemWidth(84.0f);
-            igSliderFloatEx("Door width", &e->door_width, DOOR_MIN_WIDTH, 200.0f,
-                            "%.0f", 0);
-            small_note("Hover a wall and click to place a white door at the panel width.");
-            break;
-        case TOOL_STAIRS: {
-            igDummy((ImVec2){ 0.0f, 3.0f });
-            if (e->floor_count < 2) {
-                small_note("3D stairwells need a multi-floor level set. Open "
-                           "the three-floor RE2 library set to draw one.");
-                break;
-            }
-            float full = igGetContentRegionAvail().x;
-            float half = (full - 6.0f) * 0.5f;
-            if (dir_button("Preset", !e->stair_chain_mode, half)) {
-                e->stair_chain_mode = false;
-            }
-            igSameLineEx(0.0f, 6.0f);
-            if (dir_button("Chain", e->stair_chain_mode, half)) {
-                e->stair_chain_mode = true;
-            }
-            igBeginDisabled(e->stair_draft.active);
-            int from = e->stair_from_floor;
-            if (from < 0) from = e->floor_index;
-            if (from > e->floor_count - 1) from = e->floor_count - 1;
-            char floor_items[64];
-            floor_combo_items(floor_items, sizeof floor_items,
-                              e->floor_count);
-            int to = e->stair_to_floor;
-            if (to <= from) to = from + 1;
-            if (to > e->floor_count - 1) to = e->floor_count - 1;
-            igSetNextItemWidth(78.0f);
-            if (igCombo("From##stair", &from, floor_items)) {
-                e->stair_from_floor = from;
-                if (e->stair_to_floor <= from) {
-                    e->stair_to_floor = from + 1;
-                }
-            }
-            igSetNextItemWidth(78.0f);
-            if (igCombo("To##stair", &to, floor_items)) {
-                e->stair_to_floor = to;
-                if (to <= from) e->stair_from_floor = to - 1;
-                if (e->stair_from_floor < 0) e->stair_from_floor = 0;
-            }
-            igEndDisabled();
-            if (!e->stair_chain_mode) {
-                if (dir_button("Straight", e->stair_preset == STAIRWELL_STRAIGHT,
-                               full)) {
-                    e->stair_preset = STAIRWELL_STRAIGHT;
-                }
-                if (dir_button("L-Turn", e->stair_preset == STAIRWELL_L_TURN,
-                               full)) {
-                    e->stair_preset = STAIRWELL_L_TURN;
-                }
-                if (dir_button("U-Switchback",
-                               e->stair_preset == STAIRWELL_U_TURN, full)) {
-                    e->stair_preset = STAIRWELL_U_TURN;
-                }
-                int climb = (int)e->stair_climb;
-                igSetNextItemWidth(104.0f);
-                if (igCombo("Climb##stair", &climb, "North\0East\0South\0West\0")) {
-                    e->stair_climb = (StairClimbDir)climb;
-                }
-                if (e->stair_preset != STAIRWELL_STRAIGHT) {
-                    if (dir_button(e->stair_turn_right ? "Turn right (CW)"
-                                                       : "Turn left (CCW)",
-                                   true, full)) {
-                        e->stair_turn_right = !e->stair_turn_right;
-                    }
-                }
-            }
-            igSetNextItemWidth(84.0f);
-            igSliderInt("Steps##stair", &e->stair_well_steps, 4, 32);
-            if (!e->stair_chain_mode) {
-                igSetNextItemWidth(84.0f);
-                igSliderFloatEx("Landing", &e->stair_landing_depth, 8.0f, 48.0f,
-                                "%.0f", 0);
-            }
-            int fade = (int)e->stair_fade;
-            igSetNextItemWidth(104.0f);
-            if (igCombo("Falloff##stair", &fade, "Linear\0Ease in\0Ease out\0Smooth\0")) {
-                e->stair_fade = (StairFade)fade;
-            }
-            igSetNextItemWidth(84.0f);
-            igSliderFloatEx("Min##stair", &e->stair_min_alpha, 0.0f, 1.0f,
-                            "%.2f", 0);
-            igSetNextItemWidth(84.0f);
-            igSliderFloatEx("Max##stair", &e->stair_max_alpha, 0.0f, 1.0f,
-                            "%.2f", 0);
-            if (e->stair_min_alpha > e->stair_max_alpha) {
-                float swap = e->stair_min_alpha;
-                e->stair_min_alpha = e->stair_max_alpha;
-                e->stair_max_alpha = swap;
-            }
-            if (e->stair_chain_mode && e->stair_draft.active) {
-                igTextColored(v4c(STAIR_FLIGHT_ENTRY_COL, 1.0f),
-                              "Draft: %d flight%s", e->stair_draft.count,
-                              e->stair_draft.count == 1 ? "" : "s");
-                if (igButtonEx("Finish stairwell", (ImVec2){ -FLT_MIN, 24.0f })) {
-                    finish_stair_draft(e);
-                }
-                if (igButtonEx("Cancel draft", (ImVec2){ -FLT_MIN, 22.0f })) {
-                    cancel_stair_draft(e);
-                    set_status(e, false, "Stairwell draft cancelled");
-                }
-            }
-            small_note(e->stair_chain_mode
-                           ? "Drag one flight at a time. Connecting landings and the elevation split are generated automatically; Enter finishes, Backspace removes."
-                           : "Drag one box; the chosen layout generates every flight and intermediate landing.");
-            break;
-        }
-        case TOOL_LABEL:
-            igDummy((ImVec2){ 0.0f, 3.0f });
-            igSetNextItemWidth(84.0f);
-            igSliderFloatEx("Label size", &e->label_size, 8.0f, 48.0f, "%.1f", 0);
-            small_note("Click the canvas to place a label, then type its text.");
-            break;
-        case TOOL_SELECT: {
-            igDummy((ImVec2){ 0.0f, 3.0f });
-            igCheckbox("Marquee next drag", &e->marquee_armed);
-            int marquee_mode = (int)e->marquee_mode;
-            igSetNextItemWidth(104.0f);
-            if (igCombo("Mode##marquee", &marquee_mode, "Partial\0Full\0")) {
-                e->marquee_mode = (MarqueeMode)marquee_mode;
-                span_clear(e);
-                set_status(e, false, e->marquee_mode == MARQUEE_FULL
-                                         ? "Marquee selects whole objects"
-                                         : "Marquee marks wall sections");
-            }
-            if (e->marquee_mode == MARQUEE_FULL) {
-                small_note("Press M, then drag, to start a marquee from inside a shape. Full selects every wall and object the box touches as a whole.");
-            } else {
-                small_note("Press M, then drag, to start a marquee from inside a shape. A drag on empty canvas also starts one. Picks wall sections; press Delete to cut them.");
-            }
-            break;
-        }
         case TOOL_ROOM_COLOR: {
             igDummy((ImVec2){ 0.0f, 3.0f });
             float full = igGetContentRegionAvail().x;
