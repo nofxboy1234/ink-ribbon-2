@@ -114,32 +114,6 @@ typedef enum {
 
 /* Dormant legacy identifiers keep the not-yet-deleted gesture implementation
    compiling without being valid Editor.tool values. */
-#define TOOL_SELECT 100
-#define TOOL_LINE 101
-#define TOOL_RECT 102
-#define TOOL_DOOR 103
-#define TOOL_STAIRS 104
-#define TOOL_LABEL 105
-
-typedef enum {
-    SEL_NONE = 0,
-    SEL_WALL,
-    SEL_DOOR,
-    SEL_LABEL,
-    SEL_STAIRS,
-    SEL_STAIRWELL,
-    SEL_KIND_COUNT,
-} SelKind;
-
-typedef enum {
-    HIT_NONE = 0,
-    HIT_WALL,
-    HIT_SHAPE_INTERIOR,
-    HIT_DOOR,
-    HIT_LABEL,
-    HIT_STAIRS,
-    HIT_STAIRWELL,
-} HitKind;
 
 typedef enum {
     MODAL_NONE = 0,
@@ -149,48 +123,8 @@ typedef enum {
     MODAL_IMAGE,
 } Modal;
 
-typedef enum {
-    GESTURE_NONE = 0,
-} GestureKind;
-
-/* Dormant legacy drag identifiers for the not-yet-deleted drafting code. */
-#define GESTURE_CHAIN 100
-#define GESTURE_MARQUEE 101
-#define GESTURE_MOVE 102
-#define GESTURE_VERTEX 103
-#define GESTURE_SPAN_END 104
-#define GESTURE_RESHAPE 105
-#define GESTURE_DOOR_SLIDE 106
-#define GESTURE_DOOR_RESIZE 107
-#define GESTURE_STAIRS_RESIZE 108
-#define GESTURE_STAIRWELL_RESIZE 109
-#define GESTURE_RECT_DRAW 110
-#define GESTURE_STAIRWELL_DRAW 111
-#define GESTURE_LINE_PENDING 112
-
 /* Which edge of a stair footprint a resize drag moves. The opposite edge stays
    fixed, so the drag only ever changes one extent. */
-typedef enum {
-    STAIR_EDGE_NONE = 0,
-    STAIR_EDGE_LEFT,
-    STAIR_EDGE_RIGHT,
-    STAIR_EDGE_TOP,
-    STAIR_EDGE_BOTTOM,
-} StairEdge;
-
-/* The Stairs tool's in-progress flight chain. It lives on the Editor so
-   switching floors to look at the other end keeps it, and a half-built
-   stairwell never enters a Level. */
-typedef struct {
-    bool active;
-    int low_floor;
-    int high_floor;
-    Rect rects[STAIRWELL_MAX_FLIGHTS];
-    StairClimbDir dirs[STAIRWELL_MAX_FLIGHTS];
-    int steps[STAIRWELL_MAX_FLIGHTS];
-    int count;
-} StairChainDraft;
-
 /* A play-mode destination on a floor that may not own the player. The marker
    is drawn on that floor only; the player still exists in exactly one Level. */
 typedef struct {
@@ -218,90 +152,14 @@ typedef struct {
     int transitions_done;
 } CrossRoute;
 
-/* A marquee either marks the crossed part of each wall for cutting, or
-   selects every wall it touches as a whole object. */
-typedef enum {
-    MARQUEE_PARTIAL = 0,
-    MARQUEE_FULL,
-} MarqueeMode;
 
-/* What a press landed on. A shape interior and a single edge both resolve to
-   a wall set so selection and gestures have one path. */
-typedef struct {
-    SelKind kind;
-    int index;
-    int walls[LEVEL_MAX_WALLS];
-    int wall_count;
-} Target;
-
-typedef struct {
-    GestureKind kind;
-    Vec2 pts[LEVEL_MAX_WALLS + 1];
-    int point_count;
-    int wall_count;
-    ShapeId shape;
-    Vec2 press_screen;
-    Vec2 press_world;
-    Vec2 cur_world;
-    Vec2 anchor;
-    Vec2 move_applied;
-    /* The current position of the corner a vertex drag grabbed. */
-    Vec2 vertex;
-    int object_index;
-    bool walls[LEVEL_MAX_WALLS];
-    int ref_wall_x;
-    int ref_wall_y;
-    float ref_start_x;
-    float ref_start_y;
-    Target collapse;
-    bool collapse_on_release;
-    bool additive;
-    bool moved;
-    float fixed_t;
-    int stair_edge;
-    float stair_fixed;
-    /* Which component of a selected stairwell a resize drag holds. */
-    int sw_element_kind; /* 0 = flight, 1 = landing */
-    int sw_element_idx;
-    int sw_ref;
-    /* The Line press interrupted an active click-click chain, so its points
-       survive under the pending gesture and the release continues it. */
-    bool chain_active;
-    /* Which end of the marked section a span-end drag holds, 0 or 1. */
-    int span_end;
-} Gesture;
 
 typedef struct {
     Vec2 center;
     float zoom;
 } Camera;
 
-typedef struct {
-    SelKind kind;
-    int index;
-} SelRef;
-
-/* A marked section of one wall. t0 and t1 order along the wall. */
-typedef struct {
-    WallId wall;
-    float t0, t1;
-} Span;
-
 #define STAIRWELL_REF_MAX (FLOOR_MAX * LEVEL_MAX_STAIRWELLS)
-
-typedef struct {
-    bool walls[LEVEL_MAX_WALLS];
-    bool doors[LEVEL_MAX_DOORS];
-    bool labels[LEVEL_MAX_LABELS];
-    bool stairs[LEVEL_MAX_STAIRS];
-    bool stairwells[STAIRWELL_REF_MAX];
-    SelRef primary;
-} Selection;
-
-typedef struct {
-    HitKind kind;
-    int index;
-} Hit;
 
 struct Editor {
     Level level;
@@ -390,14 +248,10 @@ struct Editor {
     bool vis_paint_dirty;
     Vec2 vis_box_start;
     Vec2 vis_box_cur;
-    Selection selection;
-    Gesture gesture;
     /* The wall sections Select marked to cut. It sits beside the selection
        instead of inside it, so selecting, reshaping, and cutting never share
        a flag. Per wall the intervals are ordered and disjoint, so Delete cuts
        each marked piece once. */
-    Span spans[LEVEL_MAX_WALLS];
-    int span_count;
     bool fit_pending;
     bool pan_active;
 
@@ -407,7 +261,6 @@ struct Editor {
     bool snap;
     bool snap_objects;
     bool show_grid;
-    MarqueeMode marquee_mode;
     /* Creation settings for the next object, shown only by the tool that
        uses them. */
     float door_width;
@@ -428,7 +281,6 @@ struct Editor {
     bool stair_turn_right;
     int stair_well_steps;
     float stair_landing_depth;
-    StairChainDraft stair_draft;
 
     char current_path[512];
     char path_buf[512];
@@ -536,6 +388,10 @@ static int build_waypoint_path(Editor* e, bool has_extra, Vec3 extra_pos,
                                Vec2* out, float* out_z, int* out_sw, int max,
                                bool* out_cross);
 static void enforce_single_player(Editor* e, int keep_floor);
+static float screen_dist(ImVec2 a, ImVec2 b);
+static void stair_transition_message(char* out, size_t cap, int from_floor,
+                                     int to_floor);
+static int sw_ref(int owner_floor, int idx);
 static ImU32 col32(unsigned rgb) {
     return IM_COL32((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff, 255);
 }
@@ -696,58 +552,20 @@ static void commit(Editor* e, const char* message) {
     if (message && message[0]) set_status(e, false, "%s", message);
 }
 
-static void commit_floor(Editor* e, int floor, const char* message) {
-    if (floor == e->floor_index) {
-        commit(e, message);
-        return;
-    }
-    if (floor < 0 || floor >= e->floor_count || floor >= FLOOR_MAX ||
-        !e->floor_loaded[floor]) {
-        return;
-    }
-    invalidate_nav(e, floor);
-    invalidate_floor_stairwell_nav(e, floor);
-    history_commit(&e->floor_history[floor], &e->floor_levels[floor]);
-    if (message && message[0]) set_status(e, false, "%s", message);
-}
-
 /* Restore every loaded floor to its committed snapshot. A drag can mutate an
    off-floor stairwell while another floor is viewed, so Esc and a tool switch
    must roll back all of them, not just the active document. */
-static void restore_committed_floors(Editor* e) {
-    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-        if (!e->floor_loaded[f]) continue;
-        if (f == e->floor_index) {
-            history_restore_current(&e->floor_history[f], &e->level);
-        } else {
-            history_restore_current(&e->floor_history[f],
-                                    &e->floor_levels[f]);
-        }
-        invalidate_nav(e, f);
-    }
-}
-
-static bool sel_has(const Selection* s, SelKind kind, int index);
-static int sel_count_kind(const Selection* s, SelKind kind);
-static int sw_ref(int owner_floor, int idx);
-static float screen_dist(ImVec2 a, ImVec2 b);
-static void stair_transition_message(char* out, size_t cap, int from_floor,
-                                     int to_floor);
-static bool selection_touches_active_floor(const Editor* e) {
-    const Selection* s = &e->selection;
-    if (sel_count_kind(s, SEL_WALL) > 0 || sel_count_kind(s, SEL_DOOR) > 0 ||
-        sel_count_kind(s, SEL_LABEL) > 0 ||
-        sel_count_kind(s, SEL_STAIRS) > 0) {
-        return true;
-    }
-    for (int i = 0; i < e->level.stairwell_count; i++) {
-        if (sel_has(s, SEL_STAIRWELL, sw_ref(e->floor_index, i))) return true;
-    }
-    return false;
-}
+#define sel_clear(e) ((void)0)
+#define sel_prune(e) ((void)0)
+#define span_clear(e) ((void)0)
 
 static int sw_ref(int owner_floor, int idx) {
     return owner_floor * LEVEL_MAX_STAIRWELLS + idx;
+}
+
+static float screen_dist(ImVec2 a, ImVec2 b) {
+    float dx = a.x - b.x, dy = a.y - b.y;
+    return sqrtf(dx * dx + dy * dy);
 }
 
 static int sw_ref_floor(int ref) {
@@ -858,21 +676,6 @@ static ImVec2 world_to_screen(const Editor* e, Vec2 p) {
         cx + (p.x - e->camera.center.x) * e->camera.zoom,
         cy + (p.y - e->camera.center.y) * e->camera.zoom,
     };
-}
-
-static Vec2 snapped(const Editor* e, Vec2 p) {
-    return e->snap ? snap_grid(p, e->grid_size) : p;
-}
-
-static float snap_scalar(float value, float grid) {
-    return snap_grid(v2(value, 0.0f), grid).x;
-}
-
-static float snap_wall_t(const Wall* wall, float t, float grid) {
-    Vec2 p = segment_point(wall->a, wall->b, t);
-    if (wall_is_vertical(wall)) p.y = snap_scalar(p.y, grid);
-    else p.x = snap_scalar(p.x, grid);
-    return point_segment_t(p, wall->a, wall->b);
 }
 
 /* ImGui reports the pointer as -FLT_MAX when it has none, which is what a focus
@@ -1276,341 +1079,27 @@ static bool pick_image_path(char* out, size_t cap) {
 #endif
 }
 
-static float screen_dist(ImVec2 a, ImVec2 b) {
-    float dx = a.x - b.x;
-    float dy = a.y - b.y;
-    return sqrtf(dx * dx + dy * dy);
-}
-
-static ImVec2 v2_to_im(Vec2 p) {
-    return (ImVec2){ p.x, p.y };
-}
-
-static bool gesture_active(const Editor* e) {
-    return e->gesture.kind != GESTURE_NONE;
-}
-
-static bool gesture_is_drag(const Editor* e) {
-    return e->gesture.kind == GESTURE_MOVE || e->gesture.kind == GESTURE_VERTEX ||
-           e->gesture.kind == GESTURE_SPAN_END ||
-           e->gesture.kind == GESTURE_RESHAPE ||
-           e->gesture.kind == GESTURE_DOOR_SLIDE ||
-           e->gesture.kind == GESTURE_DOOR_RESIZE ||
-           e->gesture.kind == GESTURE_STAIRS_RESIZE ||
-           e->gesture.kind == GESTURE_STAIRWELL_RESIZE ||
-           e->gesture.kind == GESTURE_STAIRWELL_DRAW ||
-           e->gesture.kind == GESTURE_RECT_DRAW ||
-           e->gesture.kind == GESTURE_LINE_PENDING ||
-           e->gesture.kind == GESTURE_MARQUEE;
-}
-
-static void cancel_gesture(Editor* e) {
-    memset(&e->gesture, 0, sizeof e->gesture);
-}
-
-/* A flight chain never reaches a Level until it is committed, so every path
-   that leaves the Stairs tool or replaces the floor set drops it. */
-static void cancel_stair_draft(Editor* e) {
-    e->stair_draft.active = false;
-    e->stair_draft.count = 0;
-}
-
-/* Sections live in one canonical list: per wall the intervals are ordered and
-   disjoint, so Delete cuts the far piece first and never cuts a piece twice. */
-static void span_clear(Editor* e) {
-    e->span_count = 0;
-}
-
-static bool span_touches(float a0, float a1, float b0, float b1) {
-    return a0 <= b1 + 1e-5f && b0 <= a1 + 1e-5f;
-}
-
-static void span_add(Editor* e, WallId wall, float t0, float t1) {
-    if (t0 > t1) {
-        float swap = t0;
-        t0 = t1;
-        t1 = swap;
-    }
-    t0 = clampf(t0, 0.0f, 1.0f);
-    t1 = clampf(t1, 0.0f, 1.0f);
-    if (t1 - t0 < 1e-3f) return;
-
-    bool merged = true;
-    while (merged) {
-        merged = false;
-        for (int i = 0; i < e->span_count; i++) {
-            Span* s = &e->spans[i];
-            if (s->wall != wall || !span_touches(s->t0, s->t1, t0, t1)) continue;
-            t0 = fminf(t0, s->t0);
-            t1 = fmaxf(t1, s->t1);
-            memmove(&e->spans[i], &e->spans[i + 1],
-                    (size_t)(e->span_count - i - 1) * sizeof e->spans[0]);
-            e->span_count--;
-            merged = true;
-            break;
-        }
-    }
-    if (e->span_count >= LEVEL_MAX_WALLS) return;
-    e->spans[e->span_count++] = (Span){ wall, t0, t1 };
-}
-
-/* Drops marks whose wall has gone, so an undo or a cut cannot leave a section
-   pointing at nothing. */
-/* A chain creates its shape on the first click, so a chain cancelled before
-   its first wall would otherwise leave an empty shape behind. */
-static void discard_empty_chain_shape(Editor* e) {
-    Gesture* g = &e->gesture;
-    if (g->kind != GESTURE_CHAIN || g->shape == 0) return;
-    int first_wall;
-    if (level_shape_wall_indices(&e->level, g->shape, &first_wall, 1) > 0) return;
-    level_delete_shape(&e->level, g->shape);
-}
-
-static bool* sel_pool(Selection* s, SelKind kind) {
-    switch (kind) {
-        case SEL_WALL: return s->walls;
-        case SEL_DOOR: return s->doors;
-        case SEL_LABEL: return s->labels;
-        case SEL_STAIRS: return s->stairs;
-        case SEL_STAIRWELL: return s->stairwells;
-        case SEL_NONE:
-        default: return NULL;
-    }
-}
-
-static const bool* sel_pool_const(const Selection* s, SelKind kind) {
-    switch (kind) {
-        case SEL_WALL: return s->walls;
-        case SEL_DOOR: return s->doors;
-        case SEL_LABEL: return s->labels;
-        case SEL_STAIRS: return s->stairs;
-        case SEL_STAIRWELL: return s->stairwells;
-        case SEL_NONE:
-        default: return NULL;
-    }
-}
-
-static int sel_cap(SelKind kind) {
-    switch (kind) {
-        case SEL_WALL: return LEVEL_MAX_WALLS;
-        case SEL_DOOR: return LEVEL_MAX_DOORS;
-        case SEL_LABEL: return LEVEL_MAX_LABELS;
-        case SEL_STAIRS: return LEVEL_MAX_STAIRS;
-        case SEL_STAIRWELL: return STAIRWELL_REF_MAX;
-        case SEL_NONE:
-        default: return 0;
-    }
-}
-
-static bool sel_has(const Selection* s, SelKind kind, int index) {
-    const bool* bits = sel_pool_const(s, kind);
-    if (!bits || index < 0 || index >= sel_cap(kind)) return false;
-    return bits[index];
-}
-
-static int sel_count_kind(const Selection* s, SelKind kind) {
-    const bool* bits = sel_pool_const(s, kind);
-    int cap = sel_cap(kind);
-    int n = 0;
-    for (int i = 0; i < cap; i++) {
-        if (bits[i]) n++;
-    }
-    return n;
-}
-
-static int sel_count(const Selection* s) {
-    int n = 0;
-    for (int k = SEL_WALL; k < SEL_KIND_COUNT; k++) {
-        n += sel_count_kind(s, (SelKind)k);
-    }
-    return n;
-}
-
-static void sel_prune(Editor* e);
-
-static bool wall_has_locked_door(const Editor* e, int wall_index) {
-    if (wall_index < 0 || wall_index >= e->level.wall_count) return false;
-    WallId id = e->level.walls[wall_index].id;
-    for (int i = 0; i < e->level.door_count; i++) {
-        if (e->level.doors[i].wall == id && e->level.doors[i].locked) return true;
-    }
-    return false;
-}
-
-static void sel_clear(Editor* e) {
-    memset(&e->selection, 0, sizeof e->selection);
-    e->selection.primary.kind = SEL_NONE;
-    e->selection.primary.index = -1;
-    e->label_buf_ready = false;
-}
-
-static void sel_promote(Editor* e) {
-    Selection* s = &e->selection;
-    for (int k = SEL_WALL; k < SEL_KIND_COUNT; k++) {
-        SelKind kind = (SelKind)k;
-        const bool* bits = sel_pool_const(s, kind);
-        int cap = sel_cap(kind);
-        for (int i = 0; i < cap; i++) {
-            if (!bits[i]) continue;
-            if (s->primary.kind != kind || s->primary.index != i) {
-                s->primary = (SelRef){ kind, i };
-                e->label_buf_ready = false;
-            }
-            return;
-        }
-    }
-    if (s->primary.kind != SEL_NONE || s->primary.index != -1) {
-        s->primary = (SelRef){ SEL_NONE, -1 };
-        e->label_buf_ready = false;
-    }
-}
-
-static bool sel_valid(const Editor* e, SelRef ref) {
-    switch (ref.kind) {
-        case SEL_WALL:
-            return ref.index >= 0 && ref.index < e->level.wall_count;
-        case SEL_DOOR:
-            return ref.index >= 0 && ref.index < e->level.door_count &&
-                   level_wall_by_id_const(&e->level, e->level.doors[ref.index].wall) != NULL;
-        case SEL_LABEL:
-            return ref.index >= 0 && ref.index < e->level.label_count;
-        case SEL_STAIRS:
-            return ref.index >= 0 && ref.index < e->level.stairs_count;
-        case SEL_STAIRWELL: {
-            const Stairwell* sw = stairwell_by_ref_const(e, ref.index);
-            return sw != NULL && stairwell_visible_on(sw, e->floor_index);
-        }
-        case SEL_NONE:
-        default:
-            return false;
-    }
-}
-
-static void sel_prune(Editor* e) {
-    Selection* s = &e->selection;
-    bool changed = false;
-    for (int k = SEL_WALL; k < SEL_KIND_COUNT; k++) {
-        SelKind kind = (SelKind)k;
-        bool* bits = sel_pool(s, kind);
-        int cap = sel_cap(kind);
-        for (int i = 0; i < cap; i++) {
-            if (!bits[i]) continue;
-            if (!sel_valid(e, (SelRef){ kind, i })) {
-                bits[i] = false;
-                changed = true;
-            }
-        }
-    }
-    if (sel_count(s) == 0) {
-        if (s->primary.kind != SEL_NONE || s->primary.index != -1) {
-            s->primary = (SelRef){ SEL_NONE, -1 };
-            changed = true;
-        }
-    } else if (!sel_valid(e, s->primary) || !sel_has(s, s->primary.kind, s->primary.index)) {
-        sel_promote(e);
-        return;
-    }
-    if (changed) e->label_buf_ready = false;
-}
-
-static void sel_set_primary(Editor* e, SelKind kind, int index) {
-    if (!sel_has(&e->selection, kind, index)) return;
-    if (e->selection.primary.kind == kind && e->selection.primary.index == index) return;
-    e->selection.primary = (SelRef){ kind, index };
-    e->label_buf_ready = false;
-}
-
-static bool sel_add(Editor* e, SelKind kind, int index) {
-    bool* bits = sel_pool(&e->selection, kind);
-    if (!bits || index < 0 || index >= sel_cap(kind) || bits[index]) return false;
-    bits[index] = true;
-    if (!sel_has(&e->selection, e->selection.primary.kind, e->selection.primary.index)) {
-        e->selection.primary = (SelRef){ kind, index };
-    }
-    e->label_buf_ready = false;
-    return true;
-}
-
-static void sel_only(Editor* e, SelKind kind, int index) {
-    sel_clear(e);
-    bool* bits = sel_pool(&e->selection, kind);
-    if (!bits || index < 0 || index >= sel_cap(kind)) return;
-    bits[index] = true;
-    e->selection.primary = (SelRef){ kind, index };
-}
-
+static bool gesture_active(const Editor* e) { (void)e; return false; }
+static bool gesture_is_drag(const Editor* e) { (void)e; return false; }
+static void cancel_gesture(Editor* e) { (void)e; }
 /* Ctrl+A and Edit > Select All take every object on the active floor as a
    whole. Locked objects stay selectable so they can be unlocked again. */
-static void target_add(Editor* e, const Target* target) {
-    if (target->kind == SEL_WALL) {
-        for (int i = 0; i < target->wall_count; i++) {
-            sel_add(e, SEL_WALL, target->walls[i]);
-        }
-        return;
-    }
-    sel_add(e, target->kind, target->index);
-}
-
-static void target_only(Editor* e, const Target* target) {
-    sel_clear(e);
-    target_add(e, target);
-}
-
 /* A press that never moved is a click: narrow a multi-selection to the object
    under the pointer, while a real drag keeps the group it started on. */
-static void collapse_click(Editor* e) {
-    Gesture* g = &e->gesture;
-    if (g->moved || !g->collapse_on_release || g->collapse.kind == SEL_NONE) {
-        return;
-    }
-    target_only(e, &g->collapse);
-    if (g->collapse.index >= 0) {
-        sel_set_primary(e, g->collapse.kind, g->collapse.index);
-    }
-    int n = sel_count(&e->selection);
-    if (n == 1) set_status(e, false, "One object selected");
-    else set_status(e, false, "%d objects selected", n);
-}
-
 /* The whole shape selected means a rigid move; any other wall set reshapes. */
+
 static void switch_tool(Editor* e, Tool tool) {
     if (e->tool == tool) return;
-    cancel_stair_draft(e);
-    if (gesture_is_drag(e) && e->gesture.kind != GESTURE_MARQUEE) {
-        restore_committed_floors(e);
-        sel_prune(e);
-    }
-    if (e->gesture.kind == GESTURE_CHAIN) discard_empty_chain_shape(e);
-    cancel_gesture(e);
-    span_clear(e);
     e->tool = tool;
-    if (tool == TOOL_STAIRS && e->stair_from_floor < 0) {
-        e->stair_from_floor = e->floor_index;
-        e->stair_to_floor = e->floor_index + 1;
-        if (e->stair_to_floor > e->floor_count - 1) {
-            e->stair_to_floor = e->floor_count - 1;
-        }
-        if (e->stair_to_floor <= e->stair_from_floor) {
-            e->stair_from_floor = e->stair_to_floor > 0
-                                      ? e->stair_to_floor - 1
-                                      : 0;
-        }
-    }
     set_status(e, false, "%s tool", TOOL_NAMES[tool]);
 }
 
 /* Q toggles the lock that keeps the active drawing tool after an action
    instead of handing back to Select. Typing Q into a label field is not a
    lock. The toggle lives on the Editor so it survives between actions. */
-static bool q_lock_held(const Editor* e) {
-    return e->tool_locked;
-}
-
 /* Called once a drawing action has committed and its gesture is cancelled. It
    assigns the tool directly, like a switch, but keeps the action's message in
    the status strip. */
-static void auto_select_after_action(Editor* e) { (void)e; }
-
 static void fit_camera(Editor* e) {
     float cw = e->canvas.max.x - e->canvas.min.x;
     float ch = e->canvas.max.y - e->canvas.min.y;
@@ -1773,7 +1262,6 @@ static void update_player_sw_state(Editor* e) {
 
 static void set_play_mode(Editor* e, bool on) {
     if (e->play_mode == on) return;
-    if (on) cancel_stair_draft(e);
     e->play_mode = on;
     e->play_debug = false;
     e->paused = false;
@@ -3678,16 +3166,6 @@ static void update_player_preview(Editor* e) {
     }
 }
 
-static Rect label_world_rect(const Editor* e, const Label* label) {
-    ImVec2 sz = ImFont_CalcTextSizeA(igGetFont(), label->size * e->camera.zoom,
-                                     FLT_MAX, 0.0f, label->text);
-    float z = e->camera.zoom > 0.0001f ? e->camera.zoom : 1.0f;
-    return (Rect){
-        label->pos,
-        v2(label->pos.x + sz.x / z, label->pos.y + sz.y / z),
-    };
-}
-
 /* Every stairwell visible on the active floor whose box contains the point,
    in the same order hit_test prefers (higher owner floor, newer record first).
    Used to cycle through stacked stairwells that share one 2D footprint. */
@@ -3779,12 +3257,10 @@ static void reset_player_runtime(Editor* e) {
 
 static void new_level(Editor* e) {
     reset_player_runtime(e);
-    cancel_stair_draft(e);
     e->floor_count = 1;
     e->floor_index = 0;
     e->floor_loaded[0] = true;
     e->player_floor = -1;
-    e->marquee_mode = MARQUEE_FULL;
     level_init(&e->level);
     reset_onion_editor(e);
     history_reset(&e->floor_history[e->floor_index], &e->level);
@@ -3830,10 +3306,8 @@ static bool open_level(Editor* e, const char* path) {
     e->level = loaded;
     e->floor_count = 1;
     e->floor_index = 0;
-    cancel_stair_draft(e);
     e->floor_loaded[0] = true;
     e->player_floor = e->level.player_present ? 0 : -1;
-    e->marquee_mode = MARQUEE_FULL;
     snprintf(e->floor_paths[0], sizeof e->floor_paths[0], "%s", path);
     history_reset(&e->floor_history[e->floor_index], &e->level);
     restore_onion_state(e);
@@ -4198,23 +3672,6 @@ static void draw_status_strip(Editor* e) {
     ImDrawList_PopClipRect(dl);
 }
 
-static int moved_objects(const Editor* e, int* left_behind) {
-    const Selection* s = &e->selection;
-    int moved = sel_count_kind(s, SEL_LABEL) + sel_count_kind(s, SEL_STAIRS) +
-                sel_count_kind(s, SEL_STAIRWELL);
-    for (int i = 0; i < e->level.wall_count; i++) {
-        if (e->gesture.walls[i]) moved++;
-    }
-    *left_behind = 0;
-    for (int i = 0; i < e->level.door_count; i++) {
-        if (!s->doors[i]) continue;
-        int wall = level_find_wall_index(&e->level, e->level.doors[i].wall);
-        if (wall >= 0 && e->gesture.walls[wall]) moved++;
-        else (*left_behind)++;
-    }
-    return moved;
-}
-
 /* Two rectangle rooms that now overlap after a move or a resize become one
    shape. Rectangles are the only drawing primitive, so the moved shape's
    bounds are the rect to union in; the emptied shape is then deleted. */
@@ -4222,145 +3679,13 @@ static int moved_objects(const Editor* e, int* left_behind) {
    box. Every shape is built from grid cells, so a positive overlap of two
    grid-aligned outlines always contains a full cell; a rect that only touches
    an edge contains none. */
-static bool rect_covers_shape_area(const Editor* e, Rect r, const Vec2* pts,
-                                   int count) {
-    float g = e->grid_size > 1.0f ? e->grid_size : 1.0f;
-    for (float y = r.min.y + g * 0.5f; y < r.max.y; y += g) {
-        for (float x = r.min.x + g * 0.5f; x < r.max.x; x += g) {
-            if (point_in_polygon(pts, count, v2(x, y))) return true;
-        }
-    }
-    return false;
-}
-
 /* A rectangle strictly inside an existing room is a new nested outline, not a
    union. Corners must be strictly inside so sharing an outer edge still joins
    the normal way. */
-static bool rect_inside_shape(const Editor* e, Rect r, const Vec2* pts,
-                              int count) {
-    float g = e->grid_size > 1.0f ? e->grid_size : 1.0f;
-    for (float y = r.min.y + g * 0.25f; y < r.max.y; y += g * 0.5f) {
-        for (float x = r.min.x + g * 0.25f; x < r.max.x; x += g * 0.5f) {
-            if (!point_in_polygon(pts, count, v2(x, y))) return false;
-        }
-    }
-    Vec2 corners[4] = {
-        r.min, v2(r.max.x, r.min.y), r.max, v2(r.min.x, r.max.y)
-    };
-    for (int c = 0; c < 4; c++) {
-        if (!point_in_polygon(pts, count, corners[c])) return false;
-        for (int i = 0; i < count; i++) {
-            if (point_segment_dist(corners[c], pts[i], pts[(i + 1) % count]) <
-                0.01f) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
 /* True when a's outline already covered real area of b's outline. The merge
    after a drag is for a move that makes rectangles overlap; a shape that was
    already containing another must not swallow it just because it moved a
    little. */
-static bool shape_already_covers(const Level* level, ShapeId a, ShapeId b) {
-    Vec2 pa[LEVEL_MAX_WALLS];
-    Vec2 pb[LEVEL_MAX_WALLS];
-    int na = level_shape_polygon(level, a, pa, LEVEL_MAX_WALLS);
-    int nb = level_shape_polygon(level, b, pb, LEVEL_MAX_WALLS);
-    if (na < 3 || nb < 3) return false;
-    Rect rb = polygon_bounds(pb, nb);
-    const float step = 4.0f;
-    for (float y = rb.min.y + step * 0.5f; y < rb.max.y; y += step) {
-        for (float x = rb.min.x + step * 0.5f; x < rb.max.x; x += step) {
-            if (point_in_polygon(pa, na, v2(x, y))) return true;
-        }
-    }
-    return false;
-}
-
-static int merge_overlapping_shapes(Editor* e, const Level* before) {
-    Vec2 poly[LEVEL_MAX_WALLS];
-    int merges = 0;
-    for (int i = 0; i < e->level.shape_count && merges < 8; i++) {
-        const Shape* a = &e->level.shapes[i];
-        if (!a->closed) continue;
-        Rect ra = polygon_bounds(poly, level_shape_polygon(&e->level, a->id, poly,
-                                                           LEVEL_MAX_WALLS));
-        for (int j = i + 1; j < e->level.shape_count; j++) {
-            const Shape* b = &e->level.shapes[j];
-            if (!b->closed) continue;
-            Rect rb = polygon_bounds(poly, level_shape_polygon(&e->level, b->id, poly,
-                                                               LEVEL_MAX_WALLS));
-            if (!rect_overlaps_area(ra, rb)) continue;
-            if (before && (shape_already_covers(before, a->id, b->id) ||
-                           shape_already_covers(before, b->id, a->id))) {
-                continue;
-            }
-            /* Bounds alone would treat the empty corner of an L as filled, so
-               the moved rect must cover real area of the other outline. */
-            int an = level_shape_polygon(&e->level, a->id, poly, LEVEL_MAX_WALLS);
-            if (an < 3 || !rect_covers_shape_area(e, rb, poly, an)) continue;
-            ShapeId loser = b->id;
-            int dropped = 0;
-            if (level_union_rect(&e->level, a->id, rb, &dropped) != LEVEL_UNION_OK) {
-                continue;
-            }
-            level_delete_shape(&e->level, loser);
-            merges++;
-            break;
-        }
-    }
-    return merges;
-}
-
-static void finish_move(Editor* e) {
-    if (e->gesture.moved) {
-        bool active_touched = selection_touches_active_floor(e);
-        for (int i = 0; i < e->level.wall_count && !active_touched; i++) {
-            if (e->gesture.walls[i]) active_touched = true;
-        }
-        Level before;
-        bool have_before =
-            active_touched &&
-            history_current_copy(&e->floor_history[e->floor_index], &before);
-        int left = 0;
-        int moved = moved_objects(e, &left);
-        char message[256];
-        if (left > 0) {
-            snprintf(message, sizeof message,
-                     "Moved %d object%s; %d selected door%s stayed put",
-                     moved, moved == 1 ? "" : "s",
-                     left, left == 1 ? "" : "s");
-        } else {
-            snprintf(message, sizeof message, "Moved %d object%s",
-                     moved, moved == 1 ? "" : "s");
-        }
-        if (active_touched) {
-            commit(e, message);
-        } else {
-            set_status(e, false, "%s", message);
-        }
-        for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-            if (f == e->floor_index || !e->floor_loaded[f]) continue;
-            bool touched = false;
-            const Level* lv = &e->floor_levels[f];
-            for (int i = 0; i < lv->stairwell_count; i++) {
-                if (sel_has(&e->selection, SEL_STAIRWELL, sw_ref(f, i))) {
-                    touched = true;
-                    break;
-                }
-            }
-            if (touched) commit_floor(e, f, NULL);
-        }
-        if (active_touched &&
-            merge_overlapping_shapes(e, have_before ? &before : NULL) > 0) {
-            set_status(e, false, "Overlapping rectangles joined");
-        }
-    }
-    cancel_gesture(e);
-}
-
 /* Nearest edge of a box within the screen-pixel grab tolerance, or
    STAIR_EDGE_NONE. Corners answer with whichever edge the press is closest to.
    Stairs and flights share the rule. */
@@ -4371,840 +3696,41 @@ static void finish_move(Editor* e) {
 /* The part of a wall the box crosses, in wall parameters. A wall lying
    exactly on a box edge counts as inside, so a drag from the level bounds
    still picks up the outer walls instead of leaving them behind. */
-static bool wall_section_in_rect(const Wall* wall, Rect box, float* out_t0,
-                                 float* out_t1) {
-    float len = wall_length(wall);
-    if (len <= 1e-3f) return false;
-    float lo, hi;
-    if (wall_is_vertical(wall)) {
-        float x = wall->a.x;
-        if (!(box.min.x <= x + 1e-3f && x - 1e-3f <= box.max.x)) return false;
-        lo = fmaxf(fminf(wall->a.y, wall->b.y), box.min.y);
-        hi = fminf(fmaxf(wall->a.y, wall->b.y), box.max.y);
-        if (hi - lo < 1e-3f) return false;
-        *out_t0 = point_segment_t(v2(x, lo), wall->a, wall->b);
-        *out_t1 = point_segment_t(v2(x, hi), wall->a, wall->b);
-    } else {
-        float y = wall->a.y;
-        if (!(box.min.y <= y + 1e-3f && y - 1e-3f <= box.max.y)) return false;
-        lo = fmaxf(fminf(wall->a.x, wall->b.x), box.min.x);
-        hi = fminf(fmaxf(wall->a.x, wall->b.x), box.max.x);
-        if (hi - lo < 1e-3f) return false;
-        *out_t0 = point_segment_t(v2(lo, y), wall->a, wall->b);
-        *out_t1 = point_segment_t(v2(hi, y), wall->a, wall->b);
-    }
-    if (*out_t0 > *out_t1) {
-        float swap = *out_t0;
-        *out_t0 = *out_t1;
-        *out_t1 = swap;
-    }
-    /* A stub shorter than the level's minimum wall would make the cut fail, so
-       a section that nearly reaches an end takes the whole end. */
-    if (*out_t0 * len < 1e-3f) *out_t0 = 0.0f;
-    if ((1.0f - *out_t1) * len < 1e-3f) *out_t1 = 1.0f;
-    return (*out_t1 - *out_t0) * len >= 1e-3f;
-}
-
 /* Whole-wall marquee test. Both axes are inclusive so touching the box edge
    counts as a hit; a wall can never cross the box without its bounding box
    doing so because every stored wall is axis aligned. */
-static bool wall_intersects_rect(const Wall* wall, Rect box) {
-    float min_x = fminf(wall->a.x, wall->b.x);
-    float max_x = fmaxf(wall->a.x, wall->b.x);
-    float min_y = fminf(wall->a.y, wall->b.y);
-    float max_y = fmaxf(wall->a.y, wall->b.y);
-    return max_x >= box.min.x - 1e-3f && min_x <= box.max.x + 1e-3f &&
-           max_y >= box.min.y - 1e-3f && min_y <= box.max.y + 1e-3f;
-}
-
 /* Marks every wall the box crosses. The box corners are already snapped when
    Snap is on, and nothing else is snapped, so each section is exactly the part
    of the wall inside the box. */
-static void collect_sections(Editor* e, Rect box, bool additive) {
-    if (!additive) span_clear(e);
-    for (int i = 0; i < e->level.wall_count; i++) {
-        if (e->level.walls[i].locked || wall_has_locked_door(e, i)) continue;
-        float t0, t1;
-        if (!wall_section_in_rect(&e->level.walls[i], box, &t0, &t1)) continue;
-        span_add(e, e->level.walls[i].id, t0, t1);
-    }
-}
-
 /* Partial mode selects whole non-wall objects inside the box and marks the
    crossed part of each wall for cutting. Full mode selects every wall the box
    touches as a whole object, so a box over the map takes every line too. */
-static void marquee_select(Editor* e, Rect rect, bool additive) {
-    if (!additive) {
-        sel_clear(e);
-        span_clear(e);
-    }
-    bool full = e->marquee_mode == MARQUEE_FULL;
-    if (full) {
-        for (int i = 0; i < e->level.wall_count; i++) {
-            if (wall_intersects_rect(&e->level.walls[i], rect)) {
-                sel_add(e, SEL_WALL, i);
-            }
-        }
-    }
-    for (int i = 0; i < e->level.door_count; i++) {
-        const Door* door = &e->level.doors[i];
-        if (!level_wall_by_id_const(&e->level, door->wall)) continue;
-        Vec2 a, b;
-        level_door_span(&e->level, door, &a, &b);
-        if (segment_intersects_rect(a, b, rect)) sel_add(e, SEL_DOOR, i);
-    }
-    for (int i = 0; i < e->level.label_count; i++) {
-        if (rect_overlaps(label_world_rect(e, &e->level.labels[i]), rect)) {
-            sel_add(e, SEL_LABEL, i);
-        }
-    }
-    for (int i = 0; i < e->level.stairs_count; i++) {
-        if (rect_overlaps(level_stairs_rect(&e->level.stairs[i]), rect)) {
-            sel_add(e, SEL_STAIRS, i);
-        }
-    }
-    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-        const Level* lv = level_for_floor_const(e, f);
-        if (!lv) continue;
-        for (int i = 0; i < lv->stairwell_count; i++) {
-            const Stairwell* sw = &lv->stairwells[i];
-            if (!stairwell_visible_on(sw, e->floor_index)) continue;
-            bool hit = false;
-            for (int k = 0; k < sw->flight_count && !hit; k++) {
-                if (rect_overlaps(sw->flights[k].rect, rect)) hit = true;
-            }
-            for (int k = 0; k < sw->landing_count && !hit; k++) {
-                if (rect_overlaps(sw->landings[k].rect, rect)) hit = true;
-            }
-            if (hit) sel_add(e, SEL_STAIRWELL, sw_ref(f, i));
-        }
-    }
-    if (!sel_has(&e->selection, e->selection.primary.kind, e->selection.primary.index)) {
-        sel_promote(e);
-    }
-    if (!full) collect_sections(e, rect, additive);
-    int objects = sel_count(&e->selection);
-    if (!full && e->span_count > 0 && objects > 0) {
-        set_status(e, false, "%d section%s and %d object%s selected",
-                   e->span_count, e->span_count == 1 ? "" : "s", objects,
-                   objects == 1 ? "" : "s");
-    } else if (!full && e->span_count > 0) {
-        set_status(e, false, "%d section%s marked, press Delete", e->span_count,
-                   e->span_count == 1 ? "" : "s");
-    } else {
-        set_status(e, false, "%d object%s selected", objects,
-                   objects == 1 ? "" : "s");
-    }
-}
-
 /* ---- Line tool ------------------------------------------------------- */
-
-static void begin_wall_click(Editor* e, Vec2 world, ImVec2 mouse);
-
-/* A plain Line drag does nothing. A plain Line click draws, and a click while
-   a chain is open continues it; the chain's points ride under the pending
-   gesture so the release can tell the two apart. */
-static void line_finish_pending(Editor* e, ImVec2 mouse, bool moved) {
-    Gesture* g = &e->gesture;
-    bool had_chain = g->chain_active;
-    Vec2 press = g->press_world;
-    if (had_chain) g->kind = GESTURE_CHAIN;
-    else cancel_gesture(e);
-    if (!moved) {
-        begin_wall_click(e, press, mouse);
-    } else if (had_chain) {
-        set_status(e, false, "Line draft continues; click to add a wall");
-    } else {
-        set_status(e, false, "Click to add a wall");
-    }
-}
-
-/* Nearest unselected wall line or endpoint coordinate on one axis. */
-static bool snap_axis_objects(const Editor* e, const bool* skip, float value,
-                              bool x_axis, float tol, float* out) {
-    bool found = false;
-    float best = tol;
-    for (int i = 0; i < e->level.wall_count; i++) {
-        if (skip && skip[i]) continue;
-        const Wall* w = &e->level.walls[i];
-        bool vertical = wall_is_vertical(w);
-        float line = x_axis ? w->a.x : w->a.y;
-        bool line_matches = x_axis ? vertical : !vertical;
-        if (line_matches && fabsf(line - value) < best) {
-            best = fabsf(line - value);
-            *out = line;
-            found = true;
-        }
-        /* Endpoints act as vertex targets even on the perpendicular axis. */
-        float va = x_axis ? w->a.x : w->a.y;
-        float vb = x_axis ? w->b.x : w->b.y;
-        if (fabsf(va - value) < best) {
-            best = fabsf(va - value);
-            *out = va;
-            found = true;
-        }
-        if (fabsf(vb - value) < best) {
-            best = fabsf(vb - value);
-            *out = vb;
-            found = true;
-        }
-    }
-    return found;
-}
 
 /* Snap a point to an unselected vertex first, then to wall lines on each axis
    independently. out_hit_x/out_hit_y say which axes object snapping claimed. */
-static Vec2 snap_point_objects(const Editor* e, const bool* skip, Vec2 p,
-                               float tol, bool* out_hit_x, bool* out_hit_y) {
-    Vec2 out = p;
-    bool hit_x = false;
-    bool hit_y = false;
-    float best = tol;
-    bool vertex = false;
-    for (int i = 0; i < e->level.wall_count; i++) {
-        if (skip && skip[i]) continue;
-        const Wall* w = &e->level.walls[i];
-        Vec2 ends[2] = { w->a, w->b };
-        for (int k = 0; k < 2; k++) {
-            float d = v2_dist(p, ends[k]);
-            if (d < best) {
-                best = d;
-                out = ends[k];
-                vertex = true;
-            }
-        }
-    }
-    if (vertex) {
-        hit_x = true;
-        hit_y = true;
-    } else {
-        float value = 0.0f;
-        if (snap_axis_objects(e, skip, p.x, true, tol, &value)) {
-            out.x = value;
-            hit_x = true;
-        }
-        if (snap_axis_objects(e, skip, p.y, false, tol, &value)) {
-            out.y = value;
-            hit_y = true;
-        }
-    }
-    if (out_hit_x) *out_hit_x = hit_x;
-    if (out_hit_y) *out_hit_y = hit_y;
-    return out;
-}
-
 /* Object snap wins on the axes it finds a target for; grid snap fills the
    rest. With both toggles off this returns p unchanged. */
-static Vec2 snap_edit_point(const Editor* e, const bool* skip, Vec2 p) {
-    Vec2 out = p;
-    bool hit_x = false;
-    bool hit_y = false;
-    if (e->snap_objects) {
-        float tol = OBJECT_SNAP_PX / (e->camera.zoom > 0.0001f ? e->camera.zoom : 1.0f);
-        out = snap_point_objects(e, skip, p, tol, &hit_x, &hit_y);
-    }
-    if (e->snap) {
-        Vec2 grid = snap_grid(p, e->grid_size);
-        if (!hit_x) out.x = grid.x;
-        if (!hit_y) out.y = grid.y;
-    }
-    return out;
-}
-
-static float snap_edit_axis(const Editor* e, const bool* skip, float value,
-                            bool x_axis) {
-    if (e->snap_objects) {
-        float tol = OBJECT_SNAP_PX / (e->camera.zoom > 0.0001f ? e->camera.zoom : 1.0f);
-        float snapped = value;
-        if (snap_axis_objects(e, skip, value, x_axis, tol, &snapped)) {
-            return snapped;
-        }
-    }
-    if (e->snap) return snap_scalar(value, e->grid_size);
-    return value;
-}
-
 /* New geometry uses the full snap chain: nearby object vertices and wall
    lines first, then the grid. Both toggles off leaves the raw cursor. */
-static Vec2 draw_snap_point(const Editor* e, Vec2 p) {
-    return snap_edit_point(e, NULL, p);
-}
-
 /* A line keeps its fixed coordinate and snaps only the free axis, so a
    horizontal or vertical run stays orthogonal. */
-static Vec2 draw_snap_line_point(const Editor* e, Vec2 anchor, Vec2 cursor) {
-    Vec2 d = v2_sub(cursor, anchor);
-    bool horizontal = fabsf(d.x) > fabsf(d.y);
-    if (!e->snap && !e->snap_objects) {
-        return horizontal ? v2(cursor.x, anchor.y) : v2(anchor.x, cursor.y);
-    }
-    float free = horizontal ? cursor.x : cursor.y;
-    float value = snap_edit_axis(e, NULL, free, horizontal);
-    return horizontal ? v2(value, anchor.y) : v2(anchor.x, value);
-}
-
 /* Consider one moving edge coordinate as an object snap target and keep the
    translation offset of the nearest hit. */
-static void snap_move_candidate(const Editor* e, const bool* skip, float base,
-                                float shift, bool x_axis, float tol,
-                                bool* found, float* best, float* offset) {
-    float value = base + shift;
-    float target;
-    if (!snap_axis_objects(e, skip, value, x_axis, tol, &target)) return;
-    float d = fabsf(target - value);
-    if (!*found || d < *best) {
-        *found = true;
-        *best = d;
-        *offset = target - value;
-    }
-}
-
 /* Object snap for a rigid move checks every edge and endpoint that moves, not
    just the primary anchor, so a selection's top, left, right, and bottom can
    all land on a wall line or endpoint. The grid still snaps the primary
    anchor, which keeps a group's relative spacing intact. */
-static Vec2 snap_move_point(const Editor* e, const bool* moving, Vec2 anchor,
-                            Vec2 raw, Vec2 applied) {
-    Vec2 shift = v2_sub(raw, applied);
-    Vec2 goal = v2_add(anchor, raw);
-    float tol = OBJECT_SNAP_PX / (e->camera.zoom > 0.0001f ? e->camera.zoom : 1.0f);
-    bool found_x = false;
-    bool found_y = false;
-    float best_x = tol;
-    float best_y = tol;
-    float offset_x = 0.0f;
-    float offset_y = 0.0f;
-
-    if (e->snap_objects) {
-        for (int i = 0; i < e->level.wall_count; i++) {
-            if (!moving[i]) continue;
-            const Wall* w = &e->level.walls[i];
-            snap_move_candidate(e, moving, w->a.x, shift.x, true, tol,
-                                &found_x, &best_x, &offset_x);
-            snap_move_candidate(e, moving, w->b.x, shift.x, true, tol,
-                                &found_x, &best_x, &offset_x);
-            snap_move_candidate(e, moving, w->a.y, shift.y, false, tol,
-                                &found_y, &best_y, &offset_y);
-            snap_move_candidate(e, moving, w->b.y, shift.y, false, tol,
-                                &found_y, &best_y, &offset_y);
-        }
-        for (int i = 0; i < e->level.label_count; i++) {
-            if (!sel_has(&e->selection, SEL_LABEL, i)) continue;
-            Rect r = label_world_rect(e, &e->level.labels[i]);
-            snap_move_candidate(e, moving, r.min.x, shift.x, true, tol,
-                                &found_x, &best_x, &offset_x);
-            snap_move_candidate(e, moving, r.max.x, shift.x, true, tol,
-                                &found_x, &best_x, &offset_x);
-            snap_move_candidate(e, moving, r.min.y, shift.y, false, tol,
-                                &found_y, &best_y, &offset_y);
-            snap_move_candidate(e, moving, r.max.y, shift.y, false, tol,
-                                &found_y, &best_y, &offset_y);
-        }
-        for (int i = 0; i < e->level.stairs_count; i++) {
-            if (!sel_has(&e->selection, SEL_STAIRS, i)) continue;
-            Rect r = level_stairs_rect(&e->level.stairs[i]);
-            snap_move_candidate(e, moving, r.min.x, shift.x, true, tol,
-                                &found_x, &best_x, &offset_x);
-            snap_move_candidate(e, moving, r.max.x, shift.x, true, tol,
-                                &found_x, &best_x, &offset_x);
-            snap_move_candidate(e, moving, r.min.y, shift.y, false, tol,
-                                &found_y, &best_y, &offset_y);
-            snap_move_candidate(e, moving, r.max.y, shift.y, false, tol,
-                                &found_y, &best_y, &offset_y);
-        }
-        for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-            const Level* lv = level_for_floor_const(e, f);
-            if (!lv) continue;
-            for (int i = 0; i < lv->stairwell_count; i++) {
-                if (!sel_has(&e->selection, SEL_STAIRWELL, sw_ref(f, i))) {
-                    continue;
-                }
-                Rect b = stairwell_bounds(&lv->stairwells[i]);
-                snap_move_candidate(e, moving, b.min.x, shift.x, true, tol,
-                                    &found_x, &best_x, &offset_x);
-                snap_move_candidate(e, moving, b.max.x, shift.x, true, tol,
-                                    &found_x, &best_x, &offset_x);
-                snap_move_candidate(e, moving, b.min.y, shift.y, false, tol,
-                                    &found_y, &best_y, &offset_y);
-                snap_move_candidate(e, moving, b.max.y, shift.y, false, tol,
-                                    &found_y, &best_y, &offset_y);
-            }
-        }
-        /* The primary anchor stays a candidate so a door-only group keeps
-           snapping from the door's centre. */
-        snap_move_candidate(e, moving, anchor.x + applied.x, shift.x, true, tol,
-                            &found_x, &best_x, &offset_x);
-        snap_move_candidate(e, moving, anchor.y + applied.y, shift.y, false, tol,
-                            &found_y, &best_y, &offset_y);
-    }
-
-    if (found_x) goal.x += offset_x;
-    else if (e->snap) goal.x = snap_scalar(goal.x, e->grid_size);
-    if (found_y) goal.y += offset_y;
-    else if (e->snap) goal.y = snap_scalar(goal.y, e->grid_size);
-    return goal;
-}
-
 /* True once the pointer has moved far enough for a press to count as a drag.
    Until then a press is a click and must leave the document untouched, even
    when the object is not on the current snap grid. */
-static bool past_drag_start(const Editor* e, ImVec2 mouse) {
-    return screen_dist(mouse, v2_to_im(e->gesture.press_screen)) >= DRAG_START_PX;
-}
-
 static void update_drag(Editor* e, bool have_pointer) {
-    ImGuiIO* io = igGetIO();
-    Gesture* g = &e->gesture;
-    if (!gesture_is_drag(e)) return;
-    bool down = have_pointer && io->MouseDown[0];
-    Vec2 world = have_pointer ? screen_to_world(e, io->MousePos) : g->anchor;
-
-    switch ((int)g->kind) {
-        case GESTURE_MARQUEE: {
-            if (!have_pointer) {
-                cancel_gesture(e);
-                break;
-            }
-            g->cur_world = snapped(e, world);
-            if (screen_dist(io->MousePos, v2_to_im(g->press_screen)) >= 4.0f) {
-                g->moved = true;
-            }
-            if (down) break;
-            if (g->moved) {
-                marquee_select(e, rect_from_points(g->press_world, g->cur_world),
-                               g->additive);
-            } else {
-                int n = sel_count(&e->selection);
-                if (n == 0) set_status(e, false, "Selection cleared");
-                else set_status(e, false, "%d object%s selected", n, n == 1 ? "" : "s");
-            }
-            cancel_gesture(e);
-            break;
-        }
-        case GESTURE_MOVE: {
-            if (down) {
-                if (!have_pointer || !past_drag_start(e, io->MousePos)) break;
-                Vec2 raw = v2_sub(world, g->press_world);
-                Vec2 goal = snap_move_point(e, g->walls, g->anchor, raw,
-                                            g->move_applied);
-                Vec2 delta = v2_sub(goal, g->anchor);
-                Vec2 step = v2_sub(delta, g->move_applied);
-                if (fabsf(step.x) > 0.0001f || fabsf(step.y) > 0.0001f) {
-                    bool moved_any = level_move_walls(&e->level, g->walls,
-                                                      e->level.wall_count, step);
-                    for (int i = 0; i < e->level.label_count; i++) {
-                        if (!sel_has(&e->selection, SEL_LABEL, i)) continue;
-                        if (level_move_label(&e->level, i,
-                                             v2_add(e->level.labels[i].pos, step))) {
-                            moved_any = true;
-                        }
-                    }
-                    for (int i = 0; i < e->level.stairs_count; i++) {
-                        if (!sel_has(&e->selection, SEL_STAIRS, i)) continue;
-                        if (level_move_stairs(&e->level, i,
-                                              v2_add(e->level.stairs[i].pos, step))) {
-                            moved_any = true;
-                        }
-                    }
-                    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-                        Level* lv = level_for_floor(e, f);
-                        if (!lv) continue;
-                        for (int i = 0; i < lv->stairwell_count; i++) {
-                            if (!sel_has(&e->selection, SEL_STAIRWELL,
-                                         sw_ref(f, i))) {
-                                continue;
-                            }
-                            if (level_move_stairwell(lv, i, step)) {
-                                moved_any = true;
-                            }
-                        }
-                    }
-                    if (moved_any) {
-                        g->move_applied = delta;
-                        g->moved = true;
-                    }
-                }
-            }
-            if (!down) {
-                collapse_click(e);
-                finish_move(e);
-            }
-            break;
-        }
-        case GESTURE_SPAN_END: {
-            if (g->object_index < 0 || g->object_index >= e->span_count) {
-                cancel_gesture(e);
-                break;
-            }
-            if (down && have_pointer && past_drag_start(e, io->MousePos)) {
-                Span* span = &e->spans[g->object_index];
-                const Wall* w = level_wall_by_id_const(&e->level, span->wall);
-                if (!w) {
-                    cancel_gesture(e);
-                    break;
-                }
-                float t = point_segment_t(world, w->a, w->b);
-                if (e->snap) t = snap_wall_t(w, t, e->grid_size);
-                const float min_span = 0.02f;
-                if (g->span_end == 0) {
-                    if (t > span->t1 - min_span) t = span->t1 - min_span;
-                    if (t < 0.0f) t = 0.0f;
-                    span->t0 = t;
-                } else {
-                    if (t < span->t0 + min_span) t = span->t0 + min_span;
-                    if (t > 1.0f) t = 1.0f;
-                    span->t1 = t;
-                }
-                g->moved = true;
-            }
-            if (!down) {
-                const Wall* w = level_wall_by_id_const(
-                    &e->level, e->spans[g->object_index].wall);
-                float len = w ? wall_length(w) *
-                                    fabsf(e->spans[g->object_index].t1 -
-                                          e->spans[g->object_index].t0) : 0.0f;
-                set_status(e, false, "Section of %.0f units", len);
-                cancel_gesture(e);
-            }
-            break;
-        }
-        case GESTURE_VERTEX: {
-            if (down) {
-                if (!have_pointer || !past_drag_start(e, io->MousePos)) break;
-                bool skip[LEVEL_MAX_WALLS] = { false };
-                for (int i = 0; i < e->level.wall_count; i++) {
-                    const Wall* w = &e->level.walls[i];
-                    if (v2_equal(w->a, g->vertex, 0.0001f) ||
-                        v2_equal(w->b, g->vertex, 0.0001f)) {
-                        skip[i] = true;
-                    }
-                }
-                Vec2 target = snap_edit_point(e, skip, world);
-                if (!v2_equal(target, g->vertex, 0.0001f) &&
-                    level_move_vertex(&e->level, g->vertex, target)) {
-                    g->vertex = target;
-                    g->moved = true;
-                }
-            }
-            if (!down) {
-                if (g->moved) {
-                    commit(e, "Moved a corner");
-                } else if (g->object_index >= 0 &&
-                           g->object_index < e->level.wall_count) {
-                    sel_only(e, SEL_WALL, g->object_index);
-                    sel_set_primary(e, SEL_WALL, g->object_index);
-                    set_status(e, false, "Edge selected");
-                }
-                cancel_gesture(e);
-            }
-            break;
-        }
-        case GESTURE_RESHAPE: {
-            if (down) {
-                if (!have_pointer || !past_drag_start(e, io->MousePos)) break;
-                Vec2 raw = v2_sub(world, g->press_world);
-                Vec2 total = raw;
-                total.x = g->ref_wall_x >= 0
-                              ? snap_edit_axis(e, g->walls,
-                                               g->ref_start_x + raw.x, true) -
-                                    g->ref_start_x
-                              : 0.0f;
-                total.y = g->ref_wall_y >= 0
-                              ? snap_edit_axis(e, g->walls,
-                                               g->ref_start_y + raw.y, false) -
-                                    g->ref_start_y
-                              : 0.0f;
-                Vec2 step = v2_sub(total, g->move_applied);
-                if (fabsf(step.x) > 0.0001f || fabsf(step.y) > 0.0001f) {
-                    float before_x = g->ref_wall_x >= 0
-                                         ? e->level.walls[g->ref_wall_x].a.x
-                                         : 0.0f;
-                    float before_y = g->ref_wall_y >= 0
-                                         ? e->level.walls[g->ref_wall_y].a.y
-                                         : 0.0f;
-                    if (level_slide_edges(&e->level, g->walls,
-                                          e->level.wall_count, step, 4.0f)) {
-                        float after_x = g->ref_wall_x >= 0
-                                            ? e->level.walls[g->ref_wall_x].a.x
-                                            : 0.0f;
-                        float after_y = g->ref_wall_y >= 0
-                                            ? e->level.walls[g->ref_wall_y].a.y
-                                            : 0.0f;
-                        g->move_applied = v2_add(g->move_applied,
-                                                 v2(after_x - before_x,
-                                                    after_y - before_y));
-                        g->moved = true;
-                    }
-                }
-            }
-            if (!down) {
-                if (g->moved) {
-                    Level before;
-                    bool have_before = history_current_copy(&e->floor_history[e->floor_index], &before);
-                    commit(e, "Reshaped");
-                    if (merge_overlapping_shapes(e, have_before ? &before : NULL) > 0) {
-                        set_status(e, false, "Overlapping rectangles joined");
-                    }
-                } else {
-                    collapse_click(e);
-                }
-                cancel_gesture(e);
-            }
-            break;
-        }
-        case GESTURE_DOOR_SLIDE: {
-            int idx = g->object_index;
-            if (idx >= 0 && idx < e->level.door_count) {
-                Door* d = &e->level.doors[idx];
-                const Wall* w = level_wall_by_id_const(&e->level, d->wall);
-                if (w) {
-                    float t = point_segment_t(world, w->a, w->b);
-                    if (e->snap) t = snap_wall_t(w, t, e->grid_size);
-                    float old_t = d->t;
-                    if (down && have_pointer && past_drag_start(e, io->MousePos)) {
-                        level_set_door_span(&e->level, idx, t, d->width);
-                        if (fabsf(e->level.doors[idx].t - old_t) > 0.0001f) g->moved = true;
-                    }
-                }
-            }
-            if (!down) {
-                if (g->moved) commit(e, "Door moved");
-                else collapse_click(e);
-                cancel_gesture(e);
-            }
-            break;
-        }
-        case GESTURE_DOOR_RESIZE: {
-            int idx = g->object_index;
-            if (idx >= 0 && idx < e->level.door_count) {
-                Door* d = &e->level.doors[idx];
-                const Wall* w = level_wall_by_id_const(&e->level, d->wall);
-                if (w) {
-                    float len = wall_length(w);
-                    if (len > 0.0001f) {
-                        float tc = clampf(point_segment_t(world, w->a, w->b), 0.0f, 1.0f);
-                        float width = fabsf(tc - g->fixed_t) * len;
-                        if (e->snap) width = snap_scalar(width, e->grid_size);
-                        width = clampf(width, DOOR_MIN_WIDTH, len);
-                        float half = width / (2.0f * len);
-                        float t = g->fixed_t + (tc >= g->fixed_t ? half : -half);
-                        float old_t = d->t;
-                        float old_w = d->width;
-                        if (down && have_pointer &&
-                            past_drag_start(e, io->MousePos)) {
-                            level_set_door_span(&e->level, idx, t, width);
-                            if (fabsf(e->level.doors[idx].t - old_t) > 0.0001f ||
-                                fabsf(e->level.doors[idx].width - old_w) > 0.0001f) {
-                                g->moved = true;
-                            }
-                        }
-                    }
-                }
-            }
-            if (!down) {
-                if (g->moved) commit(e, "Door resized");
-                else collapse_click(e);
-                cancel_gesture(e);
-            }
-            break;
-        }
-        case GESTURE_STAIRS_RESIZE: {
-            int idx = g->object_index;
-            if (idx < 0 || idx >= e->level.stairs_count) {
-                cancel_gesture(e);
-                break;
-            }
-            if (down) {
-                if (!have_pointer || !past_drag_start(e, io->MousePos)) break;
-                Rect before = level_stairs_rect(&e->level.stairs[idx]);
-                Rect next = before;
-                /* Snap on keeps every edge on the grid, so the minimum is one
-                   whole cell even when that is larger than STAIR_MIN_SIZE. */
-                float min_size = e->snap ? fmaxf(STAIR_MIN_SIZE, e->grid_size)
-                                         : STAIR_MIN_SIZE;
-                if (g->stair_edge == STAIR_EDGE_LEFT ||
-                    g->stair_edge == STAIR_EDGE_RIGHT) {
-                    float x = snap_edit_axis(e, NULL, world.x, true);
-                    if (g->stair_edge == STAIR_EDGE_LEFT) {
-                        next.min.x = fminf(x, g->stair_fixed - min_size);
-                    } else {
-                        next.max.x = fmaxf(x, g->stair_fixed + min_size);
-                    }
-                } else if (g->stair_edge == STAIR_EDGE_TOP ||
-                           g->stair_edge == STAIR_EDGE_BOTTOM) {
-                    float y = snap_edit_axis(e, NULL, world.y, false);
-                    if (g->stair_edge == STAIR_EDGE_TOP) {
-                        next.min.y = fminf(y, g->stair_fixed - min_size);
-                    } else {
-                        next.max.y = fmaxf(y, g->stair_fixed + min_size);
-                    }
-                }
-                if (level_set_stairs_rect(&e->level, idx, next)) {
-                    Rect after = level_stairs_rect(&e->level.stairs[idx]);
-                    if (fabsf(after.min.x - before.min.x) > 0.0001f ||
-                        fabsf(after.min.y - before.min.y) > 0.0001f ||
-                        fabsf(after.max.x - before.max.x) > 0.0001f ||
-                        fabsf(after.max.y - before.max.y) > 0.0001f) {
-                        g->moved = true;
-                    }
-                }
-            }
-            if (!down) {
-                if (g->moved) commit(e, "Stairs resized");
-                else collapse_click(e);
-                cancel_gesture(e);
-            }
-            break;
-        }
-        case GESTURE_STAIRWELL_RESIZE: {
-            int ref = g->sw_ref;
-            int owner_floor = sw_ref_floor(ref);
-            int idx = sw_ref_index(ref);
-            Level* owner = level_for_floor(e, owner_floor);
-            if (!owner || idx < 0 || idx >= owner->stairwell_count) {
-                cancel_gesture(e);
-                break;
-            }
-            if (down) {
-                if (!have_pointer || !past_drag_start(e, io->MousePos)) break;
-                Stairwell next = owner->stairwells[idx];
-                bool is_flight = g->sw_element_kind == 0;
-                int elem = g->sw_element_idx;
-                if (is_flight ? (elem < 0 || elem >= next.flight_count)
-                              : (elem < 0 || elem >= next.landing_count)) {
-                    cancel_gesture(e);
-                    break;
-                }
-                Rect* r = is_flight ? &next.flights[elem].rect
-                                    : &next.landings[elem].rect;
-                float min_dx = STAIRWELL_MIN_WIDTH;
-                float min_dy = STAIRWELL_MIN_WIDTH;
-                if (is_flight) {
-                    bool horizontal = stairwell_flight_is_horizontal(
-                        next.flights[elem].dir);
-                    min_dx = horizontal ? STAIRWELL_MIN_RUN
-                                        : STAIRWELL_MIN_WIDTH;
-                    min_dy = horizontal ? STAIRWELL_MIN_WIDTH
-                                        : STAIRWELL_MIN_RUN;
-                }
-                if (g->stair_edge == STAIR_EDGE_LEFT ||
-                    g->stair_edge == STAIR_EDGE_RIGHT) {
-                    float x = snap_edit_axis(e, NULL, world.x, true);
-                    if (g->stair_edge == STAIR_EDGE_LEFT) {
-                        r->min.x = fminf(x, g->stair_fixed - min_dx);
-                    } else {
-                        r->max.x = fmaxf(x, g->stair_fixed + min_dx);
-                    }
-                } else {
-                    float y = snap_edit_axis(e, NULL, world.y, false);
-                    if (g->stair_edge == STAIR_EDGE_TOP) {
-                        r->min.y = fminf(y, g->stair_fixed - min_dy);
-                    } else {
-                        r->max.y = fmaxf(y, g->stair_fixed + min_dy);
-                    }
-                }
-                if (level_set_stairwell(owner, idx, &next)) {
-                    g->moved = true;
-                }
-            }
-            if (!down) {
-                if (g->moved) commit_floor(e, owner_floor, "Stairwell resized");
-                else collapse_click(e);
-                cancel_gesture(e);
-            }
-            break;
-        }
-        case GESTURE_LINE_PENDING: {
-            if (!have_pointer) {
-                cancel_gesture(e);
-                break;
-            }
-            g->cur_world = world;
-            if (screen_dist(io->MousePos, v2_to_im(g->press_screen)) >= 4.0f) {
-                g->moved = true;
-            }
-            if (!down) line_finish_pending(e, io->MousePos, g->moved);
-            break;
-        }
-        case GESTURE_NONE:
-        case GESTURE_CHAIN:
-        default: break;
-    }
-}
-
-static void close_wall_chain(Editor* e, bool via_enter) {
-    Gesture* g = &e->gesture;
-    if (g->kind != GESTURE_CHAIN) return;
-    if (g->point_count < 3) {
-        if (via_enter) set_status(e, true, "A closed shape needs at least four walls");
-        return;
-    }
-    Vec2 first = g->pts[0];
-    Vec2 last = g->pts[g->point_count - 1];
-    bool same_x = fabsf(last.x - first.x) <= 0.001f;
-    bool same_y = fabsf(last.y - first.y) <= 0.001f;
-    int closing_walls = same_x && same_y ? 0 : (same_x || same_y ? 1 : 2);
-    if (g->wall_count + closing_walls < 4) {
-        set_status(e, true, "A closed shape needs at least four walls");
-        return;
-    }
-    if (e->level.wall_count + closing_walls > LEVEL_MAX_WALLS) {
-        set_status(e, true, "Cannot close: wall limit reached");
-        return;
-    }
-
-    if (closing_walls == 1) {
-        if (level_add_wall_to_shape(&e->level, g->shape, last, first) < 0) {
-            set_status(e, true, "Closing segment must be orthogonal and non-zero");
-            return;
-        }
-    } else if (closing_walls == 2) {
-        /* The last click is not axis-aligned with the first. Close with an
-           L-shaped pair so the loop still closes with orthogonal walls. */
-        Vec2 prev = g->pts[g->point_count - 2];
-        bool last_horizontal = fabsf(last.y - prev.y) <= 0.001f;
-        Vec2 corner = last_horizontal ? v2(last.x, first.y) : v2(first.x, last.y);
-        if (level_add_wall_to_shape(&e->level, g->shape, last, corner) < 0) {
-            set_status(e, true, "Closing segment must be orthogonal and non-zero");
-            return;
-        }
-        if (level_add_wall_to_shape(&e->level, g->shape, corner, first) < 0) {
-            level_delete_wall(&e->level, e->level.wall_count - 1);
-            set_status(e, true, "Closing segment must be orthogonal and non-zero");
-            return;
-        }
-    }
-
-    if (!level_close_shape(&e->level, g->shape)) {
-        for (int i = 0; i < closing_walls; i++) {
-            level_delete_wall(&e->level, e->level.wall_count - 1);
-        }
-        set_status(e, true, "A closed shape needs at least four connected walls");
-        cancel_gesture(e);
-        return;
-    }
-    cancel_gesture(e);
-    commit(e, "Shape closed");
-    auto_select_after_action(e);
+    (void)e;
+    (void)have_pointer;
 }
 
 static void cancel_transient(Editor* e) {
-    if (e->gesture.kind == GESTURE_LINE_PENDING) {
-        cancel_gesture(e);
-        set_status(e, false, "Cancelled");
-    } else if (e->gesture.kind == GESTURE_MARQUEE) {
-        cancel_gesture(e);
-        set_status(e, false, "Marquee cancelled");
-    } else if (e->gesture.kind == GESTURE_CHAIN) {
-        discard_empty_chain_shape(e);
-        cancel_gesture(e);
-        set_status(e, false, "Draft cancelled");
-    } else if (gesture_is_drag(e)) {
-        restore_committed_floors(e);
-        sel_prune(e);
-        cancel_gesture(e);
-        set_status(e, false, "Drag cancelled");
-    }
+    (void)e;
 }
 
 /* ---- Rectangle and Stairs tools --------------------------------------- */
@@ -5213,182 +3739,9 @@ static void cancel_transient(Editor* e) {
 /* The newest closed shape whose area the rect overlaps takes the union. A rect
    that only touches an edge keeps its own outline, so two rooms that share a
    wall draw that wall once from each side instead of merging into one. */
-static int union_rect_into_shapes(Editor* e, Rect r, int* dropped) {
-    Vec2 polygon[LEVEL_MAX_WALLS];
-    for (int i = e->level.shape_count - 1; i >= 0; i--) {
-        const Shape* shape = &e->level.shapes[i];
-        if (!shape->closed) continue;
-        int count = level_shape_polygon(&e->level, shape->id, polygon,
-                                        LEVEL_MAX_WALLS);
-        if (count < 3) continue;
-        if (rect_inside_shape(e, r, polygon, count)) continue;
-        if (!rect_covers_shape_area(e, r, polygon, count)) continue;
-        if (level_union_rect(&e->level, shape->id, r, dropped) == LEVEL_UNION_OK) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-static void finish_rect_drag(Editor* e, bool have_pointer) {
-    Gesture* g = &e->gesture;
-    if (g->kind != GESTURE_RECT_DRAW) return;
-    if (have_pointer) {
-        g->cur_world =
-            draw_snap_point(e, screen_to_world(e, igGetIO()->MousePos));
-    }
-    Vec2 a = g->press_world;
-    Vec2 b = g->cur_world;
-    float min_size = e->snap ? e->grid_size : RECT_MIN_SIZE;
-    if (fabsf(b.x - a.x) < min_size || fabsf(b.y - a.y) < min_size) {
-        set_status(e, true,
-                   e->snap ? "Rectangle needs one grid cell on each axis"
-                           : "Rectangle is too small");
-        cancel_gesture(e);
-        return;
-    }
-    Rect r = rect_from_points(a, b);
-    cancel_gesture(e);
-
-    int dropped = 0;
-    if (!union_rect_into_shapes(e, r, &dropped)) {
-        if (level_add_rect_shape(&e->level, r) == 0) {
-            set_status(e, true, "Could not add the rectangle");
-            return;
-        }
-        commit(e, "Rectangle added");
-        auto_select_after_action(e);
-        return;
-    }
-
-    if (dropped > 0) {
-        set_status(e, false, "Rectangle joined; %d door%s dropped",
-                   dropped, dropped == 1 ? "" : "s");
-        commit(e, NULL);
-    } else {
-        commit(e, "Rectangle joined");
-    }
-    auto_select_after_action(e);
-}
-
-static int stair_tool_low_floor(const Editor* e) {
-    int low = e->stair_from_floor;
-    if (low < 0) low = e->floor_index;
-    if (low > e->floor_count - 2) low = e->floor_count > 1 ? e->floor_count - 2 : 0;
-    return low;
-}
-
-static int stair_tool_high_floor(const Editor* e) {
-    int low = stair_tool_low_floor(e);
-    int high = e->stair_to_floor;
-    if (high <= low) high = low + 1;
-    if (high > e->floor_count - 1) high = e->floor_count - 1;
-    return high;
-}
-
-static StairClimbDir stair_dir_from_drag(Vec2 delta) {
-    if (fabsf(delta.x) > fabsf(delta.y)) {
-        return delta.x >= 0.0f ? STAIR_CLIMB_EAST : STAIR_CLIMB_WEST;
-    }
-    return delta.y >= 0.0f ? STAIR_CLIMB_SOUTH : STAIR_CLIMB_NORTH;
-}
-
-static bool build_preset_from_rect(const Editor* e, Rect r, Stairwell* out) {
-    return stairwell_build_preset(
-        e->stair_preset, r, e->stair_climb, e->stair_turn_right,
-        stair_tool_low_floor(e), stair_tool_high_floor(e), e->stair_well_steps,
-        e->stair_landing_depth, e->stair_fade, e->stair_min_alpha,
-        e->stair_max_alpha, out);
-}
-
-static void commit_stairwell(Editor* e, const Stairwell* sw, int owner_floor,
-                             const char* message) {
-    Level* owner = level_for_floor(e, owner_floor);
-    if (!owner) {
-        set_status(e, true, "Could not access %s", FLOOR_LABELS[owner_floor]);
-        return;
-    }
-    int idx = level_add_stairwell(owner, sw);
-    if (idx < 0) {
-        set_status(e, true, "Could not add the stairwell");
-        return;
-    }
-    cancel_gesture(e);
-    sel_only(e, SEL_STAIRWELL, sw_ref(owner_floor, idx));
-    commit_floor(e, owner_floor, message);
-    auto_select_after_action(e);
-}
-
-static void finish_stairs_drag(Editor* e, bool have_pointer) {
-    Gesture* g = &e->gesture;
-    if (g->kind != GESTURE_STAIRWELL_DRAW) return;
-    if (e->floor_count < 2) {
-        cancel_gesture(e);
-        set_status(e, true, "3D stairwells need a multi-floor level set");
-        return;
-    }
-    if (have_pointer) {
-        g->cur_world =
-            draw_snap_point(e, screen_to_world(e, igGetIO()->MousePos));
-    }
-    Rect r = rect_from_points(g->press_world, g->cur_world);
-    float min_size = e->snap ? e->grid_size : STAIR_MIN_SIZE;
-    if (r.max.x - r.min.x < min_size || r.max.y - r.min.y < min_size) {
-        set_status(e, true, e->snap ? "Stairs need one grid cell on each axis"
-                                    : "Stairs are too small");
-        cancel_gesture(e);
-        return;
-    }
-
-    if (!e->stair_chain_mode) {
-        Stairwell sw;
-        if (!build_preset_from_rect(e, r, &sw)) {
-            set_status(e, true,
-                       "That box is too small for the selected stairwell layout");
-            cancel_gesture(e);
-            return;
-        }
-        cancel_gesture(e);
-        commit_stairwell(e, &sw, sw.low_floor, "Stairwell added");
-        return;
-    }
-
-    StairChainDraft* d = &e->stair_draft;
-    if (!d->active) {
-        d->active = true;
-        d->low_floor = stair_tool_low_floor(e);
-        d->high_floor = stair_tool_high_floor(e);
-        d->count = 0;
-    }
-    if (d->count >= STAIRWELL_MAX_FLIGHTS) {
-        set_status(e, true, "A stairwell can hold at most %d flights",
-                   STAIRWELL_MAX_FLIGHTS);
-        cancel_gesture(e);
-        return;
-    }
-    Vec2 delta = v2_sub(g->cur_world, g->press_world);
-    d->rects[d->count] = r;
-    d->dirs[d->count] = stair_dir_from_drag(delta);
-    d->steps[d->count] = e->stair_well_steps;
-    d->count++;
-    cancel_gesture(e);
-    set_status(e, false, "%d flight%s drawn; Enter finishes, Backspace removes",
-               d->count, d->count == 1 ? "" : "s");
-}
-
 static void update_shape_drag(Editor* e, bool have_pointer) {
-    Gesture* g = &e->gesture;
-    if (g->kind != GESTURE_RECT_DRAW && g->kind != GESTURE_STAIRWELL_DRAW) {
-        return;
-    }
-    if (have_pointer && igGetIO()->MouseDown[0]) {
-        g->cur_world =
-            draw_snap_point(e, screen_to_world(e, igGetIO()->MousePos));
-        g->moved = true;
-        return;
-    }
-    if (g->kind == GESTURE_STAIRWELL_DRAW) finish_stairs_drag(e, have_pointer);
-    else finish_rect_drag(e, have_pointer);
+    (void)e;
+    (void)have_pointer;
 }
 
 /* Nearest wall endpoint to the pointer within the grab radius. Coincident
@@ -5397,54 +3750,6 @@ static void update_shape_drag(Editor* e, bool have_pointer) {
 /* The marked section's end handle under the pointer, or 0. A section end is a
    draggable handle, so it is picked before the wall and before the clear that a
    plain press would otherwise do. */
-static void begin_wall_click(Editor* e, Vec2 world, ImVec2 mouse) {
-    Gesture* g = &e->gesture;
-    if (g->kind != GESTURE_CHAIN) {
-        cancel_gesture(e);
-        sel_clear(e);
-        ShapeId shape = level_add_shape(&e->level);
-        if (shape == 0) {
-            set_status(e, true, "Could not start a shape: level is full");
-            return;
-        }
-        g = &e->gesture;
-        g->kind = GESTURE_CHAIN;
-        g->shape = shape;
-        g->point_count = 1;
-        g->pts[0] = draw_snap_point(e, world);
-        g->wall_count = 0;
-        set_status(e, false, "Shape started");
-        return;
-    }
-    ImVec2 first = world_to_screen(e, g->pts[0]);
-    if (g->point_count >= 3 && screen_dist(mouse, first) <= CLOSE_TOL_PX) {
-        close_wall_chain(e, false);
-        return;
-    }
-    Vec2 next = draw_snap_line_point(e, g->pts[g->point_count - 1], world);
-    if (v2_equal(next, g->pts[g->point_count - 1], 0.0001f)) {
-        set_status(e, false, "Click farther from the last point");
-        return;
-    }
-    int wall = level_add_wall_to_shape(&e->level, g->shape,
-                                       g->pts[g->point_count - 1], next);
-    if (wall < 0) {
-        set_status(e, true, "Could not add wall (capacity or invalid segment)");
-        return;
-    }
-    g->wall_count++;
-    g->pts[g->point_count++] = next;
-    /* A line chain that has returned to its start is a closed room without
-       requiring the explicit first-point click or Enter. */
-    if (level_close_shape(&e->level, g->shape)) {
-        cancel_gesture(e);
-        commit(e, "Shape closed");
-        auto_select_after_action(e);
-        return;
-    }
-    commit(e, "Wall added");
-}
-
 /* A Line press either continues an open chain or waits for the release so a
    plain drag stays a no-op. */
 /* The wall under the pointer answers. A click places a white door centred on
@@ -6813,34 +5118,7 @@ static void handle_shortcuts(Editor* e) {
     }
     if (igIsKeyPressedEx(ImGuiKey_H, false)) open_path_modal(e, MODAL_HELP);
     if (igIsKeyPressedEx(ImGuiKey_Escape, false)) {
-        if (e->stair_draft.active) {
-            cancel_stair_draft(e);
-            set_status(e, false, "Stairwell draft cancelled");
-            return;
-        }
-        if (e->span_count > 0) {
-            span_clear(e);
-            set_status(e, false, "Sections cleared");
-            return;
-        }
-        if (e->tool == TOOL_LINE && !gesture_is_drag(e)) {
-            cancel_transient(e);
-            if (q_lock_held(e)) {
-                set_status(e, false, "Line tool locked");
-                return;
-            }
-            cancel_transient(e);
-            set_status(e, false, "Tool cancelled");
-            return;
-        }
-        if (gesture_is_drag(e)) {
-            cancel_transient(e);
-        } else if (sel_count(&e->selection) > 0) {
-            sel_clear(e);
-            set_status(e, false, "Selection cleared");
-        } else if (gesture_active(e)) {
-            cancel_transient(e);
-        }
+        if (gesture_active(e)) cancel_transient(e);
     }
 }
 
@@ -6970,8 +5248,6 @@ Editor* editor_create(const char* startup_path) {
     e->vis_mode = 0;
     e->preview_hidden = false;
     e->block_hidden_nav = false;
-    e->selection.primary.kind = SEL_NONE;
-    e->selection.primary.index = -1;
     e->grid_size = 8.0f;
     e->grid_alpha = 46.0f / 255.0f;
     e->grid_color[0] = (float)((0x333b45 >> 16) & 0xff) / 255.0f;
@@ -6980,7 +5256,6 @@ Editor* editor_create(const char* startup_path) {
     e->snap = true;
     e->snap_objects = true;
     e->show_grid = true;
-    e->marquee_mode = MARQUEE_FULL;
     e->door_width = 10.0f;
     e->label_size = 10.0f;
     e->stair_dir = STAIRS_V;
