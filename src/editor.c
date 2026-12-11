@@ -241,8 +241,6 @@ struct Editor {
     int vis_mode; /* 0 brush, 1 room */
     bool preview_hidden;
     bool block_hidden_nav;
-    bool show_reference_walls;
-    bool reference_map;
     bool vis_box_active;
     bool vis_box_inverse;
     bool vis_paint_active;
@@ -4351,7 +4349,7 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     handle_canvas_input(e, hovered && inside && !over_floors, have_pointer);
 
     ImDrawList* dl = igGetWindowDrawList();
-    if (!e->reference_map) draw_labels(e);
+    draw_labels(e);
     draw_player_path(e);
     draw_waypoints(e);
     if (!e->play_mode && e->tool == TOOL_VISIBILITY && e->vis_mode == 0 &&
@@ -4779,80 +4777,21 @@ static void draw_help_modal(Editor* e) {
     igTextColored(v4c(ACCENT_COL, 1.0f), "Ink Ribbon Level Editor");
     igSeparator();
     igText("Tools");
-    igBullet();
-    igText("1 Select   2 Line   3 Rectangle   4 Door");
-    igBullet();
-    igText("5 Stairs   6 Label");
-    igBullet();
-    igText("A drawing action returns to Select unless Q is held.");
-    igText("Canvas");
-    igBullet();
-    igText("Left click uses the active tool.");
-    igBullet();
-    igText("P toggles play mode. C recentres on the player at the current zoom.");
-    igText("In play mode, click the map to place or walk; Esc stops the player.");
-    igText("Middle-drag or Space+left-drag pans.");
-    igBullet();
-    igText("Wheel zooms around the cursor.");
-    igText("Ctrl+0 resets the zoom to 100 percent.");
-    igBullet();
-    igText("F fits the level, G toggles the grid, S toggles snapping.");
-    igBullet();
-    igText("Shift+S toggles object snapping.");
-    igBullet();
-    igText("Ctrl+A selects every object on the floor.");
-    igBullet();
-    igText("N overlays the navigable cells in edit mode.");
-    igText("Editing");
-    igBullet();
-    igText("Rectangle drags union overlapping rectangles. Touching rectangles keep a shared wall.");
-    igBullet();
-    igText("Door hovers a wall; click places a white door.");
-    igBullet();
-    igText("Stairs builds a procedural 3D stairwell with generated flights and landings.");
-    igBullet();
-    igText("Stairs drags a Preset box or one Chain flight at a time; Enter finishes a chain.");
-    igBullet();
-    igText("Delete removes every selected object.");
-    igBullet();
-    igText("Ctrl+C copies the selection. Ctrl+V pastes it, including on another floor.");
-    igBullet();
-    igText("Shift-click adds to the selection; Ctrl-click toggles an object.");
-    igBullet();
-    igText("Drag a box to select objects. Partial marks wall sections; Full selects whole walls and objects.");
-    igBullet();
-    igText("Drag selected edges to reshape them.");
-    igBullet();
-    igText("Drag a wall corner to resize the walls that meet there.");
-    igBullet();
-    igText("Drag a group to move its walls, doors, labels, and stairs.");
-    igBullet();
-    igText("Drag a door to slide it; drag an end to resize.");
-    igBullet();
-    igText("Drag a stair edge to resize its footprint.");
-    igBullet();
-    igText("Esc deselects, then cancels a draft.");
-    igBullet();
-    igText("Enter closes a wall chain.");
-    igBullet();
-    igText("Backspace removes the last chain wall.");
-    igText("Waypoints");
-    igBullet();
-    igText("Each queued waypoint is a numbered square in its own Dracula colour.");
-    igBullet();
-    igText("The route leg into it uses the same colour.");
-    igText("Onion skins");
-    igBullet();
-    igText("Load an image in the left panel or drop one on the window.");
-    igBullet();
-    igText("Check a box beside a floor tab to overlay that floor.");
-    igBullet();
-    igText("Ctrl-drag moves the image scaling pivot in Transform mode.");
+    igBullet(); igText("1 Room Color   2 Door Color   3 Visibility");
+    igBullet(); igText("Click a room/door to recolor; right-click resets.");
+    igBullet(); igText("Visibility brushes hide or show 8-unit cells.");
+    igText("View");
+    igBullet(); igText("F fits the level; Up/Down changes floors.");
+    igBullet(); igText("Middle-drag or Space+left-drag pans.");
+    igBullet(); igText("Wheel zooms around the cursor; Ctrl+0 resets zoom.");
+    igText("Play");
+    igBullet(); igText("P play mode; Space pauses; C recenters; Esc stops.");
+    igBullet(); igText("Click waypoints, double-click to walk.");
+    igBullet(); igText("1.5F and 2.5F landings cross-fade between floors.");
     igText("File");
-    igBullet();
-    igText("Ctrl+S save, Ctrl+Shift+S save as.");
-    igBullet();
-    igText("Ctrl+O open, Ctrl+Z undo, Ctrl+Y redo.");
+    igBullet(); igText("Ctrl+S save; Ctrl+Shift+S save as; Ctrl+O open.");
+    igBullet(); igText("Ctrl+Z undo; Ctrl+Shift+Z redo.");
+    igBullet(); igText("H opens this help.");
     igDummy((ImVec2){ 0.0f, 6.0f });
     if (igButtonEx("Close", (ImVec2){ -FLT_MIN, 28.0f })) {
         igCloseCurrentPopup();
@@ -5250,8 +5189,6 @@ Editor* editor_create(const char* startup_path) {
     e->vis_mode = 0;
     e->preview_hidden = false;
     e->block_hidden_nav = false;
-    e->show_reference_walls = true;
-    e->reference_map = true;
     e->grid_size = 8.0f;
     e->grid_alpha = 46.0f / 255.0f;
     e->grid_color[0] = (float)((0x333b45 >> 16) & 0xff) / 255.0f;
@@ -5551,21 +5488,20 @@ static void map_floor(const Editor* e, const Level* lv, float alpha) {
         }
     }
     float wall_px = fmaxf(2.0f, e->camera.zoom * 0.35f);
-    for (int i = 0; i < lv->wall_count && !e->reference_map; i++) {
+    for (int i = 0; i < lv->wall_count; i++) {
         const Wall* w = &lv->walls[i];
-        if (e->show_reference_walls && !w->detail) continue;
         float t0[LEVEL_MAX_DOORS + 1], t1[LEVEL_MAX_DOORS + 1];
         int n = level_wall_solid_spans_ex(lv, w->id, 0.0f, true, t0, t1,
                                           LEVEL_MAX_DOORS + 1);
-        unsigned col = map_col(w->detail ? 0xdcdcd6 : 0xb4b4ae,
-                               (w->detail ? 1.0f : 0.62f) * alpha);
+        unsigned col = map_col(w->detail ? 0xb4b4ae : 0xdcdcd6,
+                               (w->detail ? 0.72f : 1.0f) * alpha);
         for (int k = 0; k < n; k++) {
             Vec2 a = segment_point(w->a, w->b, t0[k]);
             Vec2 b = segment_point(w->a, w->b, t1[k]);
             map_world_line(e, a, b, w->detail ? wall_px * 0.7f : wall_px, col);
         }
     }
-    for (int i = 0; i < lv->door_count && !e->reference_map; i++) {
+    for (int i = 0; i < lv->door_count; i++) {
         const Door* d = &lv->doors[i];
         if (d->hidden) continue;
         const Wall* w = level_wall_by_id_const(lv, d->wall);
@@ -5585,7 +5521,7 @@ static void map_floor(const Editor* e, const Level* lv, float alpha) {
                            map_col(0x5aa0c8, 0.8f));
         }
     }
-    for (int s = 0; s < lv->stairs_count && !e->reference_map; s++) {
+    for (int s = 0; s < lv->stairs_count; s++) {
         const Stairs* st = &lv->stairs[s];
         Rect r = level_stairs_rect(st);
         bool horiz = st->dir == STAIRS_H;
@@ -5632,16 +5568,6 @@ void editor_render_map(Editor* e) {
         const Level* active_rooms = level_for_floor_const(e, e->floor_index);
         if (active_rooms) map_render_rooms(e->floor_index, active_rooms, 1.0f);
     }
-    {
-        const char* suffix = bg_floor == 0 ? "1f"
-                             : bg_floor == 1 ? "2f"
-                                             : "3f";
-        char ref_path[256];
-        snprintf(ref_path, sizeof ref_path,
-                 "docs/re2-overhaul/ref/aligned_%s.png", suffix);
-        map_render_reference(bg_floor, ref_path,
-                             v2(-1280.0f / 3.0f, -1200.0f / 3.0f), 3.0f);
-    }
     if (e->play_mode && e->player_floor >= 0) {
         float lo_a = 1.0f, hi_a = 0.0f;
         crossfade_alphas(e, &lo_a, &hi_a);
@@ -5660,10 +5586,8 @@ void editor_render_map(Editor* e) {
                       e->onion_alpha);
         }
     }
-    if (!e->reference_map) {
-        map_stairwells(e);
-        map_ladders(e);
-    }
+    map_stairwells(e);
+    map_ladders(e);
     if (e->player_floor >= 0) {
         const Level* owner = level_for_floor_const(e, e->player_floor);
         if (owner && owner->player_present &&
