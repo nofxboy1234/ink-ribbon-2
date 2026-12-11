@@ -8333,22 +8333,6 @@ static void draw_left_panel(Editor* e) {
     igDummy((ImVec2){ 0.0f, 4.0f });
     heading("Tool options");
 
-    if (0) {
-    static const float grid_sizes[4] = { 4.0f, 8.0f, 16.0f, 32.0f };
-    int grid_index = 1;
-    for (int i = 0; i < 4; i++) {
-        if (fabsf(grid_sizes[i] - e->grid_size) < 0.01f) grid_index = i;
-    }
-    igSetNextItemWidth(88.0f);
-    if (igCombo("Grid", &grid_index, "4\0" "8\0" "16\0" "32\0")) {
-        e->grid_size = grid_sizes[grid_index];
-    }
-    igCheckbox("Snap", &e->snap);
-    igSameLineEx(0.0f, 12.0f);
-    igCheckbox("Show grid##panel", &e->show_grid);
-    igCheckbox("Snap objects", &e->snap_objects);
-
-    }
     switch (e->tool) {
         case TOOL_LINE:
             igDummy((ImVec2){ 0.0f, 3.0f });
@@ -8616,100 +8600,6 @@ static void draw_left_panel(Editor* e) {
             break;
     }
     igDummy((ImVec2){ 0.0f, 8.0f });
-    if (0) {
-    heading("Grid display");
-    igSetNextItemWidth(84.0f);
-    igSliderFloatEx("Opacity##grid", &e->grid_alpha, 0.0f, 1.0f, "%.2f", 0);
-    e->grid_alpha = clampf(e->grid_alpha, 0.0f, 1.0f);
-    igColorEdit3("Grid colour", e->grid_color, ImGuiColorEditFlags_NoInputs);
-
-    if (!e->play_mode) {
-        igDummy((ImVec2){ 0.0f, 8.0f });
-        heading("Image onion");
-        if (e->image_onion_texture) {
-            igCheckbox("Show image", &e->image_onion_on);
-            igSetNextItemWidth(84.0f);
-            igSliderFloatEx("Opacity##image_onion", &e->image_onion_alpha,
-                            0.05f, 1.0f, "%.2f", 0);
-            igCheckbox("Transform", &e->image_onion_edit);
-            igSameLineEx(0.0f, 6.0f);
-            if (igButtonEx("Reset", (ImVec2){ 56.0f, 0.0f })) {
-                e->image_onion_offset = v2(0.0f, 0.0f);
-                e->image_onion_scale = 1.0f;
-                Rect base = image_onion_rect(e);
-                e->image_onion_pivot =
-                    v2((base.min.x + base.max.x) * 0.5f,
-                       (base.min.y + base.max.y) * 0.5f);
-                e->image_onion_pivot_custom = false;
-                e->image_onion_dragging = false;
-                e->image_onion_scaling = false;
-                e->image_onion_pivot_dragging = false;
-                set_status(e, false, "Image transform reset");
-            }
-            if (!e->image_onion_edit) {
-                e->image_onion_dragging = false;
-                e->image_onion_scaling = false;
-                e->image_onion_pivot_dragging = false;
-            }
-            float offset[2] = { e->image_onion_offset.x,
-                                e->image_onion_offset.y };
-            igSetNextItemWidth(112.0f);
-            if (igDragFloat2Ex("Move", offset, 1.0f, -20000.0f, 20000.0f,
-                               "%.1f", 0)) {
-                e->image_onion_offset = v2(offset[0], offset[1]);
-            }
-            float scale_edit = e->image_onion_scale;
-            igSetNextItemWidth(84.0f);
-            if (igSliderFloatEx("Scale", &scale_edit, 0.05f, 20.0f,
-                                "%.2f", 0)) {
-                scale_image_onion_about(e, image_onion_pivot_point(e),
-                                        scale_edit / e->image_onion_scale);
-            }
-            if (e->image_onion_edit) {
-                small_note("Drag the canvas to move; drag a corner to scale; the wheel scales around the cursor.");
-            }
-            char image_note[640];
-            snprintf(image_note, sizeof image_note, "%s (%d x %d)",
-                     path_leaf(e->image_onion_path), e->image_onion_w,
-                     e->image_onion_h);
-            small_note(image_note);
-            if (igButtonEx("Replace image...", (ImVec2){ -FLT_MIN, 24.0f })) {
-                e->request_modal = MODAL_IMAGE;
-                e->modal_error[0] = '\0';
-                if (e->image_onion_path[0]) {
-                    snprintf(e->image_path_buf, sizeof e->image_path_buf, "%s",
-                             e->image_onion_path);
-                }
-            }
-            if (igButtonEx("Clear image", (ImVec2){ -FLT_MIN, 24.0f })) {
-                release_image_onion(e);
-                set_status(e, false, "Image onion cleared");
-            }
-        } else {
-            if (igButtonEx("Load image...", (ImVec2){ -FLT_MIN, 24.0f })) {
-                e->request_modal = MODAL_IMAGE;
-                e->modal_error[0] = '\0';
-                e->image_path_buf[0] = '\0';
-            }
-            small_note("Pick a PNG, JPEG, BMP, TGA, or GIF, or drop one on the window.");
-        }
-    }
-    if (e->floor_count > 1 && !e->play_mode) {
-        igDummy((ImVec2){ 0.0f, 8.0f });
-        heading("Floor onion");
-        if (e->onion_floor >= 0 && e->onion_floor < e->floor_count) {
-            igText("Showing %s under %s", FLOOR_LABELS[e->onion_floor],
-                   FLOOR_LABELS[e->floor_index]);
-        } else {
-            igTextDisabled("No floor checked");
-        }
-        igSetNextItemWidth(84.0f);
-        igSliderFloatEx("Opacity##floor_onion", &e->onion_alpha, 0.05f, 1.0f,
-                        "%.2f", 0);
-        small_note("Check a box left of a floor tab to overlay that floor.");
-    }
-    igDummy((ImVec2){ 0.0f, 8.0f });
-    }
     heading("Player");
     bool play = e->play_mode;
     if (igCheckbox("Play mode (P)", &play)) set_play_mode(e, play);
