@@ -7178,25 +7178,9 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     handle_canvas_input(e, hovered && inside && !over_floors, have_pointer);
 
     ImDrawList* dl = igGetWindowDrawList();
-    draw_image_onion(e);
-    draw_nav_cells(e);
-    if (!e->play_mode || e->play_debug || e->player_place_pending) {
-        draw_nav_hover(e);
-    }
-    draw_shape_preview(e);
-    if (!e->play_mode) draw_labels(e);
-    draw_spans(e);
-    draw_vertex_handles(e);
-    if (e->tool == TOOL_DOOR && e->cursor_valid && !gesture_active(e)) {
-        draw_door_ghost(e);
-    }
+    draw_labels(e);
     draw_player_path(e);
     draw_waypoints(e);
-    draw_snap_indicator(e);
-
-    if (have_pointer && e->gesture.kind == GESTURE_CHAIN) {
-        draw_chain_preview(e, mouse);
-    }
     if (!e->play_mode && e->tool == TOOL_VISIBILITY && e->vis_mode == 0 &&
         hovered && inside) {
         float half = VIS_CELL_SIZE * (float)e->vis_brush * 0.5f;
@@ -7214,8 +7198,6 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
         ImDrawList_AddRectFilledEx(dl, a, b, col32a(0x5c1619, 55), 0.0f, 0);
     }
     draw_stair_cues(e);
-    draw_selection(e);
-    draw_marquee(e);
     draw_re2_cursor(e, mouse, hovered && inside);
     draw_floor_selector(e, mouse, have_pointer);
     draw_status_strip(e);
@@ -7258,36 +7240,6 @@ static void draw_menu(Editor* e) {
             bool redo_ok = history_can_redo(&e->floor_history[e->floor_index]) && !busy;
             if (igMenuItemEx("Undo", "Ctrl+Z", false, undo_ok)) do_undo(e);
             if (igMenuItemEx("Redo", "Ctrl+Shift+Z", false, redo_ok)) do_redo(e);
-            igSeparator();
-            bool has_marks = e->span_count > 0;
-            if (igMenuItemEx("Delete##menu", "Del", false,
-                             has_marks || sel_count(&e->selection) > 0)) {
-                delete_selection(e);
-            }
-            if (igMenuItemEx("Deselect", "Esc", false,
-                             has_marks || sel_count(&e->selection) > 0)) {
-                sel_clear(e);
-                span_clear(e);
-            }
-            if (igMenuItemEx("Select All", "Ctrl+A", false,
-                             !e->play_mode &&
-                                 (e->level.wall_count > 0 ||
-                                  e->level.door_count > 0 ||
-                                  e->level.label_count > 0 ||
-                                  e->level.stairs_count > 0 ||
-                                  visible_stairwell_count(e, e->floor_index) >
-                                      0))) {
-                select_all(e);
-            }
-            igSeparator();
-            if (igMenuItemEx("Copy", "Ctrl+C", false,
-                             sel_count(&e->selection) > 0)) {
-                copy_selection(e);
-            }
-            if (igMenuItemEx("Paste", "Ctrl+V", false,
-                             e->clipboard_has_content)) {
-                paste_clipboard(e);
-            }
             igEndMenu();
         }
         if (igBeginMenu("View")) {
@@ -8734,24 +8686,8 @@ static void handle_shortcuts(Editor* e) {
             else save_all_floors(e);
             return;
         }
-        if (igIsKeyPressedEx(ImGuiKey_D, false)) {
-            duplicate_selection(e);
-            return;
-        }
-        if (igIsKeyPressedEx(ImGuiKey_C, false)) {
-            copy_selection(e);
-            return;
-        }
-        if (igIsKeyPressedEx(ImGuiKey_V, false)) {
-            paste_clipboard(e);
-            return;
-        }
         if (igIsKeyPressedEx(ImGuiKey_O, false)) {
             open_path_modal(e, MODAL_OPEN);
-            return;
-        }
-        if (igIsKeyPressedEx(ImGuiKey_A, false)) {
-            if (!gesture_is_drag(e)) select_all(e);
             return;
         }
     }
@@ -8788,54 +8724,7 @@ static void handle_shortcuts(Editor* e) {
         set_status(e, false, e->show_nav_cells ? "Nav cells shown"
                                                : "Nav cells hidden");
     }
-    if (igIsKeyPressedEx(ImGuiKey_L, false)) toggle_selection_lock(e);
-    if (igIsKeyPressedEx(ImGuiKey_M, false) && e->tool == TOOL_SELECT) {
-        e->marquee_armed = !e->marquee_armed;
-        set_status(e, false, e->marquee_armed ? "Marquee armed: drag to select"
-                                              : "Marquee cancelled");
-    }
     if (igIsKeyPressedEx(ImGuiKey_H, false)) open_path_modal(e, MODAL_HELP);
-    if (igIsKeyPressedEx(ImGuiKey_Delete, false)) {
-        if (gesture_is_drag(e)) return;
-        delete_selection(e);
-    }
-    if (igIsKeyPressedEx(ImGuiKey_Backspace, false)) {
-        if (e->gesture.kind == GESTURE_CHAIN) {
-            Gesture* g = &e->gesture;
-            int indices[LEVEL_MAX_WALLS];
-            int n = g->wall_count > 0
-                        ? level_shape_wall_indices(&e->level, g->shape, indices,
-                                                   LEVEL_MAX_WALLS)
-                        : 0;
-            if (n > 0 && level_delete_wall(&e->level, indices[n - 1])) {
-                g->wall_count--;
-                if (g->point_count > 1) g->point_count--;
-                commit(e, "Last chain wall removed");
-            }
-            if (g->wall_count == 0) {
-                discard_empty_chain_shape(e);
-                cancel_gesture(e);
-                set_status(e, false, "Chain cleared");
-            }
-        }
-    }
-    if (igIsKeyPressedEx(ImGuiKey_Backspace, false) &&
-        e->tool == TOOL_STAIRS && e->stair_draft.active) {
-        if (e->stair_draft.count > 1) {
-            e->stair_draft.count--;
-            set_status(e, false, "Last flight removed (%d left)",
-                       e->stair_draft.count);
-        } else {
-            cancel_stair_draft(e);
-            set_status(e, false, "Stairwell draft cancelled");
-        }
-        return;
-    }
-    if (igIsKeyPressedEx(ImGuiKey_Q, false)) q_lock_toggle(e);
-    if (igIsKeyPressedEx(ImGuiKey_Enter, false)) {
-        if (e->gesture.kind == GESTURE_CHAIN) close_wall_chain(e, true);
-        else if (e->stair_draft.active) finish_stair_draft(e);
-    }
     if (igIsKeyPressedEx(ImGuiKey_Escape, false)) {
         if (e->stair_draft.active) {
             cancel_stair_draft(e);
