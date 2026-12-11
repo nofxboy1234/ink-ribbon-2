@@ -87,6 +87,7 @@ def floor_text(key, points):
     # Seeds: 1F player, 2F central corridor, 3F near the east stairwell.
     if key == "1f":
         lines.append("player 12.000 68.000 3.1416")
+        lines.append("nav_seed 12.000 68.000")
     elif key == "2f":
         lines.append("nav_seed 0.000 0.000")
     else:

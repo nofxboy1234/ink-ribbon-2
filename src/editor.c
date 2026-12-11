@@ -2014,7 +2014,7 @@ static bool plan_unified_route_3d_raw(Editor* e, RouteEndpoint3D start,
             bool is_low = ((u - ladder_base) % 2) == 0;
             int opp = is_low ? u + 1 : u - 1;
             const RouteLadder* rl = &ladders[li];
-            float cost = dist[u] + STAIRWELL_STORY_HEIGHT * 1.15f + hop_penalty;
+            float cost = dist[u] + STAIRWELL_STORY_HEIGHT * 4.0f + hop_penalty;
             if (cost < dist[opp]) {
                 dist[opp] = cost;
                 prev[opp] = u;
