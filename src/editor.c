@@ -2380,13 +2380,9 @@ static void update_waypoint_progress(Editor* e, Vec2 from, Vec2 to) {
 
 /* The cross-fade weights used by both rendering and the runtime trace. */
 static void crossfade_alphas(const Editor* e, float* out_lo, float* out_hi) {
-    const Level* player_owner =
-        e->player_floor >= 0 ? level_for_floor_const(e, e->player_floor)
-                             : NULL;
-    float view_z = (float)e->floor_index;
-    if (player_owner && player_owner->player_present) {
-        view_z = current_view_z(e);
-    }
+    float view_z = (e->play_mode && e->player_floor >= 0)
+                       ? e->player_z
+                       : (float)e->floor_index;
     int f_lo = (int)floorf(view_z);
     if (f_lo < 0) f_lo = 0;
     if (f_lo > e->floor_count - 1) f_lo = e->floor_count - 1;
@@ -5004,7 +5000,7 @@ void editor_render_map(Editor* e) {
     if (e->play_mode && e->player_floor >= 0) {
         float lo_a = 1.0f, hi_a = 0.0f;
         crossfade_alphas(e, &lo_a, &hi_a);
-        float vz = current_view_z(e);
+        float vz = e->player_z;
         int f_lo = (int)floorf(vz);
         if (f_lo < 0) f_lo = 0;
         if (f_lo > e->floor_count - 1) f_lo = e->floor_count - 1;
