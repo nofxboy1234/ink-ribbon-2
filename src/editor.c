@@ -7995,6 +7995,13 @@ static void draw_floor_cue(ImDrawList* dl, ImFont* font, ImVec2 p,
 static void draw_stair_cues(const Editor* e) {
     ImDrawList* dl = igGetWindowDrawList();
     ImFont* font = igGetFont();
+    typedef struct {
+        ImVec2 p;
+        int to;
+        bool used;
+    } Cue;
+    Cue cues[128];
+    int cue_count = 0;
     for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
         const Level* lv = level_for_floor_const(e, f);
         if (!lv) continue;
@@ -8003,21 +8010,13 @@ static void draw_stair_cues(const Editor* e) {
             if (!stairwell_visible_on(sw, e->floor_index)) continue;
             int end = sw->low_floor == e->floor_index ? 0 : 1;
             int to = end ? sw->low_floor : sw->high_floor;
-            if (to != e->floor_index) {
+            if (to != e->floor_index && cue_count < 128) {
                 Vec3 p = stairwell_mouth_point(sw, end != 0, 4.0f);
                 bool hidden = (e->play_mode || e->preview_hidden) &&
                               !level_vis_is_visible(lv, v3_xy(p));
                 if (!hidden) {
-                    ImVec2 sp = world_to_screen(e, v3_xy(p));
-                    if (end == 0) sp.x -= 10.0f;
-                    else sp.x += 10.0f;
-                    char text[24];
-                    snprintf(text, sizeof text, "%s %s",
-                             to > e->floor_index ? "^" : "v",
-                             FLOOR_LABELS[to]);
-                    draw_floor_cue(
-                        dl, font, sp, text,
-                        col32a(to > e->floor_index ? 0x8be9fd : 0xffb86c, 230));
+                    cues[cue_count++] =
+                        (Cue){ world_to_screen(e, v3_xy(p)), to, false };
                 }
             }
             bool show_landings = e->camera.zoom >= 1.2f ||
@@ -8049,13 +8048,50 @@ static void draw_stair_cues(const Editor* e) {
                 !level_vis_is_visible(lv, ld->pos)) {
                 continue;
             }
-            ImVec2 sp = world_to_screen(e, ld->pos);
-            char text[24];
-            snprintf(text, sizeof text, "%s %s",
-                     to > e->floor_index ? "^" : "v",
-                     FLOOR_LABELS[to]);
-            draw_floor_cue(dl, font, sp, text, col32a(0xe4e6e8, 230));
+            if (cue_count < 128) {
+                cues[cue_count++] =
+                    (Cue){ world_to_screen(e, ld->pos), to, false };
+            }
         }
+    }
+    for (int i = 0; i < cue_count; i++) {
+        if (cues[i].used) continue;
+        int partner = -1;
+        for (int j = i + 1; j < cue_count; j++) {
+            if (cues[j].used) continue;
+            if (v2_dist(v2(cues[i].p.x, cues[i].p.y),
+                        v2(cues[j].p.x, cues[j].p.y)) < 18.0f) {
+                partner = j;
+                break;
+            }
+        }
+        char text[32];
+        ImVec2 p = cues[i].p;
+        ImU32 color = col32a(cues[i].to > e->floor_index ? 0x8be9fd : 0xffb86c,
+                             230);
+        if (partner >= 0) {
+            cues[partner].used = true;
+            p.x = (cues[i].p.x + cues[partner].p.x) * 0.5f;
+            p.y = (cues[i].p.y + cues[partner].p.y) * 0.5f;
+            if (cues[i].to == cues[partner].to) {
+                snprintf(text, sizeof text, "%s %s",
+                         cues[i].to > e->floor_index ? "^" : "v",
+                         FLOOR_LABELS[cues[i].to]);
+            } else {
+                int lo = cues[i].to < cues[partner].to ? cues[i].to
+                                                       : cues[partner].to;
+                int hi = cues[i].to < cues[partner].to ? cues[partner].to
+                                                       : cues[i].to;
+                snprintf(text, sizeof text, "%s/%s", FLOOR_LABELS[lo],
+                         FLOOR_LABELS[hi]);
+            }
+            color = col32a(0xe4e6e8, 235);
+        } else {
+            snprintf(text, sizeof text, "%s %s",
+                     cues[i].to > e->floor_index ? "^" : "v",
+                     FLOOR_LABELS[cues[i].to]);
+        }
+        draw_floor_cue(dl, font, p, text, color);
     }
 }
 
