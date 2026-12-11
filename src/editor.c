@@ -5,7 +5,6 @@
 #include "level.h"
 #include "map_render.h"
 #include "nav.h"
-#include "player_sprite.h"
 #include "sokol_app.h"
 #include "sokol_gfx.h"
 #include "sokol_imgui.h"
@@ -120,7 +119,6 @@ typedef enum {
     MODAL_OPEN,
     MODAL_SAVE_AS,
     MODAL_HELP,
-    MODAL_IMAGE,
 } Modal;
 
 /* Which edge of a stair footprint a resize drag moves. The opposite edge stays
@@ -178,41 +176,6 @@ struct Editor {
        and paste can land on any floor. */
     Level clipboard;
     int clipboard_floor;
-    /* The floor drawn as an onion skin under the active level. One at most;
-       -1 hides it. onion_alpha scales every onion line's opacity. */
-    int onion_floor;
-    float onion_alpha;
-    /* One external image can be skinned under the active floor at the same
-       time as the floor skin. The image is fitted to the floor bounds. */
-    bool image_onion_on;
-    float image_onion_alpha;
-    /* Transform relative to the aspect-fit rectangle: world offset and a
-       uniform scale about the image centre. */
-    Rect image_onion_fit;
-    Vec2 image_onion_offset;
-    float image_onion_scale;
-    bool image_onion_edit;
-    bool image_onion_dragging;
-    Vec2 image_onion_drag_last;
-    bool image_onion_scaling;
-    int image_onion_scale_corner;
-    Vec2 image_onion_scale_anchor;
-    Vec2 image_onion_scale_center;
-    float image_onion_scale_start;
-    Vec2 image_onion_pivot;
-    bool image_onion_pivot_custom;
-    bool image_onion_pivot_dragging;
-    char image_onion_path[512];
-    int image_onion_w;
-    int image_onion_h;
-    sg_image image_onion_image;
-    sg_view image_onion_view;
-    sg_sampler image_onion_sampler;
-    ImTextureID image_onion_texture;
-    /* A replaced texture stays alive until the next frame, after the draw
-       list recorded with it has been submitted. */
-    sg_image image_onion_retired_image;
-    sg_view image_onion_retired_view;
     /* Which floor owns the single player marker. The marker lives only in
        that floor's Level, so viewing another floor never shows the player. */
     int player_floor;
@@ -353,10 +316,6 @@ struct Editor {
     bool preview_cross;
     int preview_floor;
     Vec2 preview_target;
-    sg_image player_image;
-    sg_view player_view;
-    sg_sampler player_sampler;
-    ImTextureID player_texture;
 };
 
 static const char* TOOL_NAMES[TOOL_COUNT] = {
@@ -388,10 +347,8 @@ static int build_waypoint_path(Editor* e, bool has_extra, Vec3 extra_pos,
                                Vec2* out, float* out_z, int* out_sw, int max,
                                bool* out_cross);
 static void enforce_single_player(Editor* e, int keep_floor);
-static float screen_dist(ImVec2 a, ImVec2 b);
 static void stair_transition_message(char* out, size_t cap, int from_floor,
                                      int to_floor);
-static int sw_ref(int owner_floor, int idx);
 static ImU32 col32(unsigned rgb) {
     return IM_COL32((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff, 255);
 }
@@ -563,11 +520,6 @@ static int sw_ref(int owner_floor, int idx) {
     return owner_floor * LEVEL_MAX_STAIRWELLS + idx;
 }
 
-static float screen_dist(ImVec2 a, ImVec2 b) {
-    float dx = a.x - b.x, dy = a.y - b.y;
-    return sqrtf(dx * dx + dy * dy);
-}
-
 static int sw_ref_floor(int ref) {
     return ref / LEVEL_MAX_STAIRWELLS;
 }
@@ -688,397 +640,16 @@ static bool mouse_available(ImVec2 p) {
 /* Capture the aspect-fit rectangle once, when the image is loaded. Recomputing
    it from live level bounds would move the skin whenever drawing expands the
    map. */
-static Rect compute_image_onion_fit(const Editor* e, int iw, int ih) {
-    float fw = (float)iw;
-    float fh = (float)ih;
-    Rect b = level_bounds(&e->level);
-    float bw = b.max.x - b.min.x;
-    float bh = b.max.y - b.min.y;
-    if (bw < 1.0f || bh < 1.0f) {
-        /* An empty level has no bounds to fit into; show native pixels. */
-        Vec2 c = e->camera.center;
-        return (Rect){ v2(c.x - fw * 0.5f, c.y - fh * 0.5f),
-                       v2(c.x + fw * 0.5f, c.y + fh * 0.5f) };
-    }
-    float aspect = fw / fh;
-    float dw = bw;
-    float dh = bh;
-    if (bw / bh > aspect) {
-        dw = bh * aspect;
-    } else {
-        dh = bw / aspect;
-    }
-    Vec2 c = v2((b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f);
-    return (Rect){ v2(c.x - dw * 0.5f, c.y - dh * 0.5f),
-                   v2(c.x + dw * 0.5f, c.y + dh * 0.5f) };
-}
-
-static Rect image_onion_rect(const Editor* e) {
-    return e->image_onion_fit;
-}
-
 /* The transformed image rectangle after offset and uniform scale. */
-static Rect image_onion_visible_rect(const Editor* e) {
-    Rect base = image_onion_rect(e);
-    float scale = e->image_onion_scale;
-    Vec2 base_center = v2((base.min.x + base.max.x) * 0.5f,
-                          (base.min.y + base.max.y) * 0.5f);
-    Vec2 center = v2_add(base_center, e->image_onion_offset);
-    float hw = (base.max.x - base.min.x) * 0.5f * scale;
-    float hh = (base.max.y - base.min.y) * 0.5f * scale;
-    return (Rect){ v2(center.x - hw, center.y - hh),
-                   v2(center.x + hw, center.y + hh) };
-}
-
 /* Corner order: top-left, top-right, bottom-right, bottom-left. */
-static const int IMAGE_CORNER_SX[4] = { -1, 1, 1, -1 };
-static const int IMAGE_CORNER_SY[4] = { -1, -1, 1, 1 };
-
-static int image_onion_corner_at(const Editor* e, ImVec2 mouse, float tol) {
-    Rect r = image_onion_visible_rect(e);
-    ImVec2 corners[4] = {
-        world_to_screen(e, r.min),
-        world_to_screen(e, v2(r.max.x, r.min.y)),
-        world_to_screen(e, r.max),
-        world_to_screen(e, v2(r.min.x, r.max.y)),
-    };
-    int best = -1;
-    float best_dist = tol;
-    for (int i = 0; i < 4; i++) {
-        float d = screen_dist(mouse, corners[i]);
-        if (d <= best_dist) {
-            best = i;
-            best_dist = d;
-        }
-    }
-    return best;
-}
-
-static Vec2 image_onion_center(const Editor* e) {
-    Rect r = image_onion_visible_rect(e);
-    return v2((r.min.x + r.max.x) * 0.5f, (r.min.y + r.max.y) * 0.5f);
-}
 
 /* The pivot is attached to the image centre until the user Ctrl-drags it. */
-static Vec2 image_onion_pivot_point(const Editor* e) {
-    return e->image_onion_pivot_custom ? e->image_onion_pivot
-                                       : image_onion_center(e);
-}
-
-static void begin_image_onion_scale(Editor* e, int corner) {
-    Rect r = image_onion_visible_rect(e);
-    Vec2 center = v2((r.min.x + r.max.x) * 0.5f,
-                     (r.min.y + r.max.y) * 0.5f);
-    float hw = (r.max.x - r.min.x) * 0.5f;
-    float hh = (r.max.y - r.min.y) * 0.5f;
-    Vec2 corner_pos =
-        v2(center.x + IMAGE_CORNER_SX[corner] * hw,
-           center.y + IMAGE_CORNER_SY[corner] * hh);
-    Vec2 from_pivot = v2_sub(corner_pos, image_onion_pivot_point(e));
-    if (v2_len(from_pivot) < 0.001f) {
-        set_status(e, true, "Move the pivot away from the corner to scale");
-        return;
-    }
-    e->image_onion_scale_corner = corner;
-    e->image_onion_scale_center = center;
-    e->image_onion_scale_anchor = from_pivot;
-    e->image_onion_scale_start = e->image_onion_scale;
-    e->image_onion_scaling = true;
-    e->image_onion_dragging = false;
-    set_status(e, false, "Drag the corner to scale around the pivot");
-}
-
-static void update_image_onion_scale(Editor* e, Vec2 pointer) {
-    if (!e->image_onion_scaling) return;
-    Vec2 arm = e->image_onion_scale_anchor;
-    float len2 = v2_dot(arm, arm);
-    if (len2 < 0.000001f) return;
-    Vec2 pivot = image_onion_pivot_point(e);
-    Vec2 from_pivot = v2_sub(pointer, pivot);
-    float ratio = v2_dot(from_pivot, arm) / len2;
-    if (!isfinite(ratio) || ratio <= 0.001f) return;
-    float scale = clampf(e->image_onion_scale_start * ratio, 0.05f, 20.0f);
-    float applied = scale / e->image_onion_scale_start;
-    Vec2 center = v2_add(
-        pivot, v2_scale(v2_sub(e->image_onion_scale_center, pivot),
-                        applied));
-    Rect base = image_onion_rect(e);
-    Vec2 base_center = v2((base.min.x + base.max.x) * 0.5f,
-                          (base.min.y + base.max.y) * 0.5f);
-    e->image_onion_scale = scale;
-    e->image_onion_offset = v2_sub(center, base_center);
-}
-
-static void scale_image_onion_about(Editor* e, Vec2 pivot, float factor) {
-    float old_scale = e->image_onion_scale;
-    float next_scale = clampf(old_scale * factor, 0.05f, 20.0f);
-    if (fabsf(next_scale - old_scale) < 0.00001f) return;
-    Rect base = image_onion_rect(e);
-    Vec2 base_center = v2((base.min.x + base.max.x) * 0.5f,
-                          (base.min.y + base.max.y) * 0.5f);
-    Vec2 center = v2_add(base_center, e->image_onion_offset);
-    float ratio = next_scale / old_scale;
-    e->image_onion_offset = v2_add(
-        e->image_onion_offset,
-        v2_scale(v2_sub(pivot, center), 1.0f - ratio));
-    e->image_onion_scale = next_scale;
-}
-
-static const char* path_leaf(const char* path) {
-    const char* slash = strrchr(path, '/');
-    return slash ? slash + 1 : path;
-}
-
-static void flush_retired_image_onion(Editor* e) {
-    if (e->image_onion_retired_view.id) {
-        sg_destroy_view(e->image_onion_retired_view);
-        e->image_onion_retired_view = (sg_view){ 0 };
-    }
-    if (e->image_onion_retired_image.id) {
-        sg_destroy_image(e->image_onion_retired_image);
-        e->image_onion_retired_image = (sg_image){ 0 };
-    }
-}
-
-static void retire_image_onion(Editor* e) {
-    flush_retired_image_onion(e);
-    e->image_onion_retired_view = e->image_onion_view;
-    e->image_onion_retired_image = e->image_onion_image;
-    e->image_onion_view = (sg_view){ 0 };
-    e->image_onion_image = (sg_image){ 0 };
-    e->image_onion_texture = 0;
-}
-
-static void release_image_onion(Editor* e) {
-    retire_image_onion(e);
-    flush_retired_image_onion(e);
-    e->image_onion_w = 0;
-    e->image_onion_h = 0;
-    e->image_onion_path[0] = '\0';
-    e->image_onion_on = false;
-    e->image_onion_edit = false;
-    e->image_onion_dragging = false;
-    e->image_onion_scaling = false;
-    e->image_onion_pivot_dragging = false;
-    e->image_onion_pivot = v2(0.0f, 0.0f);
-    e->image_onion_pivot_custom = false;
-    e->image_onion_offset = v2(0.0f, 0.0f);
-    e->image_onion_scale = 1.0f;
-    e->image_onion_fit = (Rect){ v2(0.0f, 0.0f), v2(0.0f, 0.0f) };
-}
-
-static void reset_onion_editor(Editor* e) {
-    /* New and Open run after the frame has recorded its draw list, so defer
-       the old texture by one frame instead of deleting it immediately. */
-    retire_image_onion(e);
-    e->image_onion_texture = 0;
-    e->image_onion_w = 0;
-    e->image_onion_h = 0;
-    e->image_onion_path[0] = '\0';
-    e->image_onion_on = false;
-    e->image_onion_edit = false;
-    e->image_onion_dragging = false;
-    e->image_onion_scaling = false;
-    e->image_onion_pivot_dragging = false;
-    e->image_onion_pivot = v2(0.0f, 0.0f);
-    e->image_onion_pivot_custom = false;
-    e->image_onion_offset = v2(0.0f, 0.0f);
-    e->image_onion_scale = 1.0f;
-    e->image_onion_fit = (Rect){ v2(0.0f, 0.0f), v2(0.0f, 0.0f) };
-    e->image_onion_alpha = 0.35f;
-    e->onion_floor = -1;
-    e->onion_alpha = 0.25f;
-    e->image_path_buf[0] = '\0';
-    e->modal_error[0] = '\0';
-}
-
 /* Decode a file and add its texture. The caller decides when to retire the
    previous image, so loading a saved floor does not keep stale resources. */
-static bool upload_image_texture(Editor* e, const char* path, sg_image* out_image,
-                                 sg_view* out_view, int* out_width,
-                                 int* out_height) {
-    int width = 0;
-    int height = 0;
-    int channels = 0;
-    stbi_set_flip_vertically_on_load(0);
-    unsigned char* pixels = stbi_load(path, &width, &height, &channels, 4);
-    if (!pixels) {
-        const char* why = stbi_failure_reason();
-        snprintf(e->modal_error, sizeof e->modal_error, "Could not load %s: %s",
-                 path, why ? why : "unknown image error");
-        set_status(e, true, "%s", e->modal_error);
-        return false;
-    }
-    if (width <= 0 || height <= 0 || width > 8192 || height > 8192) {
-        stbi_image_free(pixels);
-        snprintf(e->modal_error, sizeof e->modal_error,
-                 "Image is too large (maximum 8192 by 8192)");
-        set_status(e, true, "%s", e->modal_error);
-        return false;
-    }
-
-    sg_image_desc image_desc = { 0 };
-    image_desc.width = width;
-    image_desc.height = height;
-    image_desc.pixel_format = SG_PIXELFORMAT_RGBA8;
-    image_desc.data.ptr = pixels;
-    image_desc.data.size = (size_t)width * (size_t)height * 4u;
-    sg_image image = sg_make_image(&image_desc);
-    stbi_image_free(pixels);
-    if (!image.id || sg_query_image_state(image) == SG_RESOURCESTATE_FAILED) {
-        if (image.id) sg_destroy_image(image);
-        snprintf(e->modal_error, sizeof e->modal_error,
-                 "Could not upload the image texture");
-        set_status(e, true, "%s", e->modal_error);
-        return false;
-    }
-    sg_view_desc view_desc = { 0 };
-    view_desc.texture.image = image;
-    sg_view view = sg_make_view(&view_desc);
-    if (!view.id) {
-        sg_destroy_image(image);
-        snprintf(e->modal_error, sizeof e->modal_error,
-                 "Could not create the image texture view");
-        set_status(e, true, "%s", e->modal_error);
-        return false;
-    }
-    *out_image = image;
-    *out_view = view;
-    *out_width = width;
-    *out_height = height;
-    return true;
-}
-
-static void apply_texture(Editor* e, sg_image image, sg_view view, int width,
-                          int height) {
-    e->image_onion_image = image;
-    e->image_onion_view = view;
-    e->image_onion_texture = (ImTextureID)simgui_imtextureid_with_sampler(
-        e->image_onion_view, e->image_onion_sampler);
-    e->image_onion_w = width;
-    e->image_onion_h = height;
-}
-
 /* Copy the live editor fields into the active floor document. Called before a
    save and before another floor's document replaces it. */
-static void store_onion_state(Editor* e) {
-    OnionSkin* o = &e->level.onion;
-    o->image_present = e->image_onion_path[0] != '\0';
-    snprintf(o->image_path, sizeof o->image_path, "%s", e->image_onion_path);
-    o->image_show = e->image_onion_on;
-    o->image_alpha = e->image_onion_alpha;
-    o->image_offset = e->image_onion_offset;
-    o->image_scale = e->image_onion_scale;
-    o->image_fit = e->image_onion_fit;
-    o->image_pivot = e->image_onion_pivot;
-    o->image_pivot_set = e->image_onion_pivot_custom;
-    o->floor_index = e->onion_floor;
-    o->floor_alpha = e->onion_alpha;
-}
-
 /* Load the active floor's overlay fields, replacing any image texture. */
-static void restore_onion_state(Editor* e) {
-    OnionSkin* o = &e->level.onion;
-    retire_image_onion(e);
-    e->image_onion_texture = 0;
-    e->image_onion_w = 0;
-    e->image_onion_h = 0;
-    e->image_onion_path[0] = '\0';
-    e->image_onion_on = o->image_show;
-    e->image_onion_alpha = clampf(o->image_alpha, 0.05f, 1.0f);
-    e->image_onion_offset = o->image_offset;
-    e->image_onion_scale = clampf(o->image_scale, 0.05f, 20.0f);
-    e->image_onion_fit = o->image_fit;
-    e->onion_floor = o->floor_index;
-    if (e->onion_floor < 0 || e->onion_floor >= e->floor_count) {
-        e->onion_floor = -1;
-    }
-    e->onion_alpha = clampf(o->floor_alpha, 0.05f, 1.0f);
-    e->image_onion_dragging = false;
-    e->image_onion_scaling = false;
-    e->image_onion_pivot_dragging = false;
-    e->image_onion_edit = false;
-    if (o->image_pivot_set) {
-        e->image_onion_pivot = o->image_pivot;
-        e->image_onion_pivot_custom = true;
-    } else {
-        e->image_onion_pivot = image_onion_center(e);
-        e->image_onion_pivot_custom = false;
-    }
-    if (!o->image_present || !o->image_path[0]) return;
-    snprintf(e->image_onion_path, sizeof e->image_onion_path, "%s",
-             o->image_path);
-    sg_image image;
-    sg_view view;
-    int width = 0;
-    int height = 0;
-    if (upload_image_texture(e, o->image_path, &image, &view, &width, &height)) {
-        apply_texture(e, image, view, width, height);
-    } else {
-        /* Keep the saved path so the state can be saved again, but there is
-           no texture to draw. */
-        e->modal_error[0] = '\0';
-    }
-}
-
-bool editor_load_onion_image(Editor* e, const char* path) {
-    if (!e || !path || !path[0]) return false;
-    sg_image image;
-    sg_view view;
-    int width = 0;
-    int height = 0;
-    if (!upload_image_texture(e, path, &image, &view, &width, &height)) {
-        return false;
-    }
-    retire_image_onion(e);
-    apply_texture(e, image, view, width, height);
-    e->image_onion_fit = compute_image_onion_fit(e, width, height);
-    e->image_onion_offset = v2(0.0f, 0.0f);
-    e->image_onion_scale = 1.0f;
-    e->image_onion_dragging = false;
-    e->image_onion_scaling = false;
-    e->image_onion_pivot_dragging = false;
-    e->image_onion_pivot =
-        v2((e->image_onion_fit.min.x + e->image_onion_fit.max.x) * 0.5f,
-           (e->image_onion_fit.min.y + e->image_onion_fit.max.y) * 0.5f);
-    e->image_onion_pivot_custom = false;
-    snprintf(e->image_onion_path, sizeof e->image_onion_path, "%s", path);
-    e->image_onion_on = true;
-    e->image_path_buf[0] = '\0';
-    snprintf(e->image_path_buf, sizeof e->image_path_buf, "%s", path);
-    e->modal_error[0] = '\0';
-    set_status(e, false, "Image onion %s (%d x %d)", path_leaf(path), width,
-               height);
-    return true;
-}
-
 /* A native picker is optional; the path field in the modal always works. */
-static bool pick_image_path(char* out, size_t cap) {
-#if defined(__linux__)
-    const char* command =
-        "zenity --file-selection --title='Choose an onion-skin image' "
-        "--file-filter='Images | *.png *.jpg *.jpeg *.bmp *.tga *.gif *.psd *.hdr' "
-        "2>/dev/null";
-    FILE* pipe = popen(command, "r");
-    if (!pipe) return false;
-    char buffer[512];
-    size_t n = fread(buffer, 1, sizeof buffer - 1, pipe);
-    int status = pclose(pipe);
-    if (status != 0 || n == 0) return false;
-    buffer[n] = '\0';
-    while (n > 0 && (buffer[n - 1] == '\n' || buffer[n - 1] == '\r')) {
-        buffer[--n] = '\0';
-    }
-    if (n == 0 || n >= cap) return false;
-    memcpy(out, buffer, n + 1);
-    return true;
-#else
-    (void)out;
-    (void)cap;
-    return false;
-#endif
-}
-
 static bool gesture_active(const Editor* e) { (void)e; return false; }
 static bool gesture_is_drag(const Editor* e) { (void)e; return false; }
 static void cancel_gesture(Editor* e) { (void)e; }
@@ -3262,7 +2833,6 @@ static void new_level(Editor* e) {
     e->floor_loaded[0] = true;
     e->player_floor = -1;
     level_init(&e->level);
-    reset_onion_editor(e);
     history_reset(&e->floor_history[e->floor_index], &e->level);
     sel_clear(e);
     span_clear(e);
@@ -3276,7 +2846,6 @@ static bool save_level_as(Editor* e, const char* path) {
     LevelError err;
     char target[512];
     snprintf(target, sizeof target, "%s", path);
-    store_onion_state(e);
     if (!level_save(&e->level, target, &err)) {
         snprintf(e->modal_error, sizeof e->modal_error, "%s", err.message);
         set_status(e, true, "Save failed: %s", err.message);
@@ -3310,7 +2879,6 @@ static bool open_level(Editor* e, const char* path) {
     e->player_floor = e->level.player_present ? 0 : -1;
     snprintf(e->floor_paths[0], sizeof e->floor_paths[0], "%s", path);
     history_reset(&e->floor_history[e->floor_index], &e->level);
-    restore_onion_state(e);
     reset_player_runtime(e);
     sel_clear(e);
     span_clear(e);
@@ -3840,65 +3408,6 @@ static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
         e->cursor_valid = false;
     }
 
-    /* A transform drag must end even if the button is released over a panel
-       or outside the canvas. */
-    if ((e->image_onion_scaling || e->image_onion_dragging ||
-         e->image_onion_pivot_dragging) && !io->MouseDown[0]) {
-        e->image_onion_scaling = false;
-        e->image_onion_dragging = false;
-        e->image_onion_pivot_dragging = false;
-    }
-
-    /* In image-transform mode the canvas drives the image transform instead
-       of the camera or a tool. */
-    if (hovered && !e->play_mode && e->image_onion_edit &&
-        e->image_onion_on && e->image_onion_texture) {
-        if (io->MouseWheel != 0.0f) {
-            scale_image_onion_about(e, image_onion_pivot_point(e),
-                                    powf(1.18f, io->MouseWheel));
-            e->camera_pan_active = false;
-            e->camera_zoom_active = false;
-            return;
-        }
-        if (!e->pan_active && io->KeyCtrl && io->MouseDown[0]) {
-            if (!e->image_onion_pivot_dragging) {
-                e->image_onion_pivot_dragging = true;
-                set_status(e, false,
-                           "Drag to reposition the image scaling pivot");
-            }
-            e->image_onion_pivot = world;
-            e->image_onion_pivot_custom = true;
-            return;
-        }
-        if (!e->pan_active && io->MouseDown[0]) {
-            if (!e->image_onion_dragging && !e->image_onion_scaling) {
-                int corner = image_onion_corner_at(e, io->MousePos, 10.0f);
-                if (corner >= 0) {
-                    begin_image_onion_scale(e, corner);
-                    update_image_onion_scale(e, world);
-                    return;
-                }
-                e->image_onion_dragging = true;
-                e->image_onion_drag_last = world;
-            }
-            if (e->image_onion_scaling) {
-                update_image_onion_scale(e, world);
-                return;
-            }
-            e->image_onion_offset = v2_add(
-                e->image_onion_offset,
-                v2_sub(world, e->image_onion_drag_last));
-            e->image_onion_drag_last = world;
-            return;
-        }
-        if ((e->image_onion_dragging || e->image_onion_scaling) &&
-            !io->MouseDown[0]) {
-            e->image_onion_dragging = false;
-            e->image_onion_scaling = false;
-            return;
-        }
-    }
-
     if (hovered && io->MouseWheel != 0.0f) {
         Vec2 before = screen_to_world(e, io->MousePos);
         float old_zoom = e->camera.zoom;
@@ -4331,14 +3840,8 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
 
     bool over_floors = false;
     if (have_pointer && e->floor_count > 1) {
-        int check = -1;
         int tab = floor_tab_at(e, mouse);
-        if (check >= 0) {
-            over_floors = true;
-            if (igIsMouseClicked(0)) {
-                e->onion_floor = e->onion_floor == check ? -1 : check;
-            }
-        } else if (tab >= 0) {
+        if (tab >= 0) {
             over_floors = true;
             if (igIsMouseClicked(0)) {
                 if (e->play_mode) e->view_manual_floor = true;
@@ -4758,7 +4261,6 @@ static const char* modal_name(Modal m) {
         case MODAL_OPEN: return "Open level";
         case MODAL_SAVE_AS: return "Save level as";
         case MODAL_HELP: return "Controls";
-        case MODAL_IMAGE: return "Image onion skin";
         case MODAL_NONE:
         default: return "";
     }
@@ -4837,46 +4339,6 @@ static void draw_modals(Editor* e) {
         }
         if (e->modal == MODAL_HELP) {
             draw_help_modal(e);
-        } else if (e->modal == MODAL_IMAGE) {
-            igText("Choose an image file");
-            if (e->path_focus) igSetKeyboardFocusHere();
-            ImGuiInputTextFlags input_flags = ImGuiInputTextFlags_EnterReturnsTrue;
-            if (e->path_focus) input_flags |= ImGuiInputTextFlags_AutoSelectAll;
-            igSetNextItemWidth(360.0f);
-            bool enter = igInputText("Path##image", e->image_path_buf,
-                                     sizeof e->image_path_buf, input_flags);
-            e->path_focus = false;
-#if defined(__linux__)
-            if (igButtonEx("Browse...", (ImVec2){ 120.0f, 28.0f })) {
-                char picked[512];
-                if (pick_image_path(picked, sizeof picked)) {
-                    snprintf(e->image_path_buf, sizeof e->image_path_buf, "%s",
-                             picked);
-                    if (editor_load_onion_image(e, picked)) {
-                        igCloseCurrentPopup();
-                        e->modal = MODAL_NONE;
-                    }
-                }
-            }
-            igSameLineEx(0.0f, 6.0f);
-#endif
-            if (e->modal_error[0]) {
-                igTextColored(v4c(ERROR_COL, 1.0f), "%s", e->modal_error);
-            }
-            igDummy((ImVec2){ 0.0f, 4.0f });
-            bool do_action = enter;
-            if (igButtonEx("Load", (ImVec2){ 120.0f, 28.0f })) do_action = true;
-            igSameLineEx(0.0f, 6.0f);
-            if (igButtonEx("Cancel##image", (ImVec2){ 100.0f, 28.0f })) {
-                igCloseCurrentPopup();
-                e->modal = MODAL_NONE;
-            }
-            if (do_action && e->modal != MODAL_NONE) {
-                if (editor_load_onion_image(e, e->image_path_buf)) {
-                    igCloseCurrentPopup();
-                    e->modal = MODAL_NONE;
-                }
-            }
         } else if (e->modal == MODAL_OPEN || e->modal == MODAL_SAVE_AS) {
             igText("%s", e->modal == MODAL_OPEN ? "Open a level file" : "Save the level to a path");
             if (e->path_focus) igSetKeyboardFocusHere();
@@ -5073,7 +4535,6 @@ static void handle_shortcuts(Editor* e) {
 static void sync_active_floor(Editor* e) {
     if (e->floor_count <= 0) return;
     if (e->floor_index < 0 || e->floor_index >= FLOOR_MAX) return;
-    store_onion_state(e);
     e->floor_levels[e->floor_index] = e->level;
 }
 
@@ -5096,7 +4557,6 @@ static bool enter_floor(Editor* e, int index) {
     sync_active_floor(e);
     e->floor_index = index;
     e->level = e->floor_levels[index];
-    restore_onion_state(e);
     snprintf(e->current_path, sizeof e->current_path, "%s", e->floor_paths[index]);
     snprintf(e->path_buf, sizeof e->path_buf, "%s", e->floor_paths[index]);
 
@@ -5167,13 +4627,6 @@ Editor* editor_create(const char* startup_path) {
     e->player_z = 0.0f;
     e->player_announced_floor = -1;
     e->view_manual_floor = false;
-    e->onion_floor = -1;
-    e->onion_alpha = 0.25f;
-    e->image_onion_on = false;
-    e->image_onion_alpha = 0.35f;
-    e->image_onion_offset = v2(0.0f, 0.0f);
-    e->image_onion_scale = 1.0f;
-    e->image_onion_edit = false;
     e->waypoint_rng = 0x13579bdfu;
     e->show_nav_cells = false;
     history_reset(&e->floor_history[e->floor_index], &e->level);
@@ -5217,25 +4670,6 @@ Editor* editor_create(const char* startup_path) {
     e->modal = MODAL_NONE;
     e->request_modal = MODAL_NONE;
     e->menu_height = 23.0f;
-    sg_image_desc image_desc = { 0 };
-    image_desc.width = PLAYER_SPRITE_W;
-    image_desc.height = PLAYER_SPRITE_H;
-    image_desc.pixel_format = SG_PIXELFORMAT_RGBA8;
-    image_desc.data.ptr = PLAYER_SPRITE_RGBA;
-    image_desc.data.size = sizeof PLAYER_SPRITE_RGBA;
-    e->player_image = sg_make_image(&image_desc);
-    sg_view_desc view_desc = { 0 };
-    view_desc.texture.image = e->player_image;
-    e->player_view = sg_make_view(&view_desc);
-    sg_sampler_desc sampler_desc = { 0 };
-    sampler_desc.min_filter = SG_FILTER_LINEAR;
-    sampler_desc.mag_filter = SG_FILTER_LINEAR;
-    sampler_desc.wrap_u = SG_WRAP_CLAMP_TO_EDGE;
-    sampler_desc.wrap_v = SG_WRAP_CLAMP_TO_EDGE;
-    e->player_sampler = sg_make_sampler(&sampler_desc);
-    e->player_texture = (ImTextureID)simgui_imtextureid_with_sampler(
-        e->player_view, e->player_sampler);
-    e->image_onion_sampler = sg_make_sampler(&sampler_desc);
     snprintf(e->current_path, sizeof e->current_path, "%s", "levels/re2-library.lvl");
     snprintf(e->path_buf, sizeof e->path_buf, "%s", e->current_path);
 
@@ -5328,7 +4762,6 @@ Editor* editor_create(const char* startup_path) {
     } else if (!e->status[0]) {
         set_status(e, true, "No level loaded");
     }
-    restore_onion_state(e);
     return e;
 }
 
@@ -5580,11 +5013,6 @@ void editor_render_map(Editor* e) {
         if (f_hi != f_lo) map_floor(e, level_for_floor_const(e, f_hi), hi_a);
     } else {
         map_floor(e, level_for_floor_const(e, e->floor_index), 1.0f);
-        if (e->onion_floor >= 0 && e->onion_floor < e->floor_count &&
-            e->onion_floor != e->floor_index) {
-            map_floor(e, level_for_floor_const(e, e->onion_floor),
-                      e->onion_alpha);
-        }
     }
     map_stairwells(e);
     map_ladders(e);
@@ -5607,13 +5035,6 @@ void editor_draw_map(Editor* e) {
 
 void editor_destroy(Editor* e) {
     if (!e) return;
-    release_image_onion(e);
-    if (e->image_onion_sampler.id) {
-        sg_destroy_sampler(e->image_onion_sampler);
-    }
-    if (e->player_sampler.id) sg_destroy_sampler(e->player_sampler);
-    if (e->player_view.id) sg_destroy_view(e->player_view);
-    if (e->player_image.id) sg_destroy_image(e->player_image);
     for (int i = 0; i < FLOOR_MAX; i++) history_shutdown(&e->floor_history[i]);
     map_render_shutdown();
     free(e);
@@ -5621,7 +5042,6 @@ void editor_destroy(Editor* e) {
 
 void editor_frame(Editor* e) {
     if (!e) return;
-    flush_retired_image_onion(e);
     ImGuiIO* io = igGetIO();
     e->display_w = io->DisplaySize.x;
     e->display_h = io->DisplaySize.y;

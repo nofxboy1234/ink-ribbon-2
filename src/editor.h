@@ -12,7 +12,6 @@ void editor_destroy(Editor* editor);
 
 /* Loads path as the external image onion skin, replacing any previous image.
    Returns false and reports the failure in the status line. */
-bool editor_load_onion_image(Editor* editor, const char* path);
 
 /* Builds and handles the complete editor UI for one ImGui frame. Call after
    simgui_new_frame and before simgui_flush. */
