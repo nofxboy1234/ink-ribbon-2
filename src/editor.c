@@ -5005,6 +5005,24 @@ void editor_render_map(Editor* e) {
         if (f_lo < 0) f_lo = 0;
         if (f_lo > e->floor_count - 1) f_lo = e->floor_count - 1;
         int f_hi = f_lo + 1 < e->floor_count ? f_lo + 1 : f_lo;
+        for (int bf = f_lo; bf <= f_hi; bf++) {
+            const Level* bl = level_for_floor_const(e, bf);
+            if (bl && bl->vis.initialized) {
+                map_render_background(bf, bl->vis.visible, bl->vis.cols,
+                                      bl->vis.rows, bl->vis.origin,
+                                      bl->vis.cell, e->camera.center,
+                                      e->camera.zoom, true,
+                                      e->preview_hidden, e->show_grid);
+            }
+        }
+        const Level* bg_restore = level_for_floor_const(e, bg_floor);
+        if (bg_restore && bg_restore->vis.initialized) {
+            map_render_background(bg_floor, bg_restore->vis.visible,
+                                  bg_restore->vis.cols, bg_restore->vis.rows,
+                                  bg_restore->vis.origin, bg_restore->vis.cell,
+                                  e->camera.center, e->camera.zoom, true,
+                                  e->preview_hidden, e->show_grid);
+        }
         const Level* lv_lo = level_for_floor_const(e, f_lo);
         if (lv_lo) {
             map_render_begin_band(f_lo);
