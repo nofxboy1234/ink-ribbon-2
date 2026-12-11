@@ -319,7 +319,6 @@ struct Editor {
        document, player, or onion state, so switching floors leaves it intact
        and paste can land on any floor. */
     Level clipboard;
-    bool clipboard_has_content;
     int clipboard_floor;
     /* The floor drawn as an onion skin under the active level. One at most;
        -1 hides it. onion_alpha scales every onion line's opacity. */
@@ -408,7 +407,6 @@ struct Editor {
     bool snap;
     bool snap_objects;
     bool show_grid;
-    bool marquee_armed;
     MarqueeMode marquee_mode;
     /* Creation settings for the next object, shown only by the tool that
        uses them. */
@@ -538,21 +536,9 @@ static int build_waypoint_path(Editor* e, bool has_extra, Vec3 extra_pos,
                                Vec2* out, float* out_z, int* out_sw, int max,
                                bool* out_cross);
 static void enforce_single_player(Editor* e, int keep_floor);
-static void floor_combo_items(char* out, size_t cap, int floor_count);
-static void cancel_transient(Editor* e);
-static int sw_ref(int owner_floor, int idx);
-static bool sel_has(const Selection* s, SelKind kind, int index);
-static int sel_count_kind(const Selection* s, SelKind kind);
-static void stair_transition_message(char* out, size_t cap, int from_floor,
-                                     int to_floor);
-static Vec2 draw_snap_point(const Editor* e, Vec2 p);
-static Vec2 draw_snap_line_point(const Editor* e, Vec2 anchor, Vec2 cursor);
-static float screen_dist(ImVec2 a, ImVec2 b);
-
 static ImU32 col32(unsigned rgb) {
     return IM_COL32((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff, 255);
 }
-
 static ImU32 col32a(unsigned rgb, unsigned alpha) {
     return IM_COL32((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff, alpha);
 }
@@ -741,6 +727,12 @@ static void restore_committed_floors(Editor* e) {
     }
 }
 
+static bool sel_has(const Selection* s, SelKind kind, int index);
+static int sel_count_kind(const Selection* s, SelKind kind);
+static int sw_ref(int owner_floor, int idx);
+static float screen_dist(ImVec2 a, ImVec2 b);
+static void stair_transition_message(char* out, size_t cap, int from_floor,
+                                     int to_floor);
 static bool selection_touches_active_floor(const Editor* e) {
     const Selection* s = &e->selection;
     if (sel_count_kind(s, SEL_WALL) > 0 || sel_count_kind(s, SEL_DOOR) > 0 ||
@@ -784,15 +776,6 @@ static Level* level_for_floor(Editor* e, int floor) {
     return floor == e->floor_index ? &e->level : &e->floor_levels[floor];
 }
 
-static Stairwell* stairwell_by_ref(Editor* e, int ref) {
-    if (ref < 0 || ref >= STAIRWELL_REF_MAX) return NULL;
-    int f = sw_ref_floor(ref);
-    int idx = sw_ref_index(ref);
-    Level* lv = level_for_floor(e, f);
-    if (!lv || idx < 0 || idx >= lv->stairwell_count) return NULL;
-    return &lv->stairwells[idx];
-}
-
 static const Stairwell* stairwell_by_ref_const(const Editor* e, int ref) {
     if (ref < 0 || ref >= STAIRWELL_REF_MAX) return NULL;
     int f = sw_ref_floor(ref);
@@ -804,18 +787,6 @@ static const Stairwell* stairwell_by_ref_const(const Editor* e, int ref) {
 
 static bool stairwell_visible_on(const Stairwell* sw, int floor) {
     return sw && sw->low_floor <= floor && floor <= sw->high_floor;
-}
-
-static int visible_stairwell_count(const Editor* e, int floor) {
-    int n = 0;
-    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-        const Level* lv = level_for_floor_const(e, f);
-        if (!lv) continue;
-        for (int i = 0; i < lv->stairwell_count; i++) {
-            if (stairwell_visible_on(&lv->stairwells[i], floor)) n++;
-        }
-    }
-    return n;
 }
 
 static Rect stairwell_bounds(const Stairwell* sw) {
@@ -1385,15 +1356,6 @@ static void span_add(Editor* e, WallId wall, float t0, float t1) {
 
 /* Drops marks whose wall has gone, so an undo or a cut cannot leave a section
    pointing at nothing. */
-static void span_prune(Editor* e) {
-    int keep = 0;
-    for (int i = 0; i < e->span_count; i++) {
-        if (!level_wall_by_id_const(&e->level, e->spans[i].wall)) continue;
-        e->spans[keep++] = e->spans[i];
-    }
-    e->span_count = keep;
-}
-
 /* A chain creates its shape on the first click, so a chain cancelled before
    its first wall would otherwise leave an empty shape behind. */
 static void discard_empty_chain_shape(Editor* e) {
@@ -1466,30 +1428,6 @@ static int sel_count(const Selection* s) {
 
 static void sel_prune(Editor* e);
 
-static bool object_locked(const Editor* e, SelKind kind, int index) {
-    switch (kind) {
-        case SEL_WALL:
-            return index >= 0 && index < e->level.wall_count &&
-                   e->level.walls[index].locked;
-        case SEL_DOOR:
-            return index >= 0 && index < e->level.door_count &&
-                   e->level.doors[index].locked;
-        case SEL_LABEL:
-            return index >= 0 && index < e->level.label_count &&
-                   e->level.labels[index].locked;
-        case SEL_STAIRS:
-            return index >= 0 && index < e->level.stairs_count &&
-                   e->level.stairs[index].locked;
-        case SEL_STAIRWELL: {
-            const Stairwell* sw = stairwell_by_ref_const(e, index);
-            return sw != NULL && sw->locked;
-        }
-        case SEL_NONE:
-        default:
-            return false;
-    }
-}
-
 static bool wall_has_locked_door(const Editor* e, int wall_index) {
     if (wall_index < 0 || wall_index >= e->level.wall_count) return false;
     WallId id = e->level.walls[wall_index].id;
@@ -1497,80 +1435,6 @@ static bool wall_has_locked_door(const Editor* e, int wall_index) {
         if (e->level.doors[i].wall == id && e->level.doors[i].locked) return true;
     }
     return false;
-}
-
-static bool selection_has_locked(const Editor* e) {
-    const Selection* s = &e->selection;
-    for (int k = SEL_WALL; k < SEL_KIND_COUNT; k++) {
-        SelKind kind = (SelKind)k;
-        const bool* bits = sel_pool_const(s, kind);
-        int cap = sel_cap(kind);
-        for (int i = 0; i < cap; i++) {
-            if (!bits[i]) continue;
-            if (object_locked(e, kind, i)) return true;
-            if (kind == SEL_WALL && wall_has_locked_door(e, i)) return true;
-        }
-    }
-    return false;
-}
-
-static bool selection_all_locked(const Editor* e) {
-    const Selection* s = &e->selection;
-    int n = 0;
-    for (int k = SEL_WALL; k < SEL_KIND_COUNT; k++) {
-        SelKind kind = (SelKind)k;
-        const bool* bits = sel_pool_const(s, kind);
-        int cap = sel_cap(kind);
-        for (int i = 0; i < cap; i++) {
-            if (!bits[i]) continue;
-            n++;
-            if (!object_locked(e, kind, i)) return false;
-        }
-    }
-    return n > 0;
-}
-
-static void set_selection_locked(Editor* e, bool locked) {
-    Selection* s = &e->selection;
-    for (int k = SEL_WALL; k < SEL_KIND_COUNT; k++) {
-        SelKind kind = (SelKind)k;
-        bool* bits = sel_pool(s, kind);
-        int cap = sel_cap(kind);
-        for (int i = 0; i < cap; i++) {
-            if (!bits[i]) continue;
-            switch (kind) {
-                case SEL_WALL: e->level.walls[i].locked = locked; break;
-                case SEL_DOOR: e->level.doors[i].locked = locked; break;
-                case SEL_LABEL: e->level.labels[i].locked = locked; break;
-                case SEL_STAIRS: e->level.stairs[i].locked = locked; break;
-                case SEL_STAIRWELL: {
-                    Stairwell* sw = stairwell_by_ref(e, i);
-                    if (sw) sw->locked = locked;
-                    break;
-                }
-                case SEL_NONE:
-                default: break;
-            }
-        }
-    }
-    /* Locking a room's walls also locks the doors hosted by those walls. */
-    for (int d = 0; d < e->level.door_count; d++) {
-        if (s->doors[d]) continue;
-        int wall = level_find_wall_index(&e->level, e->level.doors[d].wall);
-        if (wall >= 0 && s->walls[wall]) e->level.doors[d].locked = locked;
-    }
-}
-
-static void toggle_selection_lock(Editor* e) {
-    sel_prune(e);
-    int n = sel_count(&e->selection);
-    if (n == 0) {
-        set_status(e, true, "Select something before locking it");
-        return;
-    }
-    bool lock = !selection_all_locked(e);
-    set_selection_locked(e, lock);
-    set_status(e, false, lock ? "Selection locked" : "Selection unlocked");
 }
 
 static void sel_clear(Editor* e) {
@@ -1649,21 +1513,6 @@ static void sel_prune(Editor* e) {
     if (changed) e->label_buf_ready = false;
 }
 
-static bool sel_single(const Selection* s, SelRef* out) {
-    if (sel_count(s) != 1) return false;
-    for (int k = SEL_WALL; k < SEL_KIND_COUNT; k++) {
-        SelKind kind = (SelKind)k;
-        const bool* bits = sel_pool_const(s, kind);
-        int cap = sel_cap(kind);
-        for (int i = 0; i < cap; i++) {
-            if (!bits[i]) continue;
-            if (out) *out = (SelRef){ kind, i };
-            return true;
-        }
-    }
-    return false;
-}
-
 static void sel_set_primary(Editor* e, SelKind kind, int index) {
     if (!sel_has(&e->selection, kind, index)) return;
     if (e->selection.primary.kind == kind && e->selection.primary.index == index) return;
@@ -1682,17 +1531,6 @@ static bool sel_add(Editor* e, SelKind kind, int index) {
     return true;
 }
 
-static bool sel_remove(Editor* e, SelKind kind, int index) {
-    bool* bits = sel_pool(&e->selection, kind);
-    if (!bits || index < 0 || index >= sel_cap(kind) || !bits[index]) return false;
-    bits[index] = false;
-    e->label_buf_ready = false;
-    if (e->selection.primary.kind == kind && e->selection.primary.index == index) {
-        sel_promote(e);
-    }
-    return true;
-}
-
 static void sel_only(Editor* e, SelKind kind, int index) {
     sel_clear(e);
     bool* bits = sel_pool(&e->selection, kind);
@@ -1703,18 +1541,6 @@ static void sel_only(Editor* e, SelKind kind, int index) {
 
 /* Ctrl+A and Edit > Select All take every object on the active floor as a
    whole. Locked objects stay selectable so they can be unlocked again. */
-static bool target_selected(const Editor* e, const Target* target) {
-    if (target->kind == SEL_WALL) {
-        if (target->wall_count <= 0) return false;
-        for (int i = 0; i < target->wall_count; i++) {
-            if (!sel_has(&e->selection, SEL_WALL, target->walls[i])) return false;
-        }
-        return true;
-    }
-    if (target->kind == SEL_NONE) return false;
-    return sel_has(&e->selection, target->kind, target->index);
-}
-
 static void target_add(Editor* e, const Target* target) {
     if (target->kind == SEL_WALL) {
         for (int i = 0; i < target->wall_count; i++) {
@@ -1723,16 +1549,6 @@ static void target_add(Editor* e, const Target* target) {
         return;
     }
     sel_add(e, target->kind, target->index);
-}
-
-static void target_remove(Editor* e, const Target* target) {
-    if (target->kind == SEL_WALL) {
-        for (int i = 0; i < target->wall_count; i++) {
-            sel_remove(e, SEL_WALL, target->walls[i]);
-        }
-        return;
-    }
-    sel_remove(e, target->kind, target->index);
 }
 
 static void target_only(Editor* e, const Target* target) {
@@ -1788,13 +1604,6 @@ static void switch_tool(Editor* e, Tool tool) {
    lock. The toggle lives on the Editor so it survives between actions. */
 static bool q_lock_held(const Editor* e) {
     return e->tool_locked;
-}
-
-static void q_lock_toggle(Editor* e) {
-    ImGuiIO* io = igGetIO();
-    if (io->WantTextInput) return;
-    e->tool_locked = !e->tool_locked;
-    set_status(e, false, e->tool_locked ? "Tool locked" : "Tool lock off");
 }
 
 /* Called once a drawing action has committed and its gesture is cancelled. It
@@ -3884,108 +3693,9 @@ static Rect label_world_rect(const Editor* e, const Label* label) {
    Used to cycle through stacked stairwells that share one 2D footprint. */
 /* Removes the selected doors, labels, stairs, and stairwells. Walls go only when
    asked, because a marked section owns the wall otherwise. */
-static void delete_selected_objects(Editor* e, bool with_walls, int* doors,
-                                    int* objects) {
-    Selection* s = &e->selection;
-    bool wall_delete[LEVEL_MAX_WALLS] = { false };
-    if (with_walls) {
-        for (int i = 0; i < e->level.wall_count; i++) {
-            if (s->walls[i]) wall_delete[i] = true;
-        }
-    }
-    *doors = 0;
-    *objects = 0;
-    for (int i = e->level.door_count - 1; i >= 0; i--) {
-        int wall = level_find_wall_index(&e->level, e->level.doors[i].wall);
-        bool hosted = wall >= 0 && wall_delete[wall];
-        if ((s->doors[i] || hosted) && level_delete_door(&e->level, i)) {
-            (*doors)++;
-        }
-    }
-    for (int i = e->level.label_count - 1; i >= 0; i--) {
-        if (s->labels[i] && level_delete_label(&e->level, i)) (*objects)++;
-    }
-    for (int i = e->level.stairs_count - 1; i >= 0; i--) {
-        if (s->stairs[i] && level_delete_stairs(&e->level, i)) (*objects)++;
-    }
-    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-        Level* lv = level_for_floor(e, f);
-        if (!lv) continue;
-        bool deleted_here = false;
-        for (int i = lv->stairwell_count - 1; i >= 0; i--) {
-            if (!s->stairwells[sw_ref(f, i)]) continue;
-            Stairwell doomed = lv->stairwells[i];
-            if (level_delete_stairwell(lv, i)) {
-                invalidate_stairwell_range(e, doomed.low_floor,
-                                           doomed.high_floor);
-                (*objects)++;
-                deleted_here = true;
-            }
-        }
-        if (deleted_here && f != e->floor_index) {
-            commit_floor(e, f, NULL);
-        }
-    }
-    for (int i = e->level.wall_count - 1; i >= 0; i--) {
-        if (wall_delete[i] && level_delete_wall(&e->level, i)) (*objects)++;
-    }
-}
-
 /* Cuts every marked section in one history step. Sections on one wall run from
    the far end back: each cut keeps the near piece on the same wall id, so the
    next section's original parameters still map by dividing by the new end. */
-static int cut_spans(Editor* e, int* dropped_doors, int* failed) {
-    int cuts = 0;
-    bool used[LEVEL_MAX_WALLS] = { false };
-    *dropped_doors = 0;
-    *failed = 0;
-    for (int i = 0; i < e->span_count; i++) {
-        if (used[i]) continue;
-        WallId wall = e->spans[i].wall;
-        int wall_index = level_find_wall_index(&e->level, wall);
-        if (wall_index >= 0 && (e->level.walls[wall_index].locked ||
-                                wall_has_locked_door(e, wall_index))) {
-            continue;
-        }
-        float iv[2 * LEVEL_MAX_WALLS];
-        int n = 0;
-        for (int k = i; k < e->span_count; k++) {
-            if (e->spans[k].wall != wall) continue;
-            used[k] = true;
-            iv[2 * n] = e->spans[k].t0;
-            iv[2 * n + 1] = e->spans[k].t1;
-            n++;
-        }
-        for (int k = 1; k < n; k++) {
-            float k0 = iv[2 * k];
-            float k1 = iv[2 * k + 1];
-            int j = k - 1;
-            while (j >= 0 && iv[2 * j] > k0) {
-                iv[2 * j + 2] = iv[2 * j];
-                iv[2 * j + 3] = iv[2 * j + 1];
-                j--;
-            }
-            iv[2 * j + 2] = k0;
-            iv[2 * j + 3] = k1;
-        }
-        float hi = 1.0f;
-        for (int k = n - 1; k >= 0; k--) {
-            int index = level_find_wall_index(&e->level, wall);
-            if (index < 0) break;
-            int dropped = 0;
-            if (!level_cut_wall_span(&e->level, index, iv[2 * k] / hi,
-                                     iv[2 * k + 1] / hi, &dropped)) {
-                (*failed)++;
-                continue;
-            }
-            *dropped_doors += dropped;
-            cuts++;
-            hi = iv[2 * k];
-        }
-    }
-    return cuts;
-}
-
 /* Delete acts on both selections. It cuts every marked section and removes the
    selected doors, labels, and stairs, all in one history step. Whole selected
    walls go only when no section is marked, because a section owns its wall. */
@@ -4233,229 +3943,17 @@ static bool tool_button(Editor* e, Tool tool) {
     return pressed;
 }
 
-static void draw_dashed_line(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col,
-                             float thickness, float dash, float gap) {
-    float dx = b.x - a.x;
-    float dy = b.y - a.y;
-    float len = sqrtf(dx * dx + dy * dy);
-    if (len <= 0.001f) return;
-    float ux = dx / len;
-    float uy = dy / len;
-    float at = 0.0f;
-    int guard = 0;
-    while (at < len && guard++ < 4096) {
-        float end = at + dash;
-        if (end > len) end = len;
-        ImVec2 p0 = { a.x + ux * at, a.y + uy * at };
-        ImVec2 p1 = { a.x + ux * end, a.y + uy * end };
-        ImDrawList_AddLineEx(dl, p0, p1, col, thickness, 0);
-        at += dash + gap;
-    }
-}
-
 /* Tread lines across a stair box, faint at the start of the fade and
    brighter at the far end. bottom says the fade starts at the min end of the
    run; the Flip setting moves it to the max end. */
 #define STAIR_TREAD_PX 3.0f
 
-static float stair_fade_curve(StairFade fade, float frac) {
-    frac = clampf(frac, 0.0f, 1.0f);
-    switch (fade) {
-        case STAIR_FADE_EASE_IN: return frac * frac;
-        case STAIR_FADE_EASE_OUT: return 1.0f - (1.0f - frac) * (1.0f - frac);
-        case STAIR_FADE_SMOOTH: return frac * frac * (3.0f - 2.0f * frac);
-        case STAIR_FADE_LINEAR:
-        default: return frac;
-    }
-}
-
-static void stair_treads(const Editor* e, ImDrawList* dl, Rect r, StairsDir dir,
-                         int steps, bool bottom, StairFade fade, float min_alpha,
-                         float max_alpha, unsigned rgb) {
-    ImVec2 a = world_to_screen(e, r.min);
-    ImVec2 b = world_to_screen(e, r.max);
-    bool horizontal = dir == STAIRS_H;
-    float run = horizontal ? r.max.x - r.min.x : r.max.y - r.min.y;
-    float spacing = steps > 0 ? run / (float)steps : run;
-    for (int k = 0; k <= steps; k++) {
-        float offset = (float)k * spacing;
-        float frac = run > 0.0001f ? offset / run : 1.0f;
-        if (!bottom) frac = 1.0f - frac;
-        float alpha = min_alpha + (max_alpha - min_alpha) *
-                                      stair_fade_curve(fade, frac);
-        alpha = clampf(alpha, 0.0f, 1.0f);
-        ImU32 tread = col32a(rgb, (unsigned)(alpha * 255.0f));
-        if (horizontal) {
-            ImVec2 p = world_to_screen(e, v2(r.min.x + offset, r.min.y));
-            ImDrawList_AddLineVEx(dl, p.x, a.y, b.y, tread, STAIR_TREAD_PX, 0);
-        } else {
-            ImVec2 p = world_to_screen(e, v2(r.min.x, r.min.y + offset));
-            ImDrawList_AddLineHEx(dl, a.x, b.x, p.y, tread, STAIR_TREAD_PX, 0);
-        }
-    }
-}
-
-static void stairwell_flight_style(StairClimbDir dir, StairsDir* out_dir,
-                                   bool* out_bottom) {
-    switch (dir) {
-        case STAIR_CLIMB_NORTH:
-            *out_dir = STAIRS_V;
-            *out_bottom = false;
-            break;
-        case STAIR_CLIMB_SOUTH:
-            *out_dir = STAIRS_V;
-            *out_bottom = true;
-            break;
-        case STAIR_CLIMB_EAST:
-            *out_dir = STAIRS_H;
-            *out_bottom = true;
-            break;
-        case STAIR_CLIMB_WEST:
-        default:
-            *out_dir = STAIRS_H;
-            *out_bottom = false;
-            break;
-    }
-}
-
-static void draw_dir_chevron(ImDrawList* dl, const Editor* e, Vec2 center,
-                             Vec2 dir, ImU32 col, float size) {
-    ImVec2 c = world_to_screen(e, center);
-    float len = v2_len(dir);
-    if (len < 0.0001f) return;
-    dir = v2_scale(dir, 1.0f / len);
-    ImVec2 d = { dir.x, dir.y };
-    ImVec2 back = { c.x - d.x * size, c.y - d.y * size };
-    ImVec2 side = { -d.y * size * 0.62f, d.x * size * 0.62f };
-    ImVec2 tip = { c.x + d.x * size, c.y + d.y * size };
-    ImDrawList_AddLineEx(dl, tip, (ImVec2){ back.x + side.x, back.y + side.y },
-                         col, 1.8f, 0);
-    ImDrawList_AddLineEx(dl, tip, (ImVec2){ back.x - side.x, back.y - side.y },
-                         col, 1.8f, 0);
-}
-
 /* Draw one procedural 3D stairwell: treads per flight, crisp side rails, and
    (in edit or play-debug) climb chevrons, landing borders, elevation labels,
    and the floor-pair badge. A selected stairwell gets an accent outline and
    corner handles on every resizable component. */
-static void draw_stairwell(const Editor* e, const Stairwell* sw,
-                           float alpha_scale, bool selected,
-                           bool show_guides) {
-    if (!sw || sw->flight_count <= 0) return;
-    ImDrawList* dl = igGetWindowDrawList();
-    float a = clampf(alpha_scale, 0.0f, 1.0f);
-    if (a <= 0.0f) return;
-    unsigned rail_alpha = (unsigned)((selected ? 235.0f : 170.0f) * a);
-    ImU32 rail_col = col32a(selected ? ACCENT_COL : STAIR_COL, rail_alpha);
-    float rail_px = selected ? 2.4f : 1.6f;
-
-    for (int k = 0; k < sw->flight_count; k++) {
-        const StairwellFlight* fl = &sw->flights[k];
-        StairsDir dir;
-        bool bottom;
-        stairwell_flight_style(fl->dir, &dir, &bottom);
-        stair_treads(e, dl, fl->rect, dir, fl->steps, bottom, sw->fade,
-                     sw->min_alpha * a, sw->max_alpha * a, STAIR_COL);
-        Rect r = fl->rect;
-        ImVec2 p0 = world_to_screen(e, r.min);
-        ImVec2 p1 = world_to_screen(e, v2(r.max.x, r.min.y));
-        ImVec2 p2 = world_to_screen(e, r.max);
-        ImVec2 p3 = world_to_screen(e, v2(r.min.x, r.max.y));
-        if (stairwell_flight_is_horizontal(fl->dir)) {
-            ImDrawList_AddLineEx(dl, p0, p1, rail_col, rail_px, 0);
-            ImDrawList_AddLineEx(dl, p3, p2, rail_col, rail_px, 0);
-        } else {
-            ImDrawList_AddLineEx(dl, p0, p3, rail_col, rail_px, 0);
-            ImDrawList_AddLineEx(dl, p1, p2, rail_col, rail_px, 0);
-        }
-        if (show_guides) {
-            Vec2 center = v2((r.min.x + r.max.x) * 0.5f,
-                             (r.min.y + r.max.y) * 0.5f);
-            draw_dir_chevron(dl, e, center, stairwell_flight_dir_vec(fl->dir),
-                             col32a(ACCENT_COL, (unsigned)(190.0f * a)), 6.0f);
-        }
-        if (selected) {
-            ImDrawList_AddRectEx(dl, p0, p2, col32a(ACCENT_COL, 230), 0.0f,
-                                 1.8f, 0);
-            const float h = 4.0f;
-            ImVec2 corners[4] = { p0, p1, p2, p3 };
-            for (int i = 0; i < 4; i++) {
-                ImDrawList_AddRectFilledEx(
-                    dl, (ImVec2){ corners[i].x - h, corners[i].y - h },
-                    (ImVec2){ corners[i].x + h, corners[i].y + h },
-                    col32(SELECT_COL), 0.0f, 0);
-            }
-        }
-    }
-
-    if (!show_guides && !selected) return;
-    float font_size = clampf(10.5f * e->camera.zoom, 9.0f, 16.0f);
-    for (int k = 0; k < sw->landing_count; k++) {
-        const StairwellLanding* ld = &sw->landings[k];
-        ImVec2 p0 = world_to_screen(e, ld->rect.min);
-        ImVec2 p2 = world_to_screen(e, ld->rect.max);
-        ImU32 edge = col32a(selected ? ACCENT_COL : 0xffb86c,
-                            (unsigned)(170.0f * a));
-        ImDrawList_AddRectEx(dl, p0, p2, edge, 0.0f, selected ? 2.0f : 1.2f,
-                             0);
-        char label[16];
-        snprintf(label, sizeof label, "%.1fF", ld->z + 1.0f);
-        ImVec2 mid = { (p0.x + p2.x) * 0.5f - 8.0f,
-                       (p0.y + p2.y) * 0.5f - font_size * 0.5f };
-        ImDrawList_AddTextImFontPtrEx(dl, igGetFont(), font_size, mid,
-                                      col32a(0xffb86c, (unsigned)(220.0f * a)),
-                                      label, NULL, 0.0f, NULL);
-        if (selected) {
-            const float h = 4.0f;
-            ImVec2 corners[4] = {
-                p0, (ImVec2){ p2.x, p0.y }, p2, (ImVec2){ p0.x, p2.y }
-            };
-            for (int i = 0; i < 4; i++) {
-                ImDrawList_AddRectFilledEx(
-                    dl, (ImVec2){ corners[i].x - h, corners[i].y - h },
-                    (ImVec2){ corners[i].x + h, corners[i].y + h },
-                    col32(SELECT_COL), 0.0f, 0);
-            }
-        }
-    }
-    if (show_guides) {
-        Rect b = stairwell_bounds(sw);
-        ImVec2 badge = world_to_screen(e, v2(b.min.x, b.min.y));
-        char pair[24];
-        snprintf(pair, sizeof pair, "%s<->%s", FLOOR_LABELS[sw->low_floor],
-                 FLOOR_LABELS[sw->high_floor]);
-        ImDrawList_AddTextImFontPtrEx(
-            dl, igGetFont(), font_size,
-            (ImVec2){ badge.x + 2.0f, badge.y - font_size - 2.0f },
-            col32a(STAIR_FLIGHT_LINE_COL, (unsigned)(210.0f * a)), pair, NULL,
-            0.0f, NULL);
-    }
-}
-
 /* Draw every stairwell visible on `floor`. Edit mode draws all of them; play
    mode's cross-fade path passes a per-stairwell alpha instead. */
-static void draw_door_bar(ImDrawList* dl, const Editor* e, const Wall* wall,
-                          Vec2 a, Vec2 b, ImU32 col, float extra) {
-    ImVec2 pa = world_to_screen(e, a);
-    ImVec2 pb = world_to_screen(e, b);
-    float th = DOOR_THICKNESS * e->camera.zoom;
-    if (th < 2.0f) th = 2.0f;
-    th += extra;
-    if (wall_is_vertical(wall)) {
-        float x = (pa.x + pb.x) * 0.5f;
-        float y0 = pa.y < pb.y ? pa.y : pb.y;
-        float y1 = pa.y > pb.y ? pa.y : pb.y;
-        ImDrawList_AddRectFilledEx(dl, (ImVec2){ x - th * 0.5f, y0 },
-                                   (ImVec2){ x + th * 0.5f, y1 }, col, 0.0f, 0);
-    } else {
-        float y = (pa.y + pb.y) * 0.5f;
-        float x0 = pa.x < pb.x ? pa.x : pb.x;
-        float x1 = pa.x > pb.x ? pa.x : pb.x;
-        ImDrawList_AddRectFilledEx(dl, (ImVec2){ x0, y - th * 0.5f },
-                                   (ImVec2){ x1, y + th * 0.5f }, col, 0.0f, 0);
-    }
-}
-
 typedef struct {
     float a, b;
 } DoorSpan;
@@ -4464,65 +3962,10 @@ typedef struct {
    or filled state, so history and selection cannot change a line's weight. */
 /* Every marked section draws over its wall in the accent colour at double the
    wall width, with a square cap at each end. The wall itself is untouched. */
-static void draw_spans(const Editor* e) {
-    if (e->span_count == 0) return;
-    ImDrawList* dl = igGetWindowDrawList();
-    ImU32 col = col32(ACCENT_COL);
-    const float h = 4.0f;
-    for (int i = 0; i < e->span_count; i++) {
-        const Span* span = &e->spans[i];
-        const Wall* wall = level_wall_by_id_const(&e->level, span->wall);
-        if (!wall) continue;
-        float t0 = span->t0;
-        float t1 = span->t1;
-        if (t0 > t1) {
-            float swap = t0;
-            t0 = t1;
-            t1 = swap;
-        }
-        if (t1 - t0 <= 0.0f) continue;
-        ImVec2 a = world_to_screen(e, segment_point(wall->a, wall->b, t0));
-        ImVec2 b = world_to_screen(e, segment_point(wall->a, wall->b, t1));
-        ImDrawList_AddLineEx(dl, a, b, col, 4.0f, 0);
-        ImDrawList_AddRectFilledEx(dl, (ImVec2){ a.x - h, a.y - h },
-                                   (ImVec2){ a.x + h, a.y + h }, col, 0.0f, 0);
-        ImDrawList_AddRectFilledEx(dl, (ImVec2){ b.x - h, b.y - h },
-                                   (ImVec2){ b.x + h, b.y + h }, col, 0.0f, 0);
-    }
-}
-
 /* The wall under the pointer and the centre parameter a door would take.
    Snap runs along the wall only, so the ghost stays on the wall line. */
-static bool door_hover(const Editor* e, Vec2 world, int* out_wall, float* out_t) {
-    float t = 0.0f;
-    int wall = level_nearest_wall(&e->level, world,
-                                  DOOR_HOVER_PX / e->camera.zoom, &t);
-    if (wall < 0) return false;
-    if (e->snap) t = snap_wall_t(&e->level.walls[wall], t, e->grid_size);
-    if (out_wall) *out_wall = wall;
-    if (out_t) *out_t = t;
-    return true;
-}
-
 /* A white ghost at the current door width, centred on the projected point
    and clamped to the wall so it matches the door a click will place. */
-static void draw_door_ghost(const Editor* e) {
-    int wall = -1;
-    float t = 0.0f;
-    if (!door_hover(e, e->cursor_world, &wall, &t)) return;
-    const Wall* w = &e->level.walls[wall];
-    float len = wall_length(w);
-    if (len <= 0.0001f) return;
-    float width = fminf(e->door_width, len);
-    width = fmaxf(width, fminf(DOOR_MIN_WIDTH, len));
-    float half = width / (2.0f * len);
-    float centre = clampf(t, half, 1.0f - half);
-    Vec2 a = segment_point(w->a, w->b, centre - half);
-    Vec2 b = segment_point(w->a, w->b, centre + half);
-    draw_door_bar(igGetWindowDrawList(), e, w, a, b,
-                  col32a(DOOR_WHITE_COL, 120), 0.0f);
-}
-
 static void draw_labels_level(const Editor* e, const Level* level,
                               float alpha_scale) {
     ImDrawList* dl = igGetWindowDrawList();
@@ -4547,95 +3990,10 @@ static void draw_labels(const Editor* e) {
 
 /* The selected external image, fitted to the active floor. It draws under the
    floor skin so both onions can be visible at once. */
-static void draw_image_onion(const Editor* e) {
-    if (e->play_mode || !e->image_onion_on || !e->image_onion_texture ||
-        e->image_onion_w <= 0 || e->image_onion_h <= 0) {
-        return;
-    }
-    float alpha = clampf(e->image_onion_alpha, 0.0f, 1.0f);
-    if (alpha <= 0.0f) return;
-    Rect r = image_onion_visible_rect(e);
-    ImDrawList* dl = igGetWindowDrawList();
-    ImVec2 p1 = world_to_screen(e, r.min);
-    ImVec2 p2 = world_to_screen(e, v2(r.max.x, r.min.y));
-    ImVec2 p3 = world_to_screen(e, r.max);
-    ImVec2 p4 = world_to_screen(e, v2(r.min.x, r.max.y));
-    ImTextureRef tex = { 0 };
-    tex._TexID = e->image_onion_texture;
-    ImDrawList_AddImageQuadEx(dl, tex, p1, p2, p3, p4,
-                              (ImVec2){ 0, 0 }, (ImVec2){ 1, 0 },
-                              (ImVec2){ 1, 1 }, (ImVec2){ 0, 1 },
-                              col32a(0xffffff,
-                                     (unsigned)(alpha * 255.0f + 0.5f)));
-    if (e->image_onion_edit) {
-        ImU32 outline = col32a(ACCENT_COL, 160);
-        ImDrawList_AddRectEx(dl, p1, p3, outline, 0.0f, 2.0f, 0);
-        const float h = 4.0f;
-        ImVec2 handles[4] = { p1, p2, p3, p4 };
-        for (int i = 0; i < 4; i++) {
-            ImDrawList_AddRectFilledEx(
-                dl, (ImVec2){ handles[i].x - h, handles[i].y - h },
-                (ImVec2){ handles[i].x + h, handles[i].y + h },
-                col32(ACCENT_COL), 0.0f, 0);
-        }
-        ImVec2 pivot = world_to_screen(e, image_onion_pivot_point(e));
-        ImU32 pivot_col = col32(PIVOT_COL);
-        ImDrawList_AddCircleEx(dl, pivot, 5.0f, pivot_col, 0, 1.5f, 0);
-        ImDrawList_AddLineEx(dl, (ImVec2){ pivot.x - 9, pivot.y },
-                             (ImVec2){ pivot.x + 9, pivot.y }, pivot_col,
-                             1.5f, 0);
-        ImDrawList_AddLineEx(dl, (ImVec2){ pivot.x, pivot.y - 9 },
-                             (ImVec2){ pivot.x, pivot.y + 9 }, pivot_col,
-                             1.5f, 0);
-        ImDrawList_AddCircleFilled(dl, pivot, 1.5f, pivot_col, 0);
-    }
-}
-
 /* A faint copy of the checked floor's linework, drawn under the active floor.
    The opacity slider scales every wall, tread, door, and label in the skin. */
 /* Edit-mode nav-cell overlay, toggled with N. Open cells get a 50% cyan
    fill and cyan borders; solid cells stay empty. */
-static void draw_nav_cells(Editor* e) {
-    if (!e->show_nav_cells || e->play_mode) return;
-    ensure_nav(e);
-    if (!e->nav_ready) return;
-    ImDrawList* dl = igGetWindowDrawList();
-    float half = e->nav.cell * 0.5f;
-    ImU32 fill = col32a(0x8be9fd, 128);
-    ImU32 border = col32a(0x8be9fd, 220);
-    for (int i = 0; i < e->nav.cols * e->nav.rows; i++) {
-        if (!nav_cell_is_open(&e->nav, i)) continue;
-        Vec2 c = nav_cell_center(&e->nav, i);
-        ImVec2 a = world_to_screen(e, v2(c.x - half, c.y - half));
-        ImVec2 b = world_to_screen(e, v2(c.x + half, c.y + half));
-        if (b.x < e->canvas.min.x || a.x > e->canvas.max.x ||
-            b.y < e->canvas.min.y || a.y > e->canvas.max.y) {
-            continue;
-        }
-        ImDrawList_AddRectFilledEx(dl, a, b, fill, 0.0f, 0);
-        ImDrawList_AddRectEx(dl, a, b, border, 0.0f, 1.0f, 0);
-    }
-}
-
-static void draw_nav_hover(const Editor* e) {
-    if ((!e->play_mode && !e->player_place_pending) || !e->nav_ready ||
-        !e->cursor_valid) {
-        return;
-    }
-    int cell = nav_cell_at_world(&e->nav, e->cursor_world);
-    if (!nav_cell_valid(&e->nav, cell)) return;
-    Vec2 c = nav_cell_center(&e->nav, cell);
-    float half = e->nav.cell * 0.5f;
-    ImVec2 a = world_to_screen(e, v2(c.x - half, c.y - half));
-    ImVec2 b = world_to_screen(e, v2(c.x + half, c.y + half));
-    bool open = nav_cell_is_open(&e->nav, cell);
-    ImU32 fill = open ? col32a(0x2f8f5a, 30) : col32a(0x8f2f2f, 22);
-    ImU32 edge = open ? col32a(0x58d68d, 220) : col32a(0xc06060, 170);
-    ImDrawList* dl = igGetWindowDrawList();
-    ImDrawList_AddRectFilledEx(dl, a, b, fill, 0.0f, 0);
-    ImDrawList_AddRectEx(dl, a, b, edge, 0.0f, 2.0f, 0);
-}
-
 static void draw_waypoints(const Editor* e) {
     if (!e->play_mode || e->player_waypoint_count <= 0) return;
     float view_z = current_view_z(e);
@@ -4782,305 +4140,9 @@ static void draw_player_path(const Editor* e) {
 
 /* A small Dracula-purple dot marks where the active drawing tool will land
    after object and grid snapping. */
-static void draw_snap_indicator(const Editor* e) {
-    if (e->play_mode || e->image_onion_edit || !e->cursor_valid) return;
-    if (!e->snap && !e->snap_objects) return;
-    Vec2 p = e->cursor_world;
-    bool show = false;
-    const Gesture* g = &e->gesture;
-    switch ((int)e->tool) {
-        case TOOL_LINE:
-            if (g->kind == GESTURE_CHAIN && g->point_count > 0) {
-                p = draw_snap_line_point(e, g->pts[g->point_count - 1],
-                                         e->cursor_world);
-            } else {
-                p = draw_snap_point(e, e->cursor_world);
-            }
-            show = true;
-            break;
-        case TOOL_RECT:
-            if (g->kind == GESTURE_RECT_DRAW) {
-                p = g->cur_world;
-            } else {
-                p = draw_snap_point(e, e->cursor_world);
-            }
-            show = true;
-            break;
-        case TOOL_STAIRS:
-            if (g->kind == GESTURE_STAIRWELL_DRAW) {
-                p = g->cur_world;
-            } else {
-                p = draw_snap_point(e, e->cursor_world);
-            }
-            show = true;
-            break;
-        case TOOL_LABEL:
-            p = draw_snap_point(e, e->cursor_world);
-            show = true;
-            break;
-        case TOOL_DOOR: {
-            int wall = -1;
-            float t = 0.0f;
-            if (door_hover(e, e->cursor_world, &wall, &t) && wall >= 0) {
-                p = segment_point(e->level.walls[wall].a,
-                                  e->level.walls[wall].b, t);
-                show = true;
-            }
-            break;
-        }
-        case TOOL_SELECT:
-            p = draw_snap_point(e, e->cursor_world);
-            show = true;
-            break;
-        default:
-            break;
-    }
-    if (!show) return;
-    ImDrawList* dl = igGetWindowDrawList();
-    ImVec2 screen = world_to_screen(e, p);
-    ImDrawList_AddCircleFilled(dl, screen, 3.0f, col32(SNAP_DOT_COL), 0);
-    ImDrawList_AddCircleEx(dl, screen, 3.5f, col32a(0x282a36, 210), 0, 1.0f, 0);
-}
-
-static void draw_selection_handles(ImDrawList* dl, ImVec2 pmin, ImVec2 pmax) {
-    ImU32 col = col32(SELECT_COL);
-    ImDrawList_AddRectEx(dl, pmin, pmax, col, 0.0f, 2.0f, 0);
-    const float h = 4.0f;
-    ImVec2 corners[4] = {
-        pmin,
-        (ImVec2){ pmax.x, pmin.y },
-        pmax,
-        (ImVec2){ pmin.x, pmax.y },
-    };
-    for (int i = 0; i < 4; i++) {
-        ImDrawList_AddRectFilledEx(dl, (ImVec2){ corners[i].x - h, corners[i].y - h },
-                                   (ImVec2){ corners[i].x + h, corners[i].y + h },
-                                   col, 0.0f, 0);
-    }
-}
-
-static void draw_selection_object(const Editor* e, SelKind kind, int index, bool primary) {
-    ImDrawList* dl = igGetWindowDrawList();
-    ImU32 col = col32(SELECT_COL);
-    switch (kind) {
-        case SEL_DOOR: {
-            const Door* d = &e->level.doors[index];
-            const Wall* w = level_wall_by_id_const(&e->level, d->wall);
-            if (!w) break;
-            Vec2 a, b;
-            level_door_span(&e->level, d, &a, &b);
-            ImVec2 pa = world_to_screen(e, a);
-            ImVec2 pb = world_to_screen(e, b);
-            float pad = 3.0f;
-            ImVec2 pmin = { (pa.x < pb.x ? pa.x : pb.x) - pad,
-                            (pa.y < pb.y ? pa.y : pb.y) - pad };
-            ImVec2 pmax = { (pa.x > pb.x ? pa.x : pb.x) + pad,
-                            (pa.y > pb.y ? pa.y : pb.y) + pad };
-            if (wall_is_vertical(w)) {
-                float x = (pa.x + pb.x) * 0.5f;
-                pmin = (ImVec2){ x - pad - 2.0f, pmin.y };
-                pmax = (ImVec2){ x + pad + 2.0f, pmax.y };
-            } else {
-                float y = (pa.y + pb.y) * 0.5f;
-                pmin = (ImVec2){ pmin.x, y - pad - 2.0f };
-                pmax = (ImVec2){ pmax.x, y + pad + 2.0f };
-            }
-            if (primary) draw_selection_handles(dl, pmin, pmax);
-            else ImDrawList_AddRectEx(dl, pmin, pmax, col, 0.0f, 2.0f, 0);
-            break;
-        }
-        case SEL_LABEL: {
-            Rect r = label_world_rect(e, &e->level.labels[index]);
-            ImVec2 pmin = world_to_screen(e, r.min);
-            ImVec2 pmax = world_to_screen(e, r.max);
-            pmin.x -= 3.0f;
-            pmin.y -= 3.0f;
-            pmax.x += 3.0f;
-            pmax.y += 3.0f;
-            if (primary) draw_selection_handles(dl, pmin, pmax);
-            else ImDrawList_AddRectEx(dl, pmin, pmax, col, 0.0f, 2.0f, 0);
-            break;
-        }
-        case SEL_STAIRS: {
-            Rect r = level_stairs_rect(&e->level.stairs[index]);
-            ImVec2 pmin = world_to_screen(e, r.min);
-            ImVec2 pmax = world_to_screen(e, r.max);
-            pmin.x -= 3.0f;
-            pmin.y -= 3.0f;
-            pmax.x += 3.0f;
-            pmax.y += 3.0f;
-            if (primary) draw_selection_handles(dl, pmin, pmax);
-            else ImDrawList_AddRectEx(dl, pmin, pmax, col, 0.0f, 2.0f, 0);
-            break;
-        }
-        case SEL_STAIRWELL:
-            /* draw_stairwell already outlines the selected components and
-               draws their corner handles. */
-            break;
-        case SEL_WALL:
-        case SEL_NONE:
-        default: break;
-    }
-}
-
-static void draw_marquee(const Editor* e) {
-    if (e->gesture.kind != GESTURE_MARQUEE || !e->gesture.moved) return;
-    ImDrawList* dl = igGetWindowDrawList();
-    ImVec2 a = world_to_screen(e, e->gesture.press_world);
-    ImVec2 b = world_to_screen(e, e->gesture.cur_world);
-    ImVec2 pmin = { fminf(a.x, b.x), fminf(a.y, b.y) };
-    ImVec2 pmax = { fmaxf(a.x, b.x), fmaxf(a.y, b.y) };
-    ImDrawList_AddRectFilledEx(dl, pmin, pmax, col32a(ACCENT_COL, 36), 0.0f, 0);
-    ImDrawList_AddRectEx(dl, pmin, pmax, col32a(ACCENT_COL, 220), 0.0f, 1.5f, 0);
-}
-
-static bool wall_selected(const Selection* s, int index) {
-    return index >= 0 && index < LEVEL_MAX_WALLS && s->walls[index];
-}
-
-static bool endpoint_selected(const Editor* e, Vec2 p) {
-    for (int i = 0; i < e->level.wall_count; i++) {
-        if (!wall_selected(&e->selection, i)) continue;
-        const Wall* w = &e->level.walls[i];
-        if (v2_equal(w->a, p, 0.001f) || v2_equal(w->b, p, 0.001f)) return true;
-    }
-    return false;
-}
-
-static bool shape_selected(const Editor* e, ShapeId id) {
-    for (int i = 0; i < e->level.wall_count; i++) {
-        if (e->level.walls[i].shape == id && wall_selected(&e->selection, i)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static void add_vertex(Vec2* verts, int* count, Vec2 p) {
-    if (*count >= LEVEL_MAX_WALLS * 2) return;
-    for (int i = 0; i < *count; i++) {
-        if (v2_equal(verts[i], p, 0.001f)) return;
-    }
-    verts[(*count)++] = p;
-}
-
-static void draw_selected_edges(const Editor* e) {
-    ImDrawList* dl = igGetWindowDrawList();
-    ImU32 accent = col32(SELECT_COL);
-    ImU32 dim = col32a(SELECT_COL, 80);
-    ImU32 amber = col32(VERTEX_SELECT_COL);
-    for (int s = 0; s < e->level.shape_count; s++) {
-        const Shape* shape = &e->level.shapes[s];
-        if (!shape_selected(e, shape->id)) continue;
-
-        int indices[LEVEL_MAX_WALLS];
-        int n = level_shape_wall_indices(&e->level, shape->id, indices,
-                                         LEVEL_MAX_WALLS);
-        Vec2 verts[LEVEL_MAX_WALLS * 2];
-        int vertex_count = 0;
-        for (int k = 0; k < n; k++) {
-            int index = indices[k];
-            const Wall* w = &e->level.walls[index];
-            bool selected = wall_selected(&e->selection, index);
-            bool primary = selected && e->selection.primary.kind == SEL_WALL &&
-                           e->selection.primary.index == index;
-            float thickness = selected ? (primary ? 3.5f : 3.0f) : 1.5f;
-            ImDrawList_AddLineEx(dl, world_to_screen(e, w->a),
-                                 world_to_screen(e, w->b),
-                                 selected ? accent : dim, thickness, 0);
-            add_vertex(verts, &vertex_count, w->a);
-            add_vertex(verts, &vertex_count, w->b);
-        }
-        for (int k = 0; k < vertex_count; k++) {
-            bool selected = endpoint_selected(e, verts[k]);
-            ImDrawList_AddCircleFilled(dl, world_to_screen(e, verts[k]),
-                                       selected ? 3.6f : 2.4f,
-                                       selected ? amber : dim, 12);
-        }
-    }
-}
-
 /* Wall endpoints draw as small hollow squares in Select, so the corner handles
    are visible without competing with the selection accents. Coincident corners
    draw once. */
-static void draw_vertex_handles(const Editor* e) {
-    if (e->tool != TOOL_SELECT) return;
-    Vec2 points[LEVEL_MAX_WALLS * 2];
-    int count = 0;
-    for (int i = 0; i < e->level.wall_count; i++) {
-        add_vertex(points, &count, e->level.walls[i].a);
-        add_vertex(points, &count, e->level.walls[i].b);
-    }
-    if (count == 0) return;
-    ImDrawList* dl = igGetWindowDrawList();
-    ImU32 col = col32a(WALL_COL, 140);
-    for (int i = 0; i < count; i++) {
-        ImVec2 p = world_to_screen(e, points[i]);
-        ImDrawList_AddRectEx(dl, (ImVec2){ p.x - 3.0f, p.y - 3.0f },
-                             (ImVec2){ p.x + 3.0f, p.y + 3.0f }, col, 0.0f, 1.0f,
-                             0);
-    }
-}
-
-static void draw_selection(Editor* e) {
-    sel_prune(e);
-    draw_selected_edges(e);
-    for (int k = SEL_WALL; k < SEL_KIND_COUNT; k++) {
-        SelKind kind = (SelKind)k;
-        if (kind == SEL_WALL) continue;
-        int cap = sel_cap(kind);
-        for (int i = 0; i < cap; i++) {
-            if (!sel_has(&e->selection, kind, i)) continue;
-            if (e->selection.primary.kind == kind && e->selection.primary.index == i) continue;
-            draw_selection_object(e, kind, i, false);
-        }
-    }
-    SelRef primary = e->selection.primary;
-    if (primary.kind != SEL_WALL && sel_has(&e->selection, primary.kind, primary.index)) {
-        draw_selection_object(e, primary.kind, primary.index, true);
-    }
-}
-
-static void draw_chain_preview(Editor* e, ImVec2 mouse) {
-    ImDrawList* dl = igGetWindowDrawList();
-    Gesture* g = &e->gesture;
-    if (g->point_count <= 0) return;
-    Vec2 cursor = screen_to_world(e, mouse);
-    Vec2 last_world = g->pts[g->point_count - 1];
-    Vec2 first_world = g->pts[0];
-    Vec2 next = draw_snap_line_point(e, last_world, cursor);
-    ImVec2 last = world_to_screen(e, last_world);
-    ImVec2 first = world_to_screen(e, first_world);
-    bool near = screen_dist(mouse, first) <= CLOSE_TOL_PX && g->point_count >= 3;
-    bool aligned = fabsf(last_world.x - first_world.x) <= 0.001f ||
-                   fabsf(last_world.y - first_world.y) <= 0.001f;
-    if (near && !aligned && g->point_count >= 2) {
-        Vec2 prev = g->pts[g->point_count - 2];
-        bool last_horizontal = fabsf(last_world.y - prev.y) <= 0.001f;
-        Vec2 corner = last_horizontal ? v2(last_world.x, first_world.y)
-                                      : v2(first_world.x, last_world.y);
-        ImVec2 c = world_to_screen(e, corner);
-        draw_dashed_line(dl, last, c, col32a(ACCENT_COL, 190), 1.5f, 6.0f, 4.0f);
-        draw_dashed_line(dl, c, first, col32a(ACCENT_COL, 190), 1.5f, 6.0f, 4.0f);
-    } else {
-        ImVec2 np = world_to_screen(e, next);
-        draw_dashed_line(dl, last, np, col32a(ACCENT_COL, 190), 1.5f, 6.0f, 4.0f);
-    }
-
-    for (int i = 0; i < g->point_count; i++) {
-        ImVec2 p = world_to_screen(e, g->pts[i]);
-        ImDrawList_AddCircleFilled(dl, p, 2.6f, col32(ACCENT_COL), 10);
-    }
-    ImDrawList_AddCircleEx(dl, first, near ? 9.0f : 6.0f,
-                           near ? col32(ACCENT_COL) : col32a(ACCENT_COL, 150),
-                           16, near ? 2.5f : 1.5f, 0);
-    if (near) {
-        ImDrawList_AddTextImFontPtrEx(dl, igGetFont(), 11.0f,
-                                      (ImVec2){ first.x + 12.0f, first.y - 7.0f },
-                                      col32(ACCENT_COL), "close", NULL, 0.0f, NULL);
-    }
-}
-
 static void draw_status_strip(Editor* e) {
     ImDrawList* dl = igGetWindowDrawList();
     float y0 = e->canvas.max.y - STATUS_H;
@@ -5302,27 +4364,6 @@ static void finish_move(Editor* e) {
 /* Nearest edge of a box within the screen-pixel grab tolerance, or
    STAIR_EDGE_NONE. Corners answer with whichever edge the press is closest to.
    Stairs and flights share the rule. */
-static int rect_edge_at(const Editor* e, Rect r, ImVec2 mouse) {
-    ImVec2 a = world_to_screen(e, r.min);
-    ImVec2 b = world_to_screen(e, r.max);
-    float tol = HIT_TOL_PX;
-    int best = STAIR_EDGE_NONE;
-    float best_dist = tol + 0.001f;
-    if (mouse.y >= a.y - tol && mouse.y <= b.y + tol) {
-        float d = fabsf(mouse.x - a.x);
-        if (d <= tol && d < best_dist) { best = STAIR_EDGE_LEFT; best_dist = d; }
-        d = fabsf(mouse.x - b.x);
-        if (d <= tol && d < best_dist) { best = STAIR_EDGE_RIGHT; best_dist = d; }
-    }
-    if (mouse.x >= a.x - tol && mouse.x <= b.x + tol) {
-        float d = fabsf(mouse.y - a.y);
-        if (d <= tol && d < best_dist) { best = STAIR_EDGE_TOP; best_dist = d; }
-        d = fabsf(mouse.y - b.y);
-        if (d <= tol && d < best_dist) { best = STAIR_EDGE_BOTTOM; best_dist = d; }
-    }
-    return best;
-}
-
 /* Nearest resizable edge of any flight or landing in a stairwell. Writes the
    component kind (0 flight, 1 landing), its index, and the edge. */
 /* The edge under the press moves; the opposite edge is pinned for the whole
@@ -6260,13 +5301,6 @@ static bool build_preset_from_rect(const Editor* e, Rect r, Stairwell* out) {
         e->stair_max_alpha, out);
 }
 
-static bool build_draft_stairwell(const Editor* e, const StairChainDraft* d,
-                                  Stairwell* out) {
-    return stairwell_build_chain(d->rects, d->dirs, d->steps, d->count,
-                                 d->low_floor, d->high_floor, e->stair_fade,
-                                 e->stair_min_alpha, e->stair_max_alpha, out);
-}
-
 static void commit_stairwell(Editor* e, const Stairwell* sw, int owner_floor,
                              const char* message) {
     Level* owner = level_for_floor(e, owner_floor);
@@ -6342,23 +5376,6 @@ static void finish_stairs_drag(Editor* e, bool have_pointer) {
                d->count, d->count == 1 ? "" : "s");
 }
 
-static void finish_stair_draft(Editor* e) {
-    StairChainDraft* d = &e->stair_draft;
-    if (!d->active || d->count <= 0) {
-        set_status(e, true, "Draw at least one flight first");
-        return;
-    }
-    Stairwell sw;
-    if (!build_draft_stairwell(e, d, &sw)) {
-        set_status(e, true,
-                   "Those flights do not make a valid stairwell; adjust them");
-        return;
-    }
-    int owner = d->low_floor;
-    cancel_stair_draft(e);
-    commit_stairwell(e, &sw, owner, "Stairwell added");
-}
-
 static void update_shape_drag(Editor* e, bool have_pointer) {
     Gesture* g = &e->gesture;
     if (g->kind != GESTURE_RECT_DRAW && g->kind != GESTURE_STAIRWELL_DRAW) {
@@ -6372,57 +5389,6 @@ static void update_shape_drag(Editor* e, bool have_pointer) {
     }
     if (g->kind == GESTURE_STAIRWELL_DRAW) finish_stairs_drag(e, have_pointer);
     else finish_rect_drag(e, have_pointer);
-}
-
-static void draw_shape_preview(const Editor* e) {
-    const Gesture* g = &e->gesture;
-    if (g->kind != GESTURE_RECT_DRAW && g->kind != GESTURE_STAIRWELL_DRAW &&
-        !(e->stair_draft.active && e->tool == TOOL_STAIRS &&
-          !e->play_mode)) {
-        return;
-    }
-    ImDrawList* dl = igGetWindowDrawList();
-    if (g->kind == GESTURE_RECT_DRAW) {
-        Rect r = rect_from_points(g->press_world, g->cur_world);
-        ImDrawList_AddRectEx(dl, world_to_screen(e, r.min),
-                             world_to_screen(e, r.max), col32(ACCENT_COL),
-                             0.0f, 1.0f, 0);
-        return;
-    }
-    if (e->stair_draft.active) {
-        Stairwell preview;
-        if (build_draft_stairwell(e, &e->stair_draft, &preview)) {
-            draw_stairwell(e, &preview, 0.9f, false, true);
-        }
-    }
-    if (g->kind == GESTURE_STAIRWELL_DRAW) {
-        Rect r = rect_from_points(g->press_world, g->cur_world);
-        ImDrawList_AddRectEx(dl, world_to_screen(e, r.min),
-                             world_to_screen(e, r.max),
-                             col32a(ACCENT_COL, 220), 0.0f, 1.2f, 0);
-        Stairwell ghost;
-        if (e->stair_chain_mode) {
-            StairChainDraft temp = e->stair_draft;
-            if (!temp.active) {
-                temp.active = true;
-                temp.low_floor = stair_tool_low_floor(e);
-                temp.high_floor = stair_tool_high_floor(e);
-                temp.count = 0;
-            }
-            if (temp.count < STAIRWELL_MAX_FLIGHTS) {
-                Vec2 delta = v2_sub(g->cur_world, g->press_world);
-                temp.rects[temp.count] = r;
-                temp.dirs[temp.count] = stair_dir_from_drag(delta);
-                temp.steps[temp.count] = e->stair_well_steps;
-                temp.count++;
-                if (build_draft_stairwell(e, &temp, &ghost)) {
-                    draw_stairwell(e, &ghost, 0.55f, false, true);
-                }
-            }
-        } else if (build_preset_from_rect(e, r, &ghost)) {
-            draw_stairwell(e, &ghost, 0.75f, false, true);
-        }
-    }
 }
 
 /* Nearest wall endpoint to the pointer within the grab radius. Coincident
@@ -7353,431 +6319,9 @@ static void draw_left_panel(Editor* e) {
     igEnd();
 }
 
-static void object_delete_button(Editor* e) {
-    igPushStyleColorImVec4(ImGuiCol_Button, v4c(0x4a2028, 1.0f));
-    igPushStyleColorImVec4(ImGuiCol_ButtonHovered, v4c(0x5c2832, 1.0f));
-    igPushStyleColorImVec4(ImGuiCol_ButtonActive, v4c(0x6d303b, 1.0f));
-    igPopStyleColorEx(3);
-}
-
-static void inspector_edge(Editor* e, int idx) {
-    if (idx < 0 || idx >= e->level.wall_count) return;
-    const Wall* wall = &e->level.walls[idx];
-    Shape* shape = level_shape_by_id(&e->level, wall->shape);
-    if (!shape) return;
-    int indices[LEVEL_MAX_WALLS];
-    int walls = level_shape_wall_indices(&e->level, shape->id, indices,
-                                         LEVEL_MAX_WALLS);
-    int edge = 0;
-    for (int i = 0; i < walls; i++) {
-        if (indices[i] == idx) {
-            edge = i + 1;
-            break;
-        }
-    }
-    heading("Wall shape");
-    igText("Shape %u", (unsigned)shape->id);
-    igText("%s", shape->closed ? "Closed" : "Open");
-    igText("Walls %d", walls);
-    igText("Edge %d of %d", edge, walls);
-    igDummy((ImVec2){ 0.0f, 4.0f });
-    object_delete_button(e);
-}
-
-static void inspector_door(Editor* e, int idx) {
-    Door* d = &e->level.doors[idx];
-    const Wall* w = level_wall_by_id_const(&e->level, d->wall);
-    if (!w) return;
-    float len = wall_length(w);
-    heading("Door");
-    igText("Door %d of %d", idx + 1, e->level.door_count);
-    igText("Wall id %u", (unsigned)d->wall);
-
-    float half = d->width / (2.0f * fmaxf(len, 0.0001f));
-    float lo = half;
-    float hi = 1.0f - half;
-    if (hi < lo) { lo = hi = 0.5f; }
-    float t = d->t;
-    igSetNextItemWidth(128.0f);
-    if (igSliderFloatEx("Position", &t, lo, hi, "%.3f", 0)) {
-        level_set_door_span(&e->level, idx, t, d->width);
-    }
-    if (igIsItemDeactivatedAfterEdit()) commit(e, "Door position changed");
-
-    float width = d->width;
-    float wmax = fmaxf(len, DOOR_MIN_WIDTH);
-    igSetNextItemWidth(128.0f);
-    if (igSliderFloatEx("Width", &width, DOOR_MIN_WIDTH, wmax, "%.1f", 0)) {
-        level_set_door_span(&e->level, idx, d->t, width);
-    }
-    if (igIsItemDeactivatedAfterEdit()) commit(e, "Door width changed");
-    igText("Thickness %.0f", DOOR_THICKNESS);
-    object_delete_button(e);
-}
-
-static void inspector_label(Editor* e, int idx) {
-    Label* label = &e->level.labels[idx];
-    heading("Label");
-    igText("Label %d of %d", idx + 1, e->level.label_count);
-    if (!e->label_buf_ready) {
-        snprintf(e->label_buf, sizeof e->label_buf, "%s", label->text);
-        e->label_buf_ready = true;
-    }
-    if (e->focus_label_input) {
-        igSetKeyboardFocusHere();
-    }
-    ImGuiInputTextFlags flags = ImGuiInputTextFlags_EnterReturnsTrue;
-    if (e->focus_label_input) flags |= ImGuiInputTextFlags_AutoSelectAll;
-    igSetNextItemWidth(-FLT_MIN);
-    bool enter = igInputText("Text", e->label_buf, sizeof e->label_buf, flags);
-    bool deactivated = igIsItemDeactivatedAfterEdit();
-    if (enter || deactivated) {
-        level_set_label_text(&e->level, idx, e->label_buf);
-        commit(e, "Label text changed");
-    }
-    e->focus_label_input = false;
-
-    float size = label->size;
-    igSetNextItemWidth(128.0f);
-    if (igSliderFloatEx("Size", &size, 8.0f, 48.0f, "%.0f", 0)) {
-        level_set_label_size(&e->level, idx, size);
-    }
-    if (igIsItemDeactivatedAfterEdit()) commit(e, "Label size changed");
-    igText("Position %.1f, %.1f", label->pos.x, label->pos.y);
-    object_delete_button(e);
-}
-
-static void inspector_stairs(Editor* e, int idx) {
-    Stairs* s = &e->level.stairs[idx];
-    heading("Stairs");
-    igText("Stairs %d of %d", idx + 1, e->level.stairs_count);
-    igTextDisabled("Direction");
-    float dir_half = (igGetContentRegionAvail().x - 6.0f) * 0.5f;
-    if (dir_button("Horizontal", s->dir == STAIRS_H, dir_half)) {
-        level_set_stairs(&e->level, idx, STAIRS_H, s->steps);
-        commit(e, "Stairs direction changed");
-    }
-    igSameLineEx(0.0f, 6.0f);
-    if (dir_button("Vertical", s->dir == STAIRS_V, dir_half)) {
-        level_set_stairs(&e->level, idx, STAIRS_V, s->steps);
-        commit(e, "Stairs direction changed");
-    }
-    int steps = s->steps;
-    igSetNextItemWidth(128.0f);
-    if (igSliderInt("Steps##inspector", &steps, STAIR_MIN_STEPS, STAIR_MAX_STEPS)) {
-        level_set_stairs(&e->level, idx, s->dir, steps);
-    }
-    if (igIsItemDeactivatedAfterEdit()) commit(e, "Stairs step count changed");
-    bool flip = s->bottom;
-    if (igCheckbox("Flip##inspector", &flip)) {
-        s->bottom = flip;
-        commit(e, "Stairs flip changed");
-    }
-    int fade = (int)s->fade;
-    igSetNextItemWidth(128.0f);
-    if (igCombo("Falloff##inspector", &fade, "Linear\0Ease in\0Ease out\0Smooth\0")) {
-        level_set_stairs_fade(&e->level, idx, (StairFade)fade, s->min_alpha,
-                              s->max_alpha);
-        commit(e, "Stairs falloff changed");
-    }
-    float min_alpha = s->min_alpha;
-    igSetNextItemWidth(128.0f);
-    if (igSliderFloatEx("Min opacity", &min_alpha, 0.0f, 1.0f, "%.2f", 0)) {
-        level_set_stairs_fade(&e->level, idx, s->fade, min_alpha, s->max_alpha);
-    }
-    if (igIsItemDeactivatedAfterEdit()) commit(e, "Stairs opacity changed");
-    float max_alpha = s->max_alpha;
-    igSetNextItemWidth(128.0f);
-    if (igSliderFloatEx("Max opacity", &max_alpha, 0.0f, 1.0f, "%.2f", 0)) {
-        level_set_stairs_fade(&e->level, idx, s->fade, s->min_alpha, max_alpha);
-    }
-    if (igIsItemDeactivatedAfterEdit()) commit(e, "Stairs opacity changed");
-    igText("Width   %.1f", s->width);
-    igText("Length  %.1f", s->length);
-    igText("Position %.1f, %.1f", s->pos.x, s->pos.y);
-    object_delete_button(e);
-}
-
 /* Builds a NUL-separated floor combo list for the inspector and tool panel. */
-static void floor_combo_items(char* out, size_t cap, int floor_count) {
-    size_t off = 0;
-    if (cap == 0) return;
-    out[0] = '\0';
-    for (int i = 0; i < floor_count && i < FLOOR_MAX && off + 4 < cap; i++) {
-        int n = snprintf(out + off, cap - off, "%s", FLOOR_LABELS[i]);
-        if (n < 0) break;
-        off += (size_t)n + 1;
-    }
-    if (off < cap) out[off] = '\0';
-}
-
 /* Moves a stairwell to another floor pair, rescaling its elevations and its
    owning Level. */
-static void stairwell_change_floors(Editor* e, int ref, int new_low,
-                                    int new_high) {
-    int owner_floor = sw_ref_floor(ref);
-    int idx = sw_ref_index(ref);
-    Level* owner = level_for_floor(e, owner_floor);
-    if (!owner || idx < 0 || idx >= owner->stairwell_count) return;
-    if (new_low < 0) new_low = 0;
-    if (new_low > e->floor_count - 2) new_low = e->floor_count - 2;
-    if (new_high <= new_low) new_high = new_low + 1;
-    if (new_high > e->floor_count - 1) new_high = e->floor_count - 1;
-    Stairwell next = owner->stairwells[idx];
-    int old_low = next.low_floor;
-    int old_high = next.high_floor;
-    if (new_low == old_low && new_high == old_high) return;
-    float old_span = (float)(old_high - old_low);
-    float new_span = (float)(new_high - new_low);
-    for (int k = 0; k < next.flight_count; k++) {
-        float fl = old_span > 0.0f
-                       ? (next.flights[k].z_low - (float)old_low) / old_span
-                       : 0.0f;
-        float fh = old_span > 0.0f
-                       ? (next.flights[k].z_high - (float)old_low) / old_span
-                       : 0.0f;
-        next.flights[k].z_low = (float)new_low + fl * new_span;
-        next.flights[k].z_high = (float)new_low + fh * new_span;
-    }
-    for (int k = 0; k < next.landing_count; k++) {
-        float f = old_span > 0.0f
-                      ? (next.landings[k].z - (float)old_low) / old_span
-                      : 0.0f;
-        next.landings[k].z = (float)new_low + f * new_span;
-    }
-    next.low_floor = new_low;
-    next.high_floor = new_high;
-    if (!level_stairwell_valid(&next)) {
-        set_status(e, true, "That floor pair would break the stairwell");
-        return;
-    }
-    Level* dest = level_for_floor(e, new_low);
-    if (!dest) {
-        set_status(e, true, "Floor %s has no level file", FLOOR_LABELS[new_low]);
-        return;
-    }
-    invalidate_stairwell_range(e, old_low, old_high);
-    invalidate_stairwell_range(e, new_low, new_high);
-    if (new_low == owner_floor) {
-        level_set_stairwell(owner, idx, &next);
-        commit_floor(e, owner_floor, "Stairwell floors changed");
-        return;
-    }
-    /* Add before delete: a full destination floor must not destroy the
-       record. */
-    int nidx = level_add_stairwell(dest, &next);
-    if (nidx < 0) {
-        set_status(e, true, "Destination floor has too many stairwells");
-        return;
-    }
-    dest->stairwells[nidx].locked = next.locked;
-    level_delete_stairwell(owner, idx);
-    int old_ref = sw_ref(owner_floor, idx);
-    int new_ref = sw_ref(new_low, nidx);
-    if (e->player_sw_ref == old_ref) e->player_sw_ref = new_ref;
-    sel_remove(e, SEL_STAIRWELL, old_ref);
-    sel_only(e, SEL_STAIRWELL, new_ref);
-    commit_floor(e, owner_floor, NULL);
-    commit_floor(e, new_low, "Stairwell moved");
-}
-
-static void inspector_stairwell(Editor* e, int ref) {
-    int owner_floor = sw_ref_floor(ref);
-    int idx = sw_ref_index(ref);
-    Level* owner = level_for_floor(e, owner_floor);
-    if (!owner || idx < 0 || idx >= owner->stairwell_count) return;
-    Stairwell sw = owner->stairwells[idx];
-    static int flight_sel = 0;
-    static int landing_sel = 0;
-    heading("Stairwell");
-    igText("%s <-> %s", FLOOR_LABELS[sw.low_floor],
-           FLOOR_LABELS[sw.high_floor]);
-    igTextDisabled("Stored on %s", FLOOR_LABELS[sw.low_floor]);
-    static const char* preset_names[4] = { "Straight", "L-Turn",
-                                           "U-Switchback", "Custom" };
-    igText("Layout %s", preset_names[(int)sw.preset]);
-
-    char items[64];
-    floor_combo_items(items, sizeof items, e->floor_count);
-    int from = sw.low_floor;
-    int to = sw.high_floor;
-    igSetNextItemWidth(86.0f);
-    if (igCombo("From##sw", &from, items)) {
-        stairwell_change_floors(e, ref, from, sw.high_floor);
-        return;
-    }
-    igSameLineEx(0.0f, 6.0f);
-    igSetNextItemWidth(86.0f);
-    if (igCombo("To##sw", &to, items)) {
-        stairwell_change_floors(e, ref, sw.low_floor, to);
-        return;
-    }
-
-    float half = (igGetContentRegionAvail().x - 6.0f) * 0.5f;
-    if (dir_button("Flip Climb", false, half)) {
-        Stairwell next = sw;
-        stairwell_flip_direction(&next);
-        if (level_set_stairwell(owner, idx, &next)) {
-            commit_floor(e, owner_floor, "Stairwell climb flipped");
-            return;
-        }
-        set_status(e, true, "Could not flip the stairwell");
-    }
-    igSameLineEx(0.0f, 6.0f);
-    if (dir_button("Mirror Turn", false, half)) {
-        Stairwell next = sw;
-        stairwell_mirror_turn(&next);
-        if (level_set_stairwell(owner, idx, &next)) {
-            commit_floor(e, owner_floor, "Stairwell turn mirrored");
-            return;
-        }
-        set_status(e, true, "Could not mirror the stairwell");
-    }
-
-    if (flight_sel >= sw.flight_count) flight_sel = 0;
-    if (flight_sel < 0) flight_sel = 0;
-    igTextDisabled("Flights");
-    for (int k = 0; k < sw.flight_count; k++) {
-        char label[12];
-        snprintf(label, sizeof label, "F%d", k + 1);
-        if (k > 0) igSameLineEx(0.0f, 4.0f);
-        if (dir_button(label, flight_sel == k, 38.0f)) flight_sel = k;
-    }
-    StairwellFlight* fl = &sw.flights[flight_sel];
-    int dir = (int)fl->dir;
-    igSetNextItemWidth(104.0f);
-    if (igCombo("Direction##swf", &dir, "North\0East\0South\0West\0")) {
-        Stairwell next = sw;
-        next.flights[flight_sel].dir = (StairClimbDir)dir;
-        if (level_set_stairwell(owner, idx, &next)) {
-            commit_floor(e, owner_floor, "Flight direction changed");
-            return;
-        }
-        set_status(e, true, "That direction does not fit the volume");
-    }
-    int steps = fl->steps;
-    igSetNextItemWidth(128.0f);
-    if (igSliderInt("Steps##swf", &steps, STAIR_MIN_STEPS, STAIR_MAX_STEPS)) {
-        Stairwell next = sw;
-        next.flights[flight_sel].steps = steps;
-        if (level_set_stairwell(owner, idx, &next)) sw = next;
-    }
-    if (igIsItemDeactivatedAfterEdit()) {
-        commit_floor(e, owner_floor, "Flight steps changed");
-    }
-    igText("z %.2f -> %.2f", sw.flights[flight_sel].z_low,
-           sw.flights[flight_sel].z_high);
-
-    if (sw.landing_count > 0) {
-        if (landing_sel >= sw.landing_count) landing_sel = 0;
-        igTextDisabled("Landings");
-        for (int k = 0; k < sw.landing_count; k++) {
-            char label[12];
-            snprintf(label, sizeof label, "L%d", k + 1);
-            if (k > 0) igSameLineEx(0.0f, 4.0f);
-            if (dir_button(label, landing_sel == k, 38.0f)) landing_sel = k;
-        }
-        float span = (float)(sw.high_floor - sw.low_floor);
-        if (span <= 0.0f) span = 1.0f;
-        float lo = (landing_sel > 0 ? sw.landings[landing_sel - 1].z
-                                    : (float)sw.low_floor) +
-                   0.05f;
-        float hi = (landing_sel + 1 < sw.landing_count
-                        ? sw.landings[landing_sel + 1].z
-                        : (float)sw.high_floor) -
-                   0.05f;
-        if (hi < lo) hi = lo;
-        float rel_lo = clampf((lo - (float)sw.low_floor) / span, 0.0f, 1.0f);
-        float rel_hi = clampf((hi - (float)sw.low_floor) / span, 0.0f, 1.0f);
-        if (rel_hi < rel_lo) rel_hi = rel_lo;
-        float rel = (sw.landings[landing_sel].z - (float)sw.low_floor) / span;
-        rel = clampf(rel, rel_lo, rel_hi);
-        igSetNextItemWidth(128.0f);
-        if (igSliderFloatEx("Elevation", &rel, rel_lo, rel_hi, "%.2f", 0)) {
-            Stairwell next = sw;
-            float z = (float)next.low_floor + rel * span;
-            next.landings[landing_sel].z = z;
-            if (landing_sel < next.flight_count) {
-                next.flights[landing_sel].z_high = z;
-            }
-            if (landing_sel + 1 < next.flight_count) {
-                next.flights[landing_sel + 1].z_low = z;
-            }
-            if (level_set_stairwell(owner, idx, &next)) sw = next;
-        }
-        if (igIsItemDeactivatedAfterEdit()) {
-            commit_floor(e, owner_floor, "Landing elevation changed");
-        }
-        char level_label[16];
-        snprintf(level_label, sizeof level_label, "%.1fF",
-                 sw.landings[landing_sel].z + 1.0f);
-        igText("At %s", level_label);
-    }
-
-    int fade = (int)sw.fade;
-    igSetNextItemWidth(128.0f);
-    if (igCombo("Falloff##sw", &fade, "Linear\0Ease in\0Ease out\0Smooth\0")) {
-        Stairwell next = sw;
-        next.fade = (StairFade)fade;
-        if (level_set_stairwell(owner, idx, &next)) {
-            commit_floor(e, owner_floor, "Stairwell falloff changed");
-        }
-    }
-    float min_alpha = sw.min_alpha;
-    igSetNextItemWidth(128.0f);
-    if (igSliderFloatEx("Min opacity##sw", &min_alpha, 0.0f, 1.0f, "%.2f", 0)) {
-        Stairwell next = sw;
-        next.min_alpha = min_alpha;
-        if (next.min_alpha > next.max_alpha) next.max_alpha = next.min_alpha;
-        if (level_set_stairwell(owner, idx, &next)) sw = next;
-    }
-    if (igIsItemDeactivatedAfterEdit()) {
-        commit_floor(e, owner_floor, "Stairwell opacity changed");
-    }
-    float max_alpha = sw.max_alpha;
-    igSetNextItemWidth(128.0f);
-    if (igSliderFloatEx("Max opacity##sw", &max_alpha, 0.0f, 1.0f, "%.2f", 0)) {
-        Stairwell next = sw;
-        next.max_alpha = max_alpha;
-        if (next.max_alpha < next.min_alpha) next.min_alpha = next.max_alpha;
-        if (level_set_stairwell(owner, idx, &next)) sw = next;
-    }
-    if (igIsItemDeactivatedAfterEdit()) {
-        commit_floor(e, owner_floor, "Stairwell opacity changed");
-    }
-
-    int other_floor = e->floor_index == sw.low_floor ? sw.high_floor
-                                                     : sw.low_floor;
-    if (other_floor < 0 || other_floor >= e->floor_count) other_floor = sw.low_floor;
-    char sw_btn[48];
-    snprintf(sw_btn, sizeof sw_btn, "Switch to %s", FLOOR_LABELS[other_floor]);
-    if (igButtonEx(sw_btn, (ImVec2){ -FLT_MIN, 24.0f })) {
-        if (other_floor != e->floor_index && enter_floor(e, other_floor)) {
-            sel_only(e, SEL_STAIRWELL, ref);
-        }
-    }
-    small_note("Drag any flight or landing edge to resize. Flip reverses the climb; Mirror swaps the turn side.");
-    object_delete_button(e);
-}
-
-static void inspector_many(Editor* e) {
-    Selection* s = &e->selection;
-    heading("Selection");
-    igText("%d objects selected", sel_count(s));
-    igDummy((ImVec2){ 0.0f, 4.0f });
-    if (sel_count_kind(s, SEL_WALL)) igText("Edges   %d", sel_count_kind(s, SEL_WALL));
-    if (sel_count_kind(s, SEL_DOOR)) igText("Doors   %d", sel_count_kind(s, SEL_DOOR));
-    if (sel_count_kind(s, SEL_LABEL)) igText("Labels  %d", sel_count_kind(s, SEL_LABEL));
-    if (sel_count_kind(s, SEL_STAIRS)) igText("Stairs  %d", sel_count_kind(s, SEL_STAIRS));
-    if (sel_count_kind(s, SEL_STAIRWELL)) {
-        igText("Stairs  %d", sel_count_kind(s, SEL_STAIRWELL));
-    }
-    igDummy((ImVec2){ 0.0f, 6.0f });
-    small_note("Walls and doors move with the group. Drag an edge to reshape the selected edges.");
-    igDummy((ImVec2){ 0.0f, 6.0f });
-    object_delete_button(e);
-}
-
 static void draw_inspector(Editor* e) {
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                              ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
@@ -7790,125 +6334,93 @@ static void draw_inspector(Editor* e) {
     igBegin("##inspector", NULL, flags);
     igPopStyleColorEx(1);
 
-    sel_prune(e);
-    bool have_selection = sel_count(&e->selection) > 0;
-    bool any_locked = have_selection && selection_has_locked(e);
-    if (have_selection) {
-        bool locked = selection_all_locked(e);
-        if (igCheckbox("Lock selection", &locked)) {
-            set_selection_locked(e, locked);
-            set_status(e, false, locked ? "Selection locked"
-                                        : "Selection unlocked");
-        }
+    heading("Inspector");
+    int room = -1;
+    int door = -1;
+    if (!e->play_mode && e->cursor_valid) {
+        room = level_room_at(&e->level, e->cursor_world);
+        if (room < 0) door = nearest_door(e, e->cursor_world);
     }
-    if (any_locked) {
-        small_note("Locked objects stay put while you select and edit others. Press L or the checkbox to unlock the selected objects.");
-    }
-    igBeginDisabled(any_locked);
-    SelRef single;
-    if (sel_single(&e->selection, &single)) {
-        switch (single.kind) {
-            case SEL_WALL: inspector_edge(e, single.index); break;
-            case SEL_DOOR: inspector_door(e, single.index); break;
-            case SEL_LABEL: inspector_label(e, single.index); break;
-            case SEL_STAIRS: inspector_stairs(e, single.index); break;
-            case SEL_STAIRWELL: inspector_stairwell(e, single.index); break;
-            case SEL_NONE:
-            default: break;
+    if (room >= 0) {
+        const RoomRegion* rr = &e->level.rooms[room];
+        igText("%s", rr->name);
+        igTextDisabled("Room color: %s",
+                       rr->color == ROOM_COLOR_RED ? "Red"
+                       : rr->color == ROOM_COLOR_BLUE ? "Blue"
+                                                      : "Default");
+        if (igButtonEx("Black##hr", (ImVec2){ 62.0f, 22.0f })) {
+            level_set_room_color(&e->level, room, ROOM_COLOR_NONE);
+            commit(e, "Room color set");
         }
-    } else if (sel_count(&e->selection) > 1) {
-        inspector_many(e);
+        igSameLineEx(0.0f, 4.0f);
+        if (igButtonEx("Red##hr", (ImVec2){ 52.0f, 22.0f })) {
+            level_set_room_color(&e->level, room, ROOM_COLOR_RED);
+            commit(e, "Room color set");
+        }
+        igSameLineEx(0.0f, 4.0f);
+        if (igButtonEx("Blue##hr", (ImVec2){ 52.0f, 22.0f })) {
+            level_set_room_color(&e->level, room, ROOM_COLOR_BLUE);
+            commit(e, "Room color set");
+        }
+    } else if (door >= 0) {
+        igText("Door %d", door + 1);
+        igTextDisabled("Color: %s",
+                       e->level.doors[door].color == DOOR_COLOR_BLUE
+                           ? "Blue"
+                       : e->level.doors[door].color == DOOR_COLOR_RED
+                           ? "Red"
+                           : "White");
+        if (igButtonEx("White##hd", (ImVec2){ 60.0f, 22.0f })) {
+            level_set_door_color(&e->level, door, DOOR_COLOR_WHITE);
+            commit(e, "Door color set");
+        }
+        igSameLineEx(0.0f, 4.0f);
+        if (igButtonEx("Blue##hd", (ImVec2){ 52.0f, 22.0f })) {
+            level_set_door_color(&e->level, door, DOOR_COLOR_BLUE);
+            commit(e, "Door color set");
+        }
+        igSameLineEx(0.0f, 4.0f);
+        if (igButtonEx("Red##hd", (ImVec2){ 52.0f, 22.0f })) {
+            level_set_door_color(&e->level, door, DOOR_COLOR_RED);
+            commit(e, "Door color set");
+        }
     } else {
-        heading("Inspector");
-        int room = -1;
-        int door = -1;
-        if (!e->play_mode && e->cursor_valid) {
-            room = level_room_at(&e->level, e->cursor_world);
-            if (room < 0) door = nearest_door(e, e->cursor_world);
-        }
-        if (room >= 0) {
-            const RoomRegion* rr = &e->level.rooms[room];
-            igText("%s", rr->name);
-            igTextDisabled("Room color: %s",
-                           rr->color == ROOM_COLOR_RED ? "Red"
-                           : rr->color == ROOM_COLOR_BLUE ? "Blue"
-                                                          : "Default");
-            if (igButtonEx("Black##hr", (ImVec2){ 62.0f, 22.0f })) {
-                level_set_room_color(&e->level, room, ROOM_COLOR_NONE);
-                commit(e, "Room color set");
-            }
-            igSameLineEx(0.0f, 4.0f);
-            if (igButtonEx("Red##hr", (ImVec2){ 52.0f, 22.0f })) {
-                level_set_room_color(&e->level, room, ROOM_COLOR_RED);
-                commit(e, "Room color set");
-            }
-            igSameLineEx(0.0f, 4.0f);
-            if (igButtonEx("Blue##hr", (ImVec2){ 52.0f, 22.0f })) {
-                level_set_room_color(&e->level, room, ROOM_COLOR_BLUE);
-                commit(e, "Room color set");
-            }
-        } else if (door >= 0) {
-            igText("Door %d", door + 1);
-            igTextDisabled("Color: %s",
-                           e->level.doors[door].color == DOOR_COLOR_BLUE
-                               ? "Blue"
-                           : e->level.doors[door].color == DOOR_COLOR_RED
-                               ? "Red"
-                               : "White");
-            if (igButtonEx("White##hd", (ImVec2){ 60.0f, 22.0f })) {
-                level_set_door_color(&e->level, door, DOOR_COLOR_WHITE);
-                commit(e, "Door color set");
-            }
-            igSameLineEx(0.0f, 4.0f);
-            if (igButtonEx("Blue##hd", (ImVec2){ 52.0f, 22.0f })) {
-                level_set_door_color(&e->level, door, DOOR_COLOR_BLUE);
-                commit(e, "Door color set");
-            }
-            igSameLineEx(0.0f, 4.0f);
-            if (igButtonEx("Red##hd", (ImVec2){ 52.0f, 22.0f })) {
-                level_set_door_color(&e->level, door, DOOR_COLOR_RED);
-                commit(e, "Door color set");
-            }
-        } else {
-            igTextDisabled("Hover a room or door");
-        }
-        igDummy((ImVec2){ 0.0f, 4.0f });
-        heading("Floor summary");
-        int red = 0, blue = 0, plain = 0;
-        for (int i = 0; i < e->level.room_count; i++) {
-            if (e->level.rooms[i].color == ROOM_COLOR_RED) red++;
-            else if (e->level.rooms[i].color == ROOM_COLOR_BLUE) blue++;
-            else plain++;
-        }
-        int dw = 0, db = 0, dr = 0;
-        for (int i = 0; i < e->level.door_count; i++) {
-            if (e->level.doors[i].hidden) continue;
-            if (e->level.doors[i].color == DOOR_COLOR_BLUE) db++;
-            else if (e->level.doors[i].color == DOOR_COLOR_RED) dr++;
-            else dw++;
-        }
-        int vis = 0, total = 0;
-        level_vis_counts(&e->level, &vis, &total);
-        igText("Rooms  R%d B%d D%d", red, blue, plain);
-        igText("Doors  W%d B%d R%d", dw, db, dr);
-        igText("Cells  %d/%d (%.0f%%)", vis, total,
-               total > 0 ? 100.0f * (float)vis / (float)total : 0.0f);
-        igDummy((ImVec2){ 0.0f, 4.0f });
-        heading("Controls");
-        igPushFontFloat(igGetFont(), 12.0f);
-        igTextDisabled("1 Room Color  2 Door Color  3 Visibility");
-        igTextDisabled("P play   Space pause   C center player");
-        igTextDisabled("F fit   Up/Down floors   Esc cancel");
-        igTextDisabled("Ctrl+Z undo  Ctrl+Shift+Z redo  Ctrl+S save");
-        igTextDisabled("Middle/Space+drag pan   Wheel zoom");
-        igPopFont();
-        igDummy((ImVec2){ 0.0f, 6.0f });
-        igTextDisabled("%s", e->current_path);
+        igTextDisabled("Hover a room or door");
     }
-    igEndDisabled();
+    igDummy((ImVec2){ 0.0f, 4.0f });
+    heading("Floor summary");
+    int red = 0, blue = 0, plain = 0;
+    for (int i = 0; i < e->level.room_count; i++) {
+        if (e->level.rooms[i].color == ROOM_COLOR_RED) red++;
+        else if (e->level.rooms[i].color == ROOM_COLOR_BLUE) blue++;
+        else plain++;
+    }
+    int dw = 0, db = 0, dr = 0;
+    for (int i = 0; i < e->level.door_count; i++) {
+        if (e->level.doors[i].hidden) continue;
+        if (e->level.doors[i].color == DOOR_COLOR_BLUE) db++;
+        else if (e->level.doors[i].color == DOOR_COLOR_RED) dr++;
+        else dw++;
+    }
+    int vis = 0, total = 0;
+    level_vis_counts(&e->level, &vis, &total);
+    igText("Rooms  R%d B%d D%d", red, blue, plain);
+    igText("Doors  W%d B%d R%d", dw, db, dr);
+    igText("Cells  %d/%d (%.0f%%)", vis, total,
+           total > 0 ? 100.0f * (float)vis / (float)total : 0.0f);
+    igDummy((ImVec2){ 0.0f, 4.0f });
+    heading("Controls");
+    igPushFontFloat(igGetFont(), 12.0f);
+    igTextDisabled("1 Room Color  2 Door Color  3 Visibility");
+    igTextDisabled("P play   Space pause   C center player");
+    igTextDisabled("F fit   Up/Down floors   Esc cancel");
+    igTextDisabled("Ctrl+Z undo  Ctrl+Shift+Z redo  Ctrl+S save");
+    igTextDisabled("Middle/Space+drag pan   Wheel zoom");
+    igPopFont();
+    igDummy((ImVec2){ 0.0f, 6.0f });
+    igTextDisabled("%s", e->current_path);
     igEnd();
 }
-
 static int scan_levels(char paths[][512], int max) {
     DIR* dir = opendir("levels");
     if (!dir) return 0;
@@ -8426,7 +6938,6 @@ Editor* editor_create(const char* startup_path) {
     }
     level_init(&e->level);
     level_init(&e->clipboard);
-    e->clipboard_has_content = false;
     e->clipboard_floor = 0;
     e->floor_count = 1;
     e->floor_index = 0;
@@ -8469,7 +6980,6 @@ Editor* editor_create(const char* startup_path) {
     e->snap = true;
     e->snap_objects = true;
     e->show_grid = true;
-    e->marquee_armed = false;
     e->marquee_mode = MARQUEE_FULL;
     e->door_width = 10.0f;
     e->label_size = 10.0f;
