@@ -25,7 +25,23 @@ static struct {
     int count;
     Rect canvas;
     float dpi;
+    sg_shader bg_shader;
+    sg_pipeline bg_pip;
+    sg_image vis_img[3];
+    sg_view vis_view[3];
+    sg_sampler vis_smp;
+    uint32_t vis_hash[3];
+    int vis_cols[3], vis_rows[3];
+    Vec2 vis_origin[3];
+    float vis_cell[3];
+    /* Pending background request. */
+    bool bg_valid;
+    int bg_floor;
+    Vec2 bg_center;
+    float bg_zoom;
+    bool bg_play, bg_preview, bg_grid;
 } mr;
+static float bg_uniforms[16];
 static MapVert map_verts[MAP_MAX_VERTS];
 
 
@@ -39,6 +55,46 @@ static const char* VS =
     " vec2 p=(position-u_canvas.xy)/u_canvas.zw;\n"
     " gl_Position=vec4(p.x*2.0-1.0, 1.0-p.y*2.0, 0.0, 1.0);\n"
     " v_color=color0;\n}\n";
+static const char* BG_VS =
+    "#version 410\n"
+    "out vec2 v_uv;\n"
+    "void main(){\n"
+    " vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n"
+    " v_uv = p;\n"
+    " gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n}\n";
+static const char* BG_FS =
+    "#version 410\n"
+    "in vec2 v_uv;\n"
+    "uniform vec4 u_canvas;\n"
+    "uniform vec4 u_cam;\n"
+    "uniform vec4 u_vis;\n"
+    "uniform vec4 u_flags;\n"
+    "uniform sampler2D u_vis_tex;\n"
+    "out vec4 frag_color;\n"
+    "void main(){\n"
+    " vec2 screen = v_uv * u_canvas.zw;\n"
+    " vec2 world = u_cam.xy + (screen - u_canvas.zw * 0.5) / u_cam.z;\n"
+    " vec3 base = vec3(4.0,5.0,6.0)/255.0;\n"
+    " vec3 col = base;\n"
+    " if (u_flags.x > 0.5) {\n"
+    "   vec2 q = abs(fract(world/18.0 + 0.5) - 0.5) * 18.0;\n"
+    "   float line = 1.0 - smoothstep(0.0, 0.55, min(q.x,q.y));\n"
+    "   col = mix(col, vec3(0.114,0.141,0.169), line * 0.42);\n"
+    " }\n"
+    " vec2 uv = (world - u_vis.xy) / (u_vis.z * vec2(u_flags.z,u_flags.w));\n"
+    " float vis = 1.0;\n"
+    " if (uv.x>=0.0 && uv.y>=0.0 && uv.x<=1.0 && uv.y<=1.0) {\n"
+    "   vis = texture(u_vis_tex, uv).r;\n"
+    " }\n"
+    " if (vis < 0.5) {\n"
+    "   if (u_flags.y > 0.5) { col = base; }\n"
+    "   else {\n"
+    "     col = vec3(0.045,0.05,0.06);\n"
+    "     float h = step(0.5, fract((world.x+world.y)*0.35));\n"
+    "     col = mix(col, vec3(0.10,0.13,0.16), h*0.45);\n"
+    "   }\n"
+    " }\n"
+    " frag_color = vec4(col, 1.0);\n}\n";
 static const char* FS =
     "#version 410\n"
     "in vec4 v_color;\n"
@@ -93,6 +149,53 @@ static void m_init(void) {
     bd.usage.write_transient = true;
     bd.usage.copy_src = true;
     mr.staging = sg_make_buffer(&bd);
+    memset(&bd, 0, sizeof bd);
+    bd.size = (size_t)MAP_MAX_VERTS * sizeof(MapVert);
+    bd.usage.staging_buffer = true;
+    bd.usage.write_transient = true;
+    bd.usage.copy_src = true;
+    mr.staging = sg_make_buffer(&bd);
+
+    sg_shader_desc bsd;
+    memset(&bsd, 0, sizeof bsd);
+    bsd.vertex_func.source = BG_VS;
+    bsd.vertex_func.entry = "main";
+    bsd.fragment_func.source = BG_FS;
+    bsd.fragment_func.entry = "main";
+    bsd.uniform_blocks[0].stage = SG_SHADERSTAGE_FRAGMENT;
+    bsd.uniform_blocks[0].size = sizeof bg_uniforms;
+    for (int i = 0; i < 4; i++) {
+        bsd.uniform_blocks[0].glsl_uniforms[i].glsl_name =
+            i == 0 ? "u_canvas" : i == 1 ? "u_cam" : i == 2 ? "u_vis"
+                                                           : "u_flags";
+        bsd.uniform_blocks[0].glsl_uniforms[i].type = SG_UNIFORMTYPE_FLOAT4;
+        bsd.uniform_blocks[0].glsl_uniforms[i].array_count = 1;
+    }
+    bsd.views[0].texture.stage = SG_SHADERSTAGE_FRAGMENT;
+    bsd.views[0].texture.image_type = SG_IMAGETYPE_2D;
+    bsd.views[0].texture.sample_type = SG_IMAGESAMPLETYPE_FLOAT;
+    bsd.samplers[0].stage = SG_SHADERSTAGE_FRAGMENT;
+    bsd.samplers[0].sampler_type = SG_SAMPLERTYPE_FILTERING;
+    bsd.texture_sampler_pairs[0].stage = SG_SHADERSTAGE_FRAGMENT;
+    bsd.texture_sampler_pairs[0].view_slot = 0;
+    bsd.texture_sampler_pairs[0].sampler_slot = 0;
+    bsd.texture_sampler_pairs[0].glsl_name = "u_vis_tex";
+    mr.bg_shader = sg_make_shader(&bsd);
+    sg_pipeline_desc bpd;
+    memset(&bpd, 0, sizeof bpd);
+    bpd.shader = mr.bg_shader;
+    bpd.index_type = SG_INDEXTYPE_NONE;
+    bpd.primitive_type = SG_PRIMITIVETYPE_TRIANGLES;
+    bpd.cull_mode = SG_CULLMODE_NONE;
+    bpd.sample_count = pd.sample_count;
+    bpd.colors[0].blend.enabled = false;
+    mr.bg_pip = sg_make_pipeline(&bpd);
+    mr.vis_smp = sg_make_sampler(&(sg_sampler_desc){
+        .min_filter = SG_FILTER_NEAREST,
+        .mag_filter = SG_FILTER_NEAREST,
+        .wrap_u = SG_WRAP_CLAMP_TO_EDGE,
+        .wrap_v = SG_WRAP_CLAMP_TO_EDGE,
+    });
     mr.valid = true;
 }
 
@@ -101,6 +204,50 @@ void map_render_begin(Rect canvas, float dpi_scale) {
     mr.canvas = canvas;
     mr.dpi = dpi_scale > 0.01f ? dpi_scale : 1.0f;
     mr.count = 0;
+}
+
+void map_render_background(int floor, const uint8_t* visible, int cols,
+                           int rows, Vec2 origin, float cell,
+                           Vec2 cam_center, float zoom, bool play,
+                           bool preview_hidden, bool show_grid) {
+    m_init();
+    if (!mr.valid || !visible || cols <= 0 || rows <= 0 || floor < 0 ||
+        floor >= 3) {
+        return;
+    }
+    uint32_t hash = 2166136261u;
+    int total = cols * rows;
+    for (int i = 0; i < total; i++) {
+        hash = (hash ^ visible[i]) * 16777619u;
+    }
+    if (hash != mr.vis_hash[floor] || cols != mr.vis_cols[floor] ||
+        rows != mr.vis_rows[floor]) {
+        if (mr.vis_view[floor].id) sg_destroy_view(mr.vis_view[floor]);
+        if (mr.vis_img[floor].id) sg_destroy_image(mr.vis_img[floor]);
+        sg_image_desc id;
+        memset(&id, 0, sizeof id);
+        id.type = SG_IMAGETYPE_2D;
+        id.width = cols;
+        id.height = rows;
+        id.num_mipmaps = 1;
+        id.pixel_format = SG_PIXELFORMAT_R8;
+        id.data = (sg_range){ visible, (size_t)total };
+        mr.vis_img[floor] = sg_make_image(&id);
+        mr.vis_view[floor] =
+            sg_make_view(&(sg_view_desc){ .texture.image = mr.vis_img[floor] });
+        mr.vis_hash[floor] = hash;
+        mr.vis_cols[floor] = cols;
+        mr.vis_rows[floor] = rows;
+    }
+    mr.vis_origin[floor] = origin;
+    mr.vis_cell[floor] = cell;
+    mr.bg_valid = true;
+    mr.bg_floor = floor;
+    mr.bg_center = cam_center;
+    mr.bg_zoom = zoom;
+    mr.bg_play = play;
+    mr.bg_preview = preview_hidden;
+    mr.bg_grid = show_grid;
 }
 
 static void push(float x, float y, unsigned c) {
@@ -175,6 +322,31 @@ void map_render_draw(void) {
     float cv[4] = { mr.canvas.min.x, mr.canvas.min.y,
                     fmaxf(mr.canvas.max.x - mr.canvas.min.x, 1.0f),
                     fmaxf(mr.canvas.max.y - mr.canvas.min.y, 1.0f) };
+    if (mr.bg_valid && mr.vis_view[mr.bg_floor].id) {
+        sg_apply_pipeline(mr.bg_pip);
+        sg_apply_bindings(&(sg_bindings){
+            .views[0] = mr.vis_view[mr.bg_floor],
+            .samplers[0] = mr.vis_smp,
+        });
+        bg_uniforms[0] = cv[0];
+        bg_uniforms[1] = cv[1];
+        bg_uniforms[2] = cv[2];
+        bg_uniforms[3] = cv[3];
+        bg_uniforms[4] = mr.bg_center.x;
+        bg_uniforms[5] = mr.bg_center.y;
+        bg_uniforms[6] = mr.bg_zoom > 0.0f ? mr.bg_zoom : 1.0f;
+        bg_uniforms[7] = 0.0f;
+        bg_uniforms[8] = mr.vis_origin[mr.bg_floor].x;
+        bg_uniforms[9] = mr.vis_origin[mr.bg_floor].y;
+        bg_uniforms[10] = mr.vis_cell[mr.bg_floor];
+        bg_uniforms[11] = 0.0f;
+        bg_uniforms[12] = mr.bg_grid ? 1.0f : 0.0f;
+        bg_uniforms[13] = (mr.bg_play || mr.bg_preview) ? 1.0f : 0.0f;
+        bg_uniforms[14] = (float)mr.vis_cols[mr.bg_floor];
+        bg_uniforms[15] = (float)mr.vis_rows[mr.bg_floor];
+        sg_apply_uniforms(0, &(sg_range){ bg_uniforms, sizeof bg_uniforms });
+        sg_draw(0, 3, 1);
+    }
     sg_apply_pipeline(mr.pip);
     sg_apply_bindings(&(sg_bindings){ .vertex_buffers[0] = mr.vbuf });
     sg_apply_uniforms(0, &(sg_range){ cv, sizeof cv });
@@ -186,6 +358,13 @@ void map_render_shutdown(void) {
     sg_destroy_buffer(mr.staging);
     sg_destroy_buffer(mr.vbuf);
     sg_destroy_pipeline(mr.pip);
+    for (int i = 0; i < 3; i++) {
+        if (mr.vis_view[i].id) sg_destroy_view(mr.vis_view[i]);
+        if (mr.vis_img[i].id) sg_destroy_image(mr.vis_img[i]);
+    }
+    sg_destroy_sampler(mr.vis_smp);
+    sg_destroy_pipeline(mr.bg_pip);
+    sg_destroy_shader(mr.bg_shader);
     sg_destroy_shader(mr.shader);
     memset(&mr, 0, sizeof mr);
 }
