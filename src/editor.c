@@ -152,24 +152,22 @@ typedef enum {
 
 typedef enum {
     GESTURE_NONE = 0,
-    GESTURE_CHAIN,
-    GESTURE_MARQUEE,
-    GESTURE_MOVE,
-    /* A press on a wall corner moves that corner and the walls that meet it. */
-    GESTURE_VERTEX,
-    GESTURE_SPAN_END,
-    GESTURE_RESHAPE,
-    GESTURE_DOOR_SLIDE,
-    GESTURE_DOOR_RESIZE,
-    GESTURE_STAIRS_RESIZE,
-    GESTURE_STAIRWELL_RESIZE,
-    /* The Rectangle tool drags a new rectangle. The Stairs tool drags a stair
-       footprint. */
-    GESTURE_RECT_DRAW,
-    GESTURE_STAIRWELL_DRAW,
-    /* A Line press waits for the release to tell a click from a plain drag. */
-    GESTURE_LINE_PENDING,
 } GestureKind;
+
+/* Dormant legacy drag identifiers for the not-yet-deleted drafting code. */
+#define GESTURE_CHAIN 100
+#define GESTURE_MARQUEE 101
+#define GESTURE_MOVE 102
+#define GESTURE_VERTEX 103
+#define GESTURE_SPAN_END 104
+#define GESTURE_RESHAPE 105
+#define GESTURE_DOOR_SLIDE 106
+#define GESTURE_DOOR_RESIZE 107
+#define GESTURE_STAIRS_RESIZE 108
+#define GESTURE_STAIRWELL_RESIZE 109
+#define GESTURE_RECT_DRAW 110
+#define GESTURE_STAIRWELL_DRAW 111
+#define GESTURE_LINE_PENDING 112
 
 /* Which edge of a stair footprint a resize drag moves. The opposite edge stays
    fixed, so the drag only ever changes one extent. */
@@ -6147,7 +6145,7 @@ static void update_drag(Editor* e, bool have_pointer) {
     bool down = have_pointer && io->MouseDown[0];
     Vec2 world = have_pointer ? screen_to_world(e, io->MousePos) : g->anchor;
 
-    switch (g->kind) {
+    switch ((int)g->kind) {
         case GESTURE_MARQUEE: {
             if (!have_pointer) {
                 cancel_gesture(e);
