@@ -43,6 +43,11 @@ static struct {
     Vec2 bg_center;
     float bg_zoom;
     bool bg_play, bg_preview, bg_grid;
+    sg_shader player_shader;
+    sg_pipeline player_pip;
+    sg_pipeline glow_pip;
+    bool player_valid;
+    float player_x, player_y, player_size, player_heading;
 } mr;
 static float bg_uniforms[16];
 static MapVert map_verts[MAP_MAX_VERTS];
@@ -127,6 +132,48 @@ static const char* BG_FS =
     "   }\n"
     " }\n"
     " frag_color = vec4(col, 1.0);\n}\n";
+static const char* PLAYER_VS =
+    "#version 410\n"
+    "out vec2 v_uv;\n"
+    "void main(){\n"
+    " vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n"
+    " v_uv = p;\n"
+    " gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n}\n";
+static const char* PLAYER_FS =
+    "#version 410\n"
+    "in vec2 v_uv;\n"
+    "uniform vec4 u_canvas;\n"
+    "uniform vec4 u_player;\n"
+    "uniform vec4 u_flags;\n"
+    "out vec4 frag_color;\n"
+    "float seg(vec2 p, vec2 a, vec2 b){ vec2 pa=p-a, ba=b-a; float h=clamp(dot(pa,ba)/dot(ba,ba),0.0,1.0); return length(pa-ba*h); }\n"
+    "void main(){\n"
+    " vec2 screen = u_canvas.xy + v_uv * u_canvas.zw;\n"
+    " vec2 d = screen - u_player.xy;\n"
+    " float r = length(d) / max(u_player.z * 2.4, 1.0);\n"
+    " if (u_flags.x > 0.5) {\n"
+    "   float g = 0.42 * exp(-3.6*r*r) * smoothstep(1.0,0.12,r);\n"
+    "   frag_color = vec4(vec3(1.0,0.94,0.76)*g, g);\n"
+    "   return;\n"
+    " }\n"
+    " float cs=cos(u_player.w), sn=sin(u_player.w);\n"
+    " vec2 local=vec2(d.x*cs - d.y*sn, d.x*sn + d.y*cs);\n"
+    " vec2 fwd=vec2(0.0,1.0);\n"
+    " vec2 q=vec2(dot(local,vec2(1.0,0.0)), dot(local,vec2(0.0,1.0)));\n"
+    " float s=u_player.z;\n"
+    " vec2 tip=vec2(0.0, s*0.62);\n"
+    " vec2 wl=vec2(-s*0.78,-s*0.38), wr=vec2(s*0.78,-s*0.38);\n"
+    " float dist=min(seg(q,tip,wl),seg(q,tip,wr));\n"
+    " float outer=dist - s*0.26;\n"
+    " float inner=dist - s*0.17;\n"
+    " float aa=1.0 / max(s,1.0);\n"
+    " if (outer < 0.0) {\n"
+    "   vec3 gold = mix(vec3(0.847,0.702,0.353), vec3(1.0,0.914,0.6), clamp(q.y/s+0.5,0.0,1.0));\n"
+    "   float edge = smoothstep(0.0, aa, -outer);\n"
+    "   vec3 col = inner < 0.0 ? gold : vec3(0.094,0.063,0.024);\n"
+    "   frag_color = vec4(col, edge);\n"
+    " } else discard;\n"
+    "}\n";
 static void m_init(void) {
     if (mr.valid) return;
     memset(&mr, 0, sizeof mr);
@@ -246,6 +293,40 @@ static void m_init(void) {
     });
     mr.fallback_view =
         sg_make_view(&(sg_view_desc){ .texture.image = mr.fallback_img });
+    sg_shader_desc psd;
+    memset(&psd, 0, sizeof psd);
+    psd.vertex_func.source = PLAYER_VS;
+    psd.vertex_func.entry = "main";
+    psd.fragment_func.source = PLAYER_FS;
+    psd.fragment_func.entry = "main";
+    psd.uniform_blocks[0].stage = SG_SHADERSTAGE_FRAGMENT;
+    psd.uniform_blocks[0].size = sizeof bg_uniforms;
+    psd.uniform_blocks[0].glsl_uniforms[0].glsl_name = "u_canvas";
+    psd.uniform_blocks[0].glsl_uniforms[0].type = SG_UNIFORMTYPE_FLOAT4;
+    psd.uniform_blocks[0].glsl_uniforms[0].array_count = 1;
+    psd.uniform_blocks[0].glsl_uniforms[1].glsl_name = "u_player";
+    psd.uniform_blocks[0].glsl_uniforms[1].type = SG_UNIFORMTYPE_FLOAT4;
+    psd.uniform_blocks[0].glsl_uniforms[1].array_count = 1;
+    psd.uniform_blocks[0].glsl_uniforms[2].glsl_name = "u_flags";
+    psd.uniform_blocks[0].glsl_uniforms[2].type = SG_UNIFORMTYPE_FLOAT4;
+    psd.uniform_blocks[0].glsl_uniforms[2].array_count = 1;
+    mr.player_shader = sg_make_shader(&psd);
+    sg_pipeline_desc ppd;
+    memset(&ppd, 0, sizeof ppd);
+    ppd.shader = mr.player_shader;
+    ppd.index_type = SG_INDEXTYPE_NONE;
+    ppd.primitive_type = SG_PRIMITIVETYPE_TRIANGLES;
+    ppd.cull_mode = SG_CULLMODE_NONE;
+    ppd.sample_count = pd.sample_count;
+    ppd.colors[0].blend.enabled = true;
+    ppd.colors[0].blend.src_factor_rgb = SG_BLENDFACTOR_SRC_ALPHA;
+    ppd.colors[0].blend.dst_factor_rgb = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    ppd.colors[0].blend.src_factor_alpha = SG_BLENDFACTOR_ONE;
+    ppd.colors[0].blend.dst_factor_alpha = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    mr.player_pip = sg_make_pipeline(&ppd);
+    ppd.colors[0].blend.src_factor_rgb = SG_BLENDFACTOR_SRC_ALPHA;
+    ppd.colors[0].blend.dst_factor_rgb = SG_BLENDFACTOR_ONE;
+    mr.glow_pip = sg_make_pipeline(&ppd);
     mr.valid = true;
 }
 
@@ -254,6 +335,7 @@ void map_render_begin(Rect canvas, float dpi_scale) {
     mr.canvas = canvas;
     mr.dpi = dpi_scale > 0.01f ? dpi_scale : 1.0f;
     mr.count = 0;
+    mr.player_valid = false;
 }
 
 void map_render_background(int floor, const uint8_t* visible, int cols,
@@ -358,6 +440,15 @@ void map_render_line(float x0, float y0, float x1, float y1, float width,
     line_quad(x0, y0, x1, y1, width, color);
 }
 
+void map_render_player(float screen_x, float screen_y, float size,
+                       float heading) {
+    mr.player_valid = true;
+    mr.player_x = screen_x;
+    mr.player_y = screen_y;
+    mr.player_size = size;
+    mr.player_heading = heading;
+}
+
 void map_render_finish(void) {
     if (!mr.valid) return;
     if (mr.count <= 0) return;
@@ -429,6 +520,24 @@ void map_render_draw(void) {
         sg_apply_uniforms(0, &(sg_range){ u, sizeof u });
     }
     sg_draw(0, mr.count, 1);
+    if (mr.player_valid) {
+        float u[12] = { cv[0], cv[1], cv[2], cv[3],
+                        mr.player_x, mr.player_y, mr.player_size,
+                        mr.player_heading,
+                        mr.player_x, mr.player_y, mr.player_size,
+                        mr.player_heading };
+        u[8] = 1.0f;
+        u[9] = 0.0f;
+        u[10] = 0.0f;
+        u[11] = 0.0f;
+        sg_apply_pipeline(mr.glow_pip);
+        sg_apply_uniforms(0, &(sg_range){ u, sizeof u });
+        sg_draw(0, 3, 1);
+        u[8] = 0.0f;
+        sg_apply_pipeline(mr.player_pip);
+        sg_apply_uniforms(0, &(sg_range){ u, sizeof u });
+        sg_draw(0, 3, 1);
+    }
 }
 
 void map_render_shutdown(void) {
@@ -443,6 +552,9 @@ void map_render_shutdown(void) {
     if (mr.fallback_view.id) sg_destroy_view(mr.fallback_view);
     if (mr.fallback_img.id) sg_destroy_image(mr.fallback_img);
     sg_destroy_sampler(mr.vis_smp);
+    sg_destroy_pipeline(mr.glow_pip);
+    sg_destroy_pipeline(mr.player_pip);
+    sg_destroy_shader(mr.player_shader);
     sg_destroy_pipeline(mr.bg_pip);
     sg_destroy_shader(mr.bg_shader);
     sg_destroy_shader(mr.shader);

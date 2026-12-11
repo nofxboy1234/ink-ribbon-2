@@ -10703,50 +10703,10 @@ void editor_render_map(Editor* e) {
         if (owner && owner->player_present &&
             fabsf(e->player_z - current_view_z(e)) < 0.99f) {
             ImVec2 c = world_to_screen(e, owner->player_pos);
-            float rad = 30.0f;
-            for (int ring = 0; ring < 8; ring++) {
-                float r0 = rad * (float)ring / 8.0f;
-                float r1 = rad * (float)(ring + 1) / 8.0f;
-                float a0 = expf(-3.2f * (r0 / rad) * (r0 / rad)) * 0.22f;
-                float a1 = expf(-3.2f * (r1 / rad) * (r1 / rad)) * 0.22f;
-                for (int k = 0; k < 20; k++) {
-                    float t0 = (float)k / 20.0f * 6.2831853f;
-                    float t1 = (float)(k + 1) / 20.0f * 6.2831853f;
-                    Vec2 p00 = v2(c.x + cosf(t0) * r0, c.y + sinf(t0) * r0);
-                    Vec2 p10 = v2(c.x + cosf(t1) * r0, c.y + sinf(t1) * r0);
-                    Vec2 p01 = v2(c.x + cosf(t0) * r1, c.y + sinf(t0) * r1);
-                    Vec2 p11 = v2(c.x + cosf(t1) * r1, c.y + sinf(t1) * r1);
-                    unsigned ca = map_col(0xfff1c4, a0);
-                    unsigned cb = map_col(0xfff1c4, a1);
-                    map_render_tri(p00.x, p00.y, ca, p10.x, p10.y, ca,
-                                   p11.x, p11.y, cb);
-                    map_render_tri(p00.x, p00.y, ca, p11.x, p11.y, cb,
-                                   p01.x, p01.y, cb);
-                }
-            }
-            float hd = owner->player_heading;
-            Vec2 fwd = v2(sinf(hd), -cosf(hd));
-            Vec2 right = v2(cosf(hd), sinf(hd));
-            float s = 12.0f;
-            ImVec2 tip = { c.x + fwd.x * s, c.y + fwd.y * s };
-            ImVec2 l = { c.x - fwd.x * s * 0.5f - right.x * s * 0.8f,
-                         c.y - fwd.y * s * 0.5f - right.y * s * 0.8f };
-            ImVec2 r = { c.x - fwd.x * s * 0.5f + right.x * s * 0.8f,
-                         c.y - fwd.y * s * 0.5f + right.y * s * 0.8f };
-            ImVec2 mid = { c.x - fwd.x * s * 0.1f, c.y - fwd.y * s * 0.1f };
-            map_render_tri(tip.x, tip.y, map_col(0xffe999, 1.0f), l.x, l.y,
-                           map_col(0xd8b35a, 1.0f), mid.x, mid.y,
-                           map_col(0xffe999, 1.0f));
-            map_render_tri(tip.x, tip.y, map_col(0xffe999, 1.0f), mid.x, mid.y,
-                           map_col(0xffe999, 1.0f), r.x, r.y,
-                           map_col(0xd8b35a, 1.0f));
-            unsigned outl = map_col(0x181006, 1.0f);
-            map_render_line(tip.x, tip.y, l.x, l.y, 3.0f, outl);
-            map_render_line(l.x, l.y, mid.x, mid.y, 3.0f, outl);
-            map_render_line(mid.x, mid.y, r.x, r.y, 3.0f, outl);
-            map_render_line(r.x, r.y, tip.x, tip.y, 3.0f, outl);
+            map_render_player(c.x, c.y, 14.0f, owner->player_heading);
         }
     }
+
     map_render_finish();
 }
 
