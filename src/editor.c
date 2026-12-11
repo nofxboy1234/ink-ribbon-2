@@ -10404,7 +10404,7 @@ static void map_world_line(const Editor* e, Vec2 a, Vec2 b, float width,
     map_render_line(pa.x, pa.y, pb.x, pb.y, width, color);
 }
 
-static __attribute__((unused)) void map_blueprint_grid(const Editor* e) {
+static void map_blueprint_grid(const Editor* e) {
     if (!e->show_grid) return;
     const float step = 18.0f;
     ImVec2 tl = world_to_screen(e, v2(-400.0f, -400.0f));
@@ -10664,6 +10664,7 @@ void editor_render_map(Editor* e) {
     Rect canvas = e->canvas;
     if (canvas.max.x - canvas.min.x < 4.0f) return;
     map_render_begin(canvas, sapp_dpi_scale());
+    map_blueprint_grid(e);
     int bg_floor = e->floor_index;
     if (e->play_mode && e->player_floor >= 0) {
         bg_floor = (int)floorf(current_view_z(e));
@@ -10676,7 +10677,7 @@ void editor_render_map(Editor* e) {
                               bg_lv->vis.rows, bg_lv->vis.origin,
                               bg_lv->vis.cell, e->camera.center,
                               e->camera.zoom, e->play_mode,
-                              e->preview_hidden, e->show_grid);
+                              e->preview_hidden, false);
     }
     if (e->play_mode && e->player_floor >= 0) {
         float lo_a = 1.0f, hi_a = 0.0f;

@@ -46,6 +46,7 @@ static struct {
 } mr;
 static float bg_uniforms[16];
 static MapVert map_verts[MAP_MAX_VERTS];
+static uint8_t vis_rgba[20000 * 4];
 
 
 static const char* VS =
@@ -279,8 +280,15 @@ void map_render_background(int floor, const uint8_t* visible, int cols,
         id.width = cols;
         id.height = rows;
         id.num_mipmaps = 1;
-        id.pixel_format = SG_PIXELFORMAT_R8;
-        id.data = (sg_range){ visible, (size_t)total };
+        id.pixel_format = SG_PIXELFORMAT_RGBA8;
+        for (int i = 0; i < total; i++) {
+            uint8_t v = visible[i] ? 255 : 0;
+            vis_rgba[i * 4 + 0] = v;
+            vis_rgba[i * 4 + 1] = v;
+            vis_rgba[i * 4 + 2] = v;
+            vis_rgba[i * 4 + 3] = 255;
+        }
+        id.data = (sg_range){ vis_rgba, (size_t)total * 4 };
         mr.vis_img[floor] = sg_make_image(&id);
         mr.vis_view[floor] =
             sg_make_view(&(sg_view_desc){ .texture.image = mr.vis_img[floor] });
