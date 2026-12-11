@@ -107,17 +107,20 @@ static const char* FLOOR_LABELS[FLOOR_MAX] = { "1F", "2F", "3F" };
    Label places text. The tool is the only owner of which gesture a press
    starts, so there is no second mode flag to keep in sync. */
 typedef enum {
-    TOOL_SELECT = 0,
-    TOOL_LINE,
-    TOOL_RECT,
-    TOOL_DOOR,
-    TOOL_STAIRS,
-    TOOL_LABEL,
-    TOOL_ROOM_COLOR,
+    TOOL_ROOM_COLOR = 0,
     TOOL_DOOR_COLOR,
     TOOL_VISIBILITY,
     TOOL_COUNT,
 } Tool;
+
+/* Dormant legacy identifiers keep the not-yet-deleted gesture implementation
+   compiling without being valid Editor.tool values. */
+#define TOOL_SELECT 100
+#define TOOL_LINE 101
+#define TOOL_RECT 102
+#define TOOL_DOOR 103
+#define TOOL_STAIRS 104
+#define TOOL_LABEL 105
 
 typedef enum {
     SEL_NONE = 0,
@@ -510,20 +513,13 @@ struct Editor {
 };
 
 static const char* TOOL_NAMES[TOOL_COUNT] = {
-    "Select", "Line", "Rectangle", "Door", "Stairs", "Label",
     "Room Color", "Door Color", "Visibility",
 };
 
 static const char* TOOL_HINTS[TOOL_COUNT] = {
-    "click an object to select it, drag a box to mark wall sections, drag a wall edge to reshape, drag a corner to resize",
-    "click to add a wall; click the first point or press Enter to close the chain",
-    "drag a rectangle; overlapping rectangles union into one outline",
-    "hover a wall and click to place a door; drag its ends with Select to resize",
-    "drag a stairwell box (Preset) or a flight at a time (Chain); Enter finishes a chain",
-    "click to place a label, then type its text",
     "click a room to set its color; right-click resets",
     "click a door to set its color; right-click cycles",
-    "paint hidden/loaded cells; room mode applies a whole room",
+    "paint hidden/loaded cells; brush, box, or room mode",
 };
 static bool save_all_floors(Editor* e);
 static bool enter_floor(Editor* e, int index);
@@ -5092,7 +5088,7 @@ static void draw_snap_indicator(const Editor* e) {
     Vec2 p = e->cursor_world;
     bool show = false;
     const Gesture* g = &e->gesture;
-    switch (e->tool) {
+    switch ((int)e->tool) {
         case TOOL_LINE:
             if (g->kind == GESTURE_CHAIN && g->point_count > 0) {
                 p = draw_snap_line_point(e, g->pts[g->point_count - 1],
@@ -7538,7 +7534,7 @@ static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
             place_player_click(e, world);
             return;
         }
-        switch (e->tool) {
+        switch ((int)e->tool) {
             case TOOL_SELECT: begin_select(e, world, io->MousePos); break;
             case TOOL_LINE: line_press(e, world, io->MousePos); break;
             case TOOL_RECT: begin_rect_drag(e, world, io->MousePos); break;
@@ -8038,7 +8034,7 @@ static void draw_left_panel(Editor* e) {
     igDummy((ImVec2){ 0.0f, 4.0f });
     heading("Tool options");
 
-    switch (e->tool) {
+    switch ((int)e->tool) {
         case TOOL_LINE:
             igDummy((ImVec2){ 0.0f, 3.0f });
             small_note("Click to add a wall, then click the first point or press Enter to close the chain.");
