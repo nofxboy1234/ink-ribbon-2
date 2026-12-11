@@ -24,7 +24,6 @@
    so the onion-skin image needs no external tool. */
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic ignored "-Wsign-compare"
 #pragma GCC diagnostic ignored "-Wtype-limits"
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
@@ -907,41 +906,6 @@ static float snap_wall_t(const Wall* wall, float t, float grid) {
     return point_segment_t(p, wall->a, wall->b);
 }
 
-static bool primary_anchor(const Editor* e, Vec2* out) {
-    SelRef ref = e->selection.primary;
-    switch (ref.kind) {
-        case SEL_LABEL:
-            if (ref.index < 0 || ref.index >= e->level.label_count) return false;
-            *out = e->level.labels[ref.index].pos;
-            return true;
-        case SEL_STAIRS:
-            if (ref.index < 0 || ref.index >= e->level.stairs_count) return false;
-            *out = e->level.stairs[ref.index].pos;
-            return true;
-        case SEL_STAIRWELL: {
-            const Stairwell* sw = stairwell_by_ref_const(e, ref.index);
-            if (!sw || !stairwell_visible_on(sw, e->floor_index)) return false;
-            Rect b = stairwell_bounds(sw);
-            *out = v2((b.min.x + b.max.x) * 0.5f,
-                      (b.min.y + b.max.y) * 0.5f);
-            return true;
-        }
-        case SEL_WALL:
-            if (ref.index < 0 || ref.index >= e->level.wall_count) return false;
-            *out = e->level.walls[ref.index].a;
-            return true;
-        case SEL_DOOR:
-            if (ref.index < 0 || ref.index >= e->level.door_count) return false;
-            if (!level_wall_by_id_const(&e->level, e->level.doors[ref.index].wall)) {
-                return false;
-            }
-            *out = level_door_center(&e->level, &e->level.doors[ref.index]);
-            return true;
-        default:
-            return false;
-    }
-}
-
 /* ImGui reports the pointer as -FLT_MAX when it has none, which is what a focus
    loss does. That is not a world position, so treat it as "no pointer". */
 static bool mouse_available(ImVec2 p) {
@@ -1794,11 +1758,6 @@ static void target_remove(Editor* e, const Target* target) {
     sel_remove(e, target->kind, target->index);
 }
 
-static void target_toggle(Editor* e, const Target* target) {
-    if (target_selected(e, target)) target_remove(e, target);
-    else target_add(e, target);
-}
-
 static void target_only(Editor* e, const Target* target) {
     sel_clear(e);
     target_add(e, target);
@@ -1820,54 +1779,7 @@ static void collapse_click(Editor* e) {
     else set_status(e, false, "%d objects selected", n);
 }
 
-static void target_from_hit(const Editor* e, Hit hit, Target* out) {
-    memset(out, 0, sizeof *out);
-    out->index = -1;
-    switch (hit.kind) {
-        case HIT_WALL:
-            out->kind = SEL_WALL;
-            out->index = hit.index;
-            out->walls[0] = hit.index;
-            out->wall_count = 1;
-            break;
-        case HIT_SHAPE_INTERIOR: {
-            out->kind = SEL_WALL;
-            if (hit.index < 0 || hit.index >= e->level.shape_count) break;
-            out->wall_count = level_shape_wall_indices(
-                &e->level, e->level.shapes[hit.index].id, out->walls,
-                LEVEL_MAX_WALLS);
-            if (out->wall_count > 0) out->index = out->walls[0];
-            else out->wall_count = 0;
-            break;
-        }
-        case HIT_DOOR: out->kind = SEL_DOOR; out->index = hit.index; break;
-        case HIT_LABEL: out->kind = SEL_LABEL; out->index = hit.index; break;
-        case HIT_STAIRS: out->kind = SEL_STAIRS; out->index = hit.index; break;
-        case HIT_STAIRWELL: out->kind = SEL_STAIRWELL; out->index = hit.index; break;
-        case HIT_NONE:
-        default: out->kind = SEL_NONE; break;
-    }
-}
-
 /* The whole shape selected means a rigid move; any other wall set reshapes. */
-static bool selection_walls_whole_shape(const Editor* e) {
-    const Selection* s = &e->selection;
-    int selected = sel_count_kind(s, SEL_WALL);
-    if (selected <= 0 || sel_count(s) != selected) return false;
-    ShapeId shape = 0;
-    int total = 0;
-    for (int i = 0; i < e->level.wall_count; i++) {
-        if (!s->walls[i]) continue;
-        if (shape == 0) shape = e->level.walls[i].shape;
-        else if (e->level.walls[i].shape != shape) return false;
-    }
-    if (shape == 0) return false;
-    for (int i = 0; i < e->level.wall_count; i++) {
-        if (e->level.walls[i].shape == shape) total++;
-    }
-    return total == selected;
-}
-
 static void switch_tool(Editor* e, Tool tool) {
     if (e->tool == tool) return;
     cancel_stair_draft(e);
@@ -3990,119 +3902,9 @@ static Rect label_world_rect(const Editor* e, const Label* label) {
     };
 }
 
-static Hit hit_test(const Editor* e, Vec2 world) {
-    Hit hit = { HIT_NONE, -1 };
-    float tol = HIT_TOL_PX / e->camera.zoom;
-
-    for (int i = e->level.door_count - 1; i >= 0; i--) {
-        if (e->level.doors[i].hidden) continue;
-        Vec2 a, b;
-        level_door_span(&e->level, &e->level.doors[i], &a, &b);
-        float d = point_segment_dist(world, a, b);
-        if (d <= tol + DOOR_THICKNESS * 0.5f) {
-            hit.kind = HIT_DOOR;
-            hit.index = i;
-            return hit;
-        }
-    }
-    for (int i = e->level.label_count - 1; i >= 0; i--) {
-        if (rect_contains(label_world_rect(e, &e->level.labels[i]), world)) {
-            hit.kind = HIT_LABEL;
-            hit.index = i;
-            return hit;
-        }
-    }
-    /* Check 3D stairwells visible on the active floor: any flight or landing
-       rect inflated by the hit tolerance is grabbable. */
-    for (int f = e->floor_count - 1; f >= 0; f--) {
-        const Level* lv = level_for_floor_const(e, f);
-        if (!lv) continue;
-        for (int i = lv->stairwell_count - 1; i >= 0; i--) {
-            const Stairwell* sw = &lv->stairwells[i];
-            if (!stairwell_visible_on(sw, e->floor_index)) continue;
-            for (int k = 0; k < sw->flight_count; k++) {
-                Rect r = sw->flights[k].rect;
-                r.min.x -= tol; r.min.y -= tol;
-                r.max.x += tol; r.max.y += tol;
-                if (rect_contains(r, world)) {
-                    hit.kind = HIT_STAIRWELL;
-                    hit.index = sw_ref(f, i);
-                    return hit;
-                }
-            }
-            for (int k = 0; k < sw->landing_count; k++) {
-                Rect r = sw->landings[k].rect;
-                r.min.x -= tol; r.min.y -= tol;
-                r.max.x += tol; r.max.y += tol;
-                if (rect_contains(r, world)) {
-                    hit.kind = HIT_STAIRWELL;
-                    hit.index = sw_ref(f, i);
-                    return hit;
-                }
-            }
-        }
-    }
-    /* A small stair inside a big room loses to the room's interior hit unless
-       its box is grabbable from just outside, so the box is inflated by the
-       hit tolerance before the containment test. */
-    float stair_pad = tol;
-    for (int i = e->level.stairs_count - 1; i >= 0; i--) {
-        Rect r = level_stairs_rect(&e->level.stairs[i]);
-        r.min.x -= stair_pad; r.min.y -= stair_pad;
-        r.max.x += stair_pad; r.max.y += stair_pad;
-        if (rect_contains(r, world)) {
-            hit.kind = HIT_STAIRS;
-            hit.index = i;
-            return hit;
-        }
-    }
-    for (int i = e->level.wall_count - 1; i >= 0; i--) {
-        const Wall* w = &e->level.walls[i];
-        if (point_segment_dist(world, w->a, w->b) <= tol) {
-            hit.kind = HIT_WALL;
-            hit.index = i;
-            return hit;
-        }
-    }
-    int shape = level_shape_at(&e->level, world);
-    if (shape >= 0) {
-        hit.kind = HIT_SHAPE_INTERIOR;
-        hit.index = shape;
-    }
-    return hit;
-}
-
 /* Every stairwell visible on the active floor whose box contains the point,
    in the same order hit_test prefers (higher owner floor, newer record first).
    Used to cycle through stacked stairwells that share one 2D footprint. */
-static int stairwell_refs_at(const Editor* e, Vec2 world, float tol, int* refs,
-                             int max) {
-    int n = 0;
-    for (int f = e->floor_count - 1; f >= 0; f--) {
-        const Level* lv = level_for_floor_const(e, f);
-        if (!lv) continue;
-        for (int i = lv->stairwell_count - 1; i >= 0 && n < max; i--) {
-            const Stairwell* sw = &lv->stairwells[i];
-            if (!stairwell_visible_on(sw, e->floor_index)) continue;
-            bool hit = false;
-            for (int k = 0; k < sw->flight_count && !hit; k++) {
-                Rect r = sw->flights[k].rect;
-                r.min.x -= tol; r.min.y -= tol;
-                r.max.x += tol; r.max.y += tol;
-                if (rect_contains(r, world)) hit = true;
-            }
-            for (int k = 0; k < sw->landing_count && !hit; k++) {
-                Rect r = sw->landings[k].rect;
-                r.min.x -= tol; r.min.y -= tol;
-                r.max.x += tol; r.max.y += tol;
-                if (rect_contains(r, world)) hit = true;
-            }
-            if (hit) refs[n++] = sw_ref(f, i);
-        }
-    }
-    return n;
-}
-
 /* Removes the selected doors, labels, stairs, and stairwells. Walls go only when
    asked, because a marked section owns the wall otherwise. */
 static void delete_selected_objects(Editor* e, bool with_walls, int* doors,
@@ -5597,47 +5399,6 @@ static void finish_move(Editor* e) {
     cancel_gesture(e);
 }
 
-static void begin_move(Editor* e, Vec2 world, Vec2 anchor) {
-    Gesture* g = &e->gesture;
-    g->kind = GESTURE_MOVE;
-    g->press_world = world;
-    g->anchor = anchor;
-    g->move_applied = v2(0.0f, 0.0f);
-    g->moved = false;
-    memcpy(g->walls, e->selection.walls, sizeof g->walls);
-}
-
-static void begin_reshape(Editor* e, int wall_index, Vec2 world) {
-    Gesture* g = &e->gesture;
-    const Wall* wall = &e->level.walls[wall_index];
-    g->kind = GESTURE_RESHAPE;
-    g->press_world = world;
-    g->move_applied = v2(0.0f, 0.0f);
-    g->moved = false;
-    memcpy(g->walls, e->selection.walls, sizeof g->walls);
-    g->ref_wall_x = -1;
-    g->ref_wall_y = -1;
-    bool vertical = wall_is_vertical(wall);
-    if (vertical) {
-        g->ref_wall_x = wall_index;
-        g->ref_start_x = wall->a.x;
-    } else {
-        g->ref_wall_y = wall_index;
-        g->ref_start_y = wall->a.y;
-    }
-    for (int i = 0; i < e->level.wall_count; i++) {
-        if (!g->walls[i]) continue;
-        bool v = wall_is_vertical(&e->level.walls[i]);
-        if (v && g->ref_wall_x < 0) {
-            g->ref_wall_x = i;
-            g->ref_start_x = e->level.walls[i].a.x;
-        } else if (!v && g->ref_wall_y < 0) {
-            g->ref_wall_y = i;
-            g->ref_start_y = e->level.walls[i].a.y;
-        }
-    }
-}
-
 /* Nearest edge of a box within the screen-pixel grab tolerance, or
    STAIR_EDGE_NONE. Corners answer with whichever edge the press is closest to.
    Stairs and flights share the rule. */
@@ -5662,84 +5423,10 @@ static int rect_edge_at(const Editor* e, Rect r, ImVec2 mouse) {
     return best;
 }
 
-static int stair_edge_at(const Editor* e, int idx, ImVec2 mouse) {
-    if (idx < 0 || idx >= e->level.stairs_count) return STAIR_EDGE_NONE;
-    return rect_edge_at(e, level_stairs_rect(&e->level.stairs[idx]), mouse);
-}
-
 /* Nearest resizable edge of any flight or landing in a stairwell. Writes the
    component kind (0 flight, 1 landing), its index, and the edge. */
-static int stairwell_edge_at(const Editor* e, int ref, ImVec2 mouse,
-                             int* out_kind, int* out_idx) {
-    const Stairwell* sw = stairwell_by_ref_const(e, ref);
-    if (!sw || !stairwell_visible_on(sw, e->floor_index)) {
-        return STAIR_EDGE_NONE;
-    }
-    for (int k = 0; k < sw->flight_count; k++) {
-        int edge = rect_edge_at(e, sw->flights[k].rect, mouse);
-        if (edge != STAIR_EDGE_NONE) {
-            if (out_kind) *out_kind = 0;
-            if (out_idx) *out_idx = k;
-            return edge;
-        }
-    }
-    for (int k = 0; k < sw->landing_count; k++) {
-        int edge = rect_edge_at(e, sw->landings[k].rect, mouse);
-        if (edge != STAIR_EDGE_NONE) {
-            if (out_kind) *out_kind = 1;
-            if (out_idx) *out_idx = k;
-            return edge;
-        }
-    }
-    return STAIR_EDGE_NONE;
-}
-
-static void begin_stairwell_resize(Editor* e, int ref, int kind, int elem,
-                                   int edge, Vec2 world, ImVec2 mouse) {
-    Gesture* g = &e->gesture;
-    const Stairwell* sw = stairwell_by_ref_const(e, ref);
-    if (!sw) return;
-    Rect r = kind == 0 ? sw->flights[elem].rect : sw->landings[elem].rect;
-    g->kind = GESTURE_STAIRWELL_RESIZE;
-    g->sw_ref = ref;
-    g->sw_element_kind = kind;
-    g->sw_element_idx = elem;
-    g->stair_edge = edge;
-    g->press_world = world;
-    g->press_screen = v2(mouse.x, mouse.y);
-    g->move_applied = v2(0.0f, 0.0f);
-    g->moved = false;
-    switch (edge) {
-        case STAIR_EDGE_LEFT: g->stair_fixed = r.max.x; break;
-        case STAIR_EDGE_RIGHT: g->stair_fixed = r.min.x; break;
-        case STAIR_EDGE_TOP: g->stair_fixed = r.max.y; break;
-        case STAIR_EDGE_BOTTOM:
-        default: g->stair_fixed = r.min.y; break;
-    }
-    set_status(e, false, "Drag the stairwell edge to resize");
-}
-
 /* The edge under the press moves; the opposite edge is pinned for the whole
    drag, so the box only ever grows or shrinks along one axis. */
-static void begin_stairs_resize(Editor* e, int idx, int edge, Vec2 world) {
-    Gesture* g = &e->gesture;
-    Rect r = level_stairs_rect(&e->level.stairs[idx]);
-    g->kind = GESTURE_STAIRS_RESIZE;
-    g->object_index = idx;
-    g->stair_edge = edge;
-    g->press_world = world;
-    g->move_applied = v2(0.0f, 0.0f);
-    g->moved = false;
-    switch (edge) {
-        case STAIR_EDGE_LEFT: g->stair_fixed = r.max.x; break;
-        case STAIR_EDGE_RIGHT: g->stair_fixed = r.min.x; break;
-        case STAIR_EDGE_TOP: g->stair_fixed = r.max.y; break;
-        case STAIR_EDGE_BOTTOM:
-        default: g->stair_fixed = r.min.y; break;
-    }
-    set_status(e, false, "Drag the stair edge to resize");
-}
-
 /* The part of a wall the box crosses, in wall parameters. A wall lying
    exactly on a box edge counts as inside, so a drag from the level bounds
    still picks up the outer walls instead of leaving them behind. */
@@ -6844,66 +6531,6 @@ static void draw_shape_preview(const Editor* e) {
 /* The marked section's end handle under the pointer, or 0. A section end is a
    draggable handle, so it is picked before the wall and before the clear that a
    plain press would otherwise do. */
-static int nearest_span_end(const Editor* e, ImVec2 mouse, int* out_span,
-                            int* out_end) {
-    float best = SPAN_END_GRAB_PX + 0.001f;
-    int found = 0;
-    for (int i = 0; i < e->span_count; i++) {
-        const Wall* wall = level_wall_by_id_const(&e->level, e->spans[i].wall);
-        if (!wall) continue;
-        float ends[2] = { e->spans[i].t0, e->spans[i].t1 };
-        for (int k = 0; k < 2; k++) {
-            ImVec2 p = world_to_screen(e, segment_point(wall->a, wall->b, ends[k]));
-            float d = screen_dist(mouse, p);
-            if (d < best) {
-                best = d;
-                found = 1;
-                if (out_span) *out_span = i;
-                if (out_end) *out_end = k;
-            }
-        }
-    }
-    return found;
-}
-
-static void begin_span_end(Editor* e, int span_index, int end) {
-    Gesture* g = &e->gesture;
-    cancel_gesture(e);
-    g->kind = GESTURE_SPAN_END;
-    g->object_index = span_index;
-    g->span_end = end;
-    g->moved = false;
-    set_status(e, false, "Drag to resize the section");
-}
-
-static int nearest_vertex(const Editor* e, ImVec2 mouse, Vec2* out) {
-    int best = -1;
-    float best_dist = VERTEX_GRAB_PX + 0.001f;
-    for (int i = e->level.wall_count - 1; i >= 0; i--) {
-        const Wall* wall = &e->level.walls[i];
-        Vec2 ends[2] = { wall->a, wall->b };
-        for (int k = 0; k < 2; k++) {
-            float d = screen_dist(mouse, world_to_screen(e, ends[k]));
-            if (d < best_dist) {
-                best_dist = d;
-                best = i;
-                if (out) *out = ends[k];
-            }
-        }
-    }
-    return best;
-}
-
-static void begin_vertex(Editor* e, int wall_index, Vec2 vertex) {
-    Gesture* g = &e->gesture;
-    cancel_gesture(e);
-    g->kind = GESTURE_VERTEX;
-    g->object_index = wall_index;
-    g->vertex = vertex;
-    g->moved = false;
-    set_status(e, false, "Drag the corner");
-}
-
 static void begin_wall_click(Editor* e, Vec2 world, ImVec2 mouse) {
     Gesture* g = &e->gesture;
     if (g->kind != GESTURE_CHAIN) {
