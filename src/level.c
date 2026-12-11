@@ -2676,6 +2676,10 @@ bool level_save(const Level* level, const char* path, LevelError* err) {
                      ld->entry_low.x, ld->entry_low.y, ld->entry_high.x,
                      ld->entry_high.y, ld->horizontal ? 1 : 0) >= 0;
     }
+    if (ok && level->nav_seed_present) {
+        ok = fprintf(f, "nav_seed %.3f %.3f\n", level->nav_seed.x,
+                     level->nav_seed.y) >= 0;
+    }
     if (ok && level->vis.initialized) {
         const VisGrid* vis = &level->vis;
         int total = vis->cols * vis->rows;
@@ -3289,6 +3293,15 @@ bool level_load(Level* level, const char* path, LevelError* err) {
                 ok = fail_line(err, line_no, "invalid or too many ladders");
                 break;
             }
+        } else if (strcmp(tag, "nav_seed") == 0) {
+            float x, y;
+            if (version < 5 || !read_float(&save, &x) ||
+                !read_float(&save, &y)) {
+                ok = fail_line(err, line_no, "malformed nav_seed record");
+                break;
+            }
+            tmp.nav_seed_present = true;
+            tmp.nav_seed = v2(x, y);
         } else if (strcmp(tag, "visgrid") == 0) {
             float ox, oy, cell;
             int cols, rows, pairs;

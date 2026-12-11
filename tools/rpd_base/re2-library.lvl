@@ -138,6 +138,6 @@ room_region 0 1 109.000 -93.500 165.000 -37.500 | East Storage Room
 room_region 0 1 234.000 -41.500 290.000 14.500 | Balcony
 room_region 0 1 -233.000 98.500 -177.000 154.500 | Clock Tower
 visgrid -416.000 -392.000 112 98 8.000 1 1:10976
-player 316.000 -76.000 0.0000
 onion_image 0 0.4900 1.3039 15.5218 -10.1805 -313.8729 -182.5000 312.8729 184.0000 /home/dylan/Downloads/re2-map/2D-map/23112026/3f.png
 onion_pivot 128.496 183.300
+nav_seed 316.000 -76.000

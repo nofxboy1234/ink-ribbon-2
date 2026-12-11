@@ -8,7 +8,7 @@
 #include <string.h>
 #include <stdio.h>
 
-#define MAP_MAX_VERTS 131072
+#define MAP_MAX_VERTS 524288
 #define MAP_PI 3.14159265358979f
 
 typedef struct {
@@ -22,7 +22,6 @@ static struct {
     sg_pipeline pip;
     sg_buffer vbuf;
     sg_buffer staging;
-    sg_buffer vbuf_staging;
     int count;
     Rect canvas;
     float dpi;
@@ -133,6 +132,11 @@ static void line_quad(float x0, float y0, float x1, float y1, float width,
     float ex = x0 - nx, ey = y0 - ny;
     map_render_tri(ax, ay, color, bx, by, color, cx, cy, color);
     map_render_tri(ax, ay, color, cx, cy, color, ex, ey, color);
+}
+
+void map_render_line_plain(float x0, float y0, float x1, float y1,
+                           float width, unsigned color) {
+    line_quad(x0, y0, x1, y1, width, color);
 }
 
 void map_render_line(float x0, float y0, float x1, float y1, float width,

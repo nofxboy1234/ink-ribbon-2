@@ -303,6 +303,8 @@ typedef struct {
        the continuous elevation; player_z_set is false for a legacy three-field
        record, so the editor derives z from the floor that owns the marker. */
     bool player_present;
+    bool nav_seed_present;
+    Vec2 nav_seed;
     Vec2 player_pos;
     float player_heading;
     float player_z;

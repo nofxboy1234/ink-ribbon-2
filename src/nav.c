@@ -537,10 +537,12 @@ static bool nav_build_internal(NavGrid* nav, const Level* level, float cell,
        from several open line and rectangle shapes is navigable even though
        no single shape is a closed loop. Without a player, keep the closed or
        geometric-loop room test used when choosing a placement. */
+    bool seed_present = level->player_present || level->nav_seed_present;
+    Vec2 seed_pos = level->player_present ? level->player_pos : level->nav_seed;
     int player_cell = -1;
-    if (level->player_present) {
-        int px = (int)floorf((level->player_pos.x - nav->origin.x) / cell);
-        int py = (int)floorf((level->player_pos.y - nav->origin.y) / cell);
+    if (seed_present) {
+        int px = (int)floorf((seed_pos.x - nav->origin.x) / cell);
+        int py = (int)floorf((seed_pos.y - nav->origin.y) / cell);
         if (px >= 0 && py >= 0 && px < nav->cols && py < nav->rows) {
             player_cell = py * nav->cols + px;
         }

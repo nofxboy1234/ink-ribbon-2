@@ -385,6 +385,10 @@ struct Editor {
     bool preview_hidden;
     bool block_hidden_nav;
     bool vis_box_active;
+    bool vis_box_inverse;
+    bool vis_paint_active;
+    bool vis_paint_inverse;
+    bool vis_paint_dirty;
     Vec2 vis_box_start;
     Vec2 vis_box_cur;
     Selection selection;
@@ -1913,17 +1917,7 @@ static void q_lock_toggle(Editor* e) {
 /* Called once a drawing action has committed and its gesture is cancelled. It
    assigns the tool directly, like a switch, but keeps the action's message in
    the status strip. */
-static void auto_select_after_action(Editor* e) {
-    if (q_lock_held(e)) return;
-    e->tool = TOOL_ROOM_COLOR;
-    e->room_brush = ROOM_COLOR_RED;
-    e->door_brush = DOOR_COLOR_WHITE;
-    e->vis_show_cells = false;
-    e->vis_brush = 1;
-    e->vis_mode = 0;
-    e->preview_hidden = false;
-    e->block_hidden_nav = false;
-}
+static void auto_select_after_action(Editor* e) { (void)e; }
 
 static void fit_camera(Editor* e) {
     float cw = e->canvas.max.x - e->canvas.min.x;
@@ -4563,7 +4557,7 @@ static void draw_dashed_line(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col,
     }
 }
 
-static void draw_grid(Editor* e) {
+static __attribute__((unused)) void draw_grid(Editor* e) {
     if (!e->show_grid) return;
     ImDrawList* dl = igGetWindowDrawList();
     Vec2 w0 = screen_to_world(e, (ImVec2){ e->canvas.min.x, e->canvas.min.y });
@@ -7367,24 +7361,24 @@ static void apply_door_color(Editor* e, Vec2 world, bool cycle) {
     set_status(e, false, "Door color set");
 }
 
-static void apply_visibility(Editor* e, Vec2 world) {
+static void apply_visibility(Editor* e, Vec2 world, bool inverse) {
     if (!e->level.vis.initialized) {
         set_status(e, true, "Visibility grid is not initialized");
         return;
     }
+    bool want = inverse ? !e->vis_show_cells : e->vis_show_cells;
     int changed = 0;
     if (e->vis_mode == 2) {
         int room = level_room_at(&e->level, world);
-        if (room >= 0) changed = level_vis_set_room(&e->level, room,
-                                                    e->vis_show_cells);
+        if (room >= 0) changed = level_vis_set_room(&e->level, room, want);
     } else {
         float half = VIS_CELL_SIZE * (float)e->vis_brush * 0.5f;
         Rect r = { { world.x - half, world.y - half },
                    { world.x + half, world.y + half } };
-        changed = level_vis_set_rect(&e->level, r, e->vis_show_cells);
+        changed = level_vis_set_rect(&e->level, r, want);
     }
     if (changed > 0) {
-        commit(e, e->vis_show_cells ? "Cells shown" : "Cells hidden");
+        commit(e, want ? "Cells shown" : "Cells hidden");
         e->floor_nav_valid[e->floor_index] = false;
         e->nav_ready = false;
     }
@@ -7508,33 +7502,70 @@ static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
     update_drag(e, true);
     update_shape_drag(e, have_pointer);
 
-    if (!e->play_mode && e->tool == TOOL_VISIBILITY && e->vis_mode == 1) {
-        if (hovered && igIsMouseClicked(0)) {
-            e->vis_box_active = true;
-            e->vis_box_start = world;
-            e->vis_box_cur = world;
-            return;
-        }
-        if (e->vis_box_active) {
-            e->vis_box_cur = world;
-            if (!io->MouseDown[0]) {
-                Rect r = rect_from_points(e->vis_box_start, e->vis_box_cur);
-                int changed = level_vis_set_rect(&e->level, r,
-                                                 e->vis_show_cells);
-                e->vis_box_active = false;
-                if (changed > 0) {
+    if (!e->play_mode && e->tool == TOOL_VISIBILITY) {
+        if (e->vis_mode == 0) {
+            bool down = hovered && (io->MouseDown[0] || io->MouseDown[1]);
+            if (down) {
+                if (!e->vis_paint_active) {
+                    e->vis_paint_active = true;
+                    e->vis_paint_inverse = io->MouseDown[1] != false;
+                    e->vis_paint_dirty = false;
+                }
+                bool want = e->vis_paint_inverse ? !e->vis_show_cells
+                                                 : e->vis_show_cells;
+                float half = VIS_CELL_SIZE * (float)e->vis_brush * 0.5f;
+                Vec2 c = v2(floorf(world.x / VIS_CELL_SIZE + 0.5f) *
+                                VIS_CELL_SIZE,
+                            floorf(world.y / VIS_CELL_SIZE + 0.5f) *
+                                VIS_CELL_SIZE);
+                Rect r = { { c.x - half, c.y - half },
+                           { c.x + half, c.y + half } };
+                if (level_vis_set_rect(&e->level, r, want) > 0) {
+                    e->vis_paint_dirty = true;
                     e->floor_nav_valid[e->floor_index] = false;
                     e->nav_ready = false;
-                    commit(e, e->vis_show_cells ? "Cells shown" : "Cells hidden");
                 }
+                return;
             }
-            return;
+            if (e->vis_paint_active) {
+                e->vis_paint_active = false;
+                if (e->vis_paint_dirty) {
+                    commit(e, e->vis_paint_inverse ? "Cells shown"
+                                                   : "Cells hidden");
+                }
+                return;
+            }
+        } else if (e->vis_mode == 1) {
+            if (hovered && (igIsMouseClicked(0) || igIsMouseClicked(1))) {
+                e->vis_box_active = true;
+                e->vis_box_inverse = igIsMouseClicked(1) != 0;
+                e->vis_box_start = world;
+                e->vis_box_cur = world;
+                return;
+            }
+    if (e->vis_box_active) {
+                e->vis_box_cur = world;
+                if (!io->MouseDown[0] && !io->MouseDown[1]) {
+                    Rect r = rect_from_points(e->vis_box_start, e->vis_box_cur);
+                    bool want = e->vis_box_inverse ? !e->vis_show_cells
+                                                   : e->vis_show_cells;
+                    int changed = level_vis_set_rect(&e->level, r, want);
+                    e->vis_box_active = false;
+                    if (changed > 0) {
+                        e->floor_nav_valid[e->floor_index] = false;
+                        e->nav_ready = false;
+                        commit(e, want ? "Cells shown" : "Cells hidden");
+                    }
+                }
+                return;
+            }
         }
     }
 
     if (hovered && igIsMouseClicked(1) && !e->pan_active && !e->play_mode) {
         if (e->tool == TOOL_ROOM_COLOR) apply_room_color(e, world, true);
         else if (e->tool == TOOL_DOOR_COLOR) apply_door_color(e, world, true);
+        else if (e->tool == TOOL_VISIBILITY) apply_visibility(e, world, true);
         return;
     }
     if (hovered && igIsMouseClicked(0) && !e->pan_active) {
@@ -7559,7 +7590,7 @@ static void handle_canvas_input(Editor* e, bool hovered, bool have_pointer) {
             case TOOL_LABEL: begin_label_click(e, world); break;
             case TOOL_ROOM_COLOR: apply_room_color(e, world, false); break;
             case TOOL_DOOR_COLOR: apply_door_color(e, world, false); break;
-            case TOOL_VISIBILITY: apply_visibility(e, world); break;
+            case TOOL_VISIBILITY: apply_visibility(e, world, false); break;
             default: break;
         }
     }
@@ -7679,6 +7710,7 @@ static void draw_floor_selector(Editor* e, ImVec2 mouse, bool have_pointer) {
                 0.0f, NULL);
         }
 
+        continue;
         ImVec2 ca, cb;
         if (e->play_mode) continue;
         if (!floor_check_rect(e, i, &ca, &cb)) continue;
@@ -7969,31 +8001,43 @@ static void draw_stair_cues(const Editor* e) {
         for (int i = 0; i < lv->stairwell_count; i++) {
             const Stairwell* sw = &lv->stairwells[i];
             if (!stairwell_visible_on(sw, e->floor_index)) continue;
-            for (int end = 0; end < 2; end++) {
-                int to = end ? sw->high_floor : sw->low_floor;
-                if (to == e->floor_index) continue;
+            int end = sw->low_floor == e->floor_index ? 0 : 1;
+            int to = end ? sw->low_floor : sw->high_floor;
+            if (to != e->floor_index) {
                 Vec3 p = stairwell_mouth_point(sw, end != 0, 4.0f);
-                ImVec2 sp = world_to_screen(e, v3_xy(p));
-                char text[24];
-                snprintf(text, sizeof text, "%s %s",
-                         to > e->floor_index ? "^" : "v",
-                         FLOOR_LABELS[to]);
-                draw_floor_cue(dl, font, sp, text,
-                               col32a(to > e->floor_index ? 0x8be9fd : 0xffb86c,
-                                      230));
-            }
-            for (int k = 0; k < sw->landing_count; k++) {
-                const StairwellLanding* ld = &sw->landings[k];
-                if (ld->z <= (float)e->floor_index ||
-                    ld->z >= (float)(e->floor_index + 1)) {
-                    continue;
+                bool hidden = (e->play_mode || e->preview_hidden) &&
+                              !level_vis_is_visible(lv, v3_xy(p));
+                if (!hidden) {
+                    ImVec2 sp = world_to_screen(e, v3_xy(p));
+                    if (end == 0) sp.x -= 10.0f;
+                    else sp.x += 10.0f;
+                    char text[24];
+                    snprintf(text, sizeof text, "%s %s",
+                             to > e->floor_index ? "^" : "v",
+                             FLOOR_LABELS[to]);
+                    draw_floor_cue(
+                        dl, font, sp, text,
+                        col32a(to > e->floor_index ? 0x8be9fd : 0xffb86c, 230));
                 }
-                ImVec2 sp = world_to_screen(
-                    e, v2((ld->rect.min.x + ld->rect.max.x) * 0.5f,
-                          (ld->rect.min.y + ld->rect.max.y) * 0.5f));
-                char text[16];
-                snprintf(text, sizeof text, "%.1fF", ld->z + 1.0f);
-                draw_floor_cue(dl, font, sp, text, col32a(0xffb86c, 230));
+            }
+            bool show_landings = e->camera.zoom >= 1.2f ||
+                                 (e->play_mode && sw_ref(f, i) ==
+                                                       e->player_sw_ref) ||
+                                 e->play_debug;
+            if (show_landings) {
+                for (int k = 0; k < sw->landing_count; k++) {
+                    const StairwellLanding* ld = &sw->landings[k];
+                    if (ld->z <= (float)e->floor_index ||
+                        ld->z >= (float)(e->floor_index + 1)) {
+                        continue;
+                    }
+                    ImVec2 sp = world_to_screen(
+                        e, v2((ld->rect.min.x + ld->rect.max.x) * 0.5f,
+                              (ld->rect.min.y + ld->rect.max.y) * 0.5f));
+                    char text[16];
+                    snprintf(text, sizeof text, "%.1fF", ld->z + 1.0f);
+                    draw_floor_cue(dl, font, sp, text, col32a(0xffb86c, 230));
+                }
             }
         }
         for (int i = 0; i < lv->ladder_count; i++) {
@@ -8001,6 +8045,10 @@ static void draw_stair_cues(const Editor* e) {
             if (!ladder_visible_on(ld, e->floor_index)) continue;
             int to = ld->high_floor == e->floor_index ? ld->low_floor
                                                       : ld->high_floor;
+            if ((e->play_mode || e->preview_hidden) &&
+                !level_vis_is_visible(lv, ld->pos)) {
+                continue;
+            }
             ImVec2 sp = world_to_screen(e, ld->pos);
             char text[24];
             snprintf(text, sizeof text, "%s %s",
@@ -8068,7 +8116,7 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
 
     bool over_floors = false;
     if (have_pointer && e->floor_count > 1) {
-        int check = e->play_mode ? -1 : floor_check_at(e, mouse);
+        int check = -1;
         int tab = floor_tab_at(e, mouse);
         if (check >= 0) {
             over_floors = true;
@@ -8086,10 +8134,11 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     handle_canvas_input(e, hovered && inside && !over_floors, have_pointer);
 
     ImDrawList* dl = igGetWindowDrawList();
-    draw_grid(e);
     draw_image_onion(e);
     draw_nav_cells(e);
-    draw_nav_hover(e);
+    if (!e->play_mode || e->play_debug || e->player_place_pending) {
+        draw_nav_hover(e);
+    }
     draw_shape_preview(e);
     if (!e->play_mode) draw_labels(e);
     draw_spans(e);
@@ -8103,6 +8152,16 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
 
     if (have_pointer && e->gesture.kind == GESTURE_CHAIN) {
         draw_chain_preview(e, mouse);
+    }
+    if (!e->play_mode && e->tool == TOOL_VISIBILITY && e->vis_mode == 0 &&
+        hovered && inside) {
+        float half = VIS_CELL_SIZE * (float)e->vis_brush * 0.5f;
+        Vec2 w = screen_to_world(e, mouse);
+        Vec2 snap = v2(floorf(w.x / VIS_CELL_SIZE + 0.5f) * VIS_CELL_SIZE,
+                       floorf(w.y / VIS_CELL_SIZE + 0.5f) * VIS_CELL_SIZE);
+        ImVec2 pa = world_to_screen(e, v2(snap.x - half, snap.y - half));
+        ImVec2 pb = world_to_screen(e, v2(snap.x + half, snap.y + half));
+        ImDrawList_AddRectEx(dl, pa, pb, col32a(0x5aa0c8, 190), 0.0f, 1.2f, 0);
     }
     if (e->vis_box_active) {
         ImVec2 a = world_to_screen(e, e->vis_box_start);
@@ -8234,13 +8293,6 @@ static void draw_left_panel(Editor* e) {
     for (int i = 0; i < 3; i++) {
         if (tool_button(e, re2_tools[i])) switch_tool(e, re2_tools[i]);
     }
-
-    /* The Q lock row is always present so the panel does not jump while the
-       key is held; it lights up when the drawing tool will stay active. */
-    bool locked = q_lock_held(e);
-    igPushStyleColorImVec4(ImGuiCol_Text, v4c(locked ? ACCENT_COL : MUTED_COL, 1.0f));
-    igTextUnformatted(locked ? "Q lock: on" : "Q lock: off");
-    igPopStyleColorEx(1);
 
     igDummy((ImVec2){ 0.0f, 4.0f });
     heading("Tool options");
@@ -8488,10 +8540,14 @@ static void draw_left_panel(Editor* e) {
                 e->vis_mode = mode;
             }
             if (e->vis_mode == 0) {
-                int brush = e->vis_brush;
+                static const int sizes[4] = { 1, 3, 5, 9 };
+                int idx = 0;
+                for (int i = 0; i < 4; i++) {
+                    if (sizes[i] == e->vis_brush) idx = i;
+                }
                 igSetNextItemWidth(104.0f);
-                if (igCombo("Brush##vis", &brush, "1x1\03x3\05x5\09x9\0")) {
-                    e->vis_brush = brush + 1;
+                if (igCombo("Brush##vis", &idx, "1x1\03x3\05x5\09x9\0")) {
+                    e->vis_brush = sizes[idx];
                 }
             }
             igCheckbox("Preview hidden in Edit", &e->preview_hidden);
@@ -9125,45 +9181,87 @@ static void draw_inspector(Editor* e) {
         inspector_many(e);
     } else {
         heading("Inspector");
-        igTextDisabled("Nothing selected");
-        igDummy((ImVec2){ 0.0f, 4.0f });
-        heading("Level");
-        int visible_doors = 0;
-        for (int i = 0; i < e->level.door_count; i++) {
-            if (!e->level.doors[i].hidden) visible_doors++;
+        int room = -1;
+        int door = -1;
+        if (!e->play_mode && e->cursor_valid) {
+            room = level_room_at(&e->level, e->cursor_world);
+            if (room < 0) door = nearest_door(e, e->cursor_world);
         }
-        igText("Walls   %d", e->level.wall_count);
-        igText("Shapes  %d", e->level.shape_count);
-        igText("Doors   %d", visible_doors);
-        igText("Labels  %d", e->level.label_count);
-        igText("Stairs  %d", e->level.stairs_count);
-        igText("Stairwells %d", visible_stairwell_count(e, e->floor_index));
+        if (room >= 0) {
+            const RoomRegion* rr = &e->level.rooms[room];
+            igText("%s", rr->name);
+            igTextDisabled("Room color: %s",
+                           rr->color == ROOM_COLOR_RED ? "Red"
+                           : rr->color == ROOM_COLOR_BLUE ? "Blue"
+                                                          : "Default");
+            if (igButtonEx("Black##hr", (ImVec2){ 62.0f, 22.0f })) {
+                level_set_room_color(&e->level, room, ROOM_COLOR_NONE);
+                commit(e, "Room color set");
+            }
+            igSameLineEx(0.0f, 4.0f);
+            if (igButtonEx("Red##hr", (ImVec2){ 52.0f, 22.0f })) {
+                level_set_room_color(&e->level, room, ROOM_COLOR_RED);
+                commit(e, "Room color set");
+            }
+            igSameLineEx(0.0f, 4.0f);
+            if (igButtonEx("Blue##hr", (ImVec2){ 52.0f, 22.0f })) {
+                level_set_room_color(&e->level, room, ROOM_COLOR_BLUE);
+                commit(e, "Room color set");
+            }
+        } else if (door >= 0) {
+            igText("Door %d", door + 1);
+            igTextDisabled("Color: %s",
+                           e->level.doors[door].color == DOOR_COLOR_BLUE
+                               ? "Blue"
+                           : e->level.doors[door].color == DOOR_COLOR_RED
+                               ? "Red"
+                               : "White");
+            if (igButtonEx("White##hd", (ImVec2){ 60.0f, 22.0f })) {
+                level_set_door_color(&e->level, door, DOOR_COLOR_WHITE);
+                commit(e, "Door color set");
+            }
+            igSameLineEx(0.0f, 4.0f);
+            if (igButtonEx("Blue##hd", (ImVec2){ 52.0f, 22.0f })) {
+                level_set_door_color(&e->level, door, DOOR_COLOR_BLUE);
+                commit(e, "Door color set");
+            }
+            igSameLineEx(0.0f, 4.0f);
+            if (igButtonEx("Red##hd", (ImVec2){ 52.0f, 22.0f })) {
+                level_set_door_color(&e->level, door, DOOR_COLOR_RED);
+                commit(e, "Door color set");
+            }
+        } else {
+            igTextDisabled("Hover a room or door");
+        }
+        igDummy((ImVec2){ 0.0f, 4.0f });
+        heading("Floor summary");
+        int red = 0, blue = 0, plain = 0;
+        for (int i = 0; i < e->level.room_count; i++) {
+            if (e->level.rooms[i].color == ROOM_COLOR_RED) red++;
+            else if (e->level.rooms[i].color == ROOM_COLOR_BLUE) blue++;
+            else plain++;
+        }
+        int dw = 0, db = 0, dr = 0;
+        for (int i = 0; i < e->level.door_count; i++) {
+            if (e->level.doors[i].hidden) continue;
+            if (e->level.doors[i].color == DOOR_COLOR_BLUE) db++;
+            else if (e->level.doors[i].color == DOOR_COLOR_RED) dr++;
+            else dw++;
+        }
+        int vis = 0, total = 0;
+        level_vis_counts(&e->level, &vis, &total);
+        igText("Rooms  R%d B%d D%d", red, blue, plain);
+        igText("Doors  W%d B%d R%d", dw, db, dr);
+        igText("Cells  %d/%d (%.0f%%)", vis, total,
+               total > 0 ? 100.0f * (float)vis / (float)total : 0.0f);
         igDummy((ImVec2){ 0.0f, 4.0f });
         heading("Controls");
         igPushFontFloat(igGetFont(), 12.0f);
-        igTextDisabled("1 Select, 2 Line, 3 Rectangle, 4 Door, 5 Stairs, 6 Label");
-        igTextDisabled("Up/Down arrow changes floors in edit mode (wraps)");
-        igTextDisabled("F fit level, G toggle grid");
-        igTextDisabled("Shift-click adds; Ctrl-click toggles");
-        igTextDisabled("Drag a box to mark wall sections for cutting");
-        igTextDisabled("Drag selected edges to reshape them");
-        igTextDisabled("Drag a wall corner to resize the walls that meet there");
-        igTextDisabled("Drag a stair edge to resize its footprint");
-        igTextDisabled("Drag a stairwell flight or landing edge to resize");
-        igTextDisabled("Drag a group to move walls, doors, labels, or stairs");
-        igTextDisabled("Drag a door to slide; drag an end to resize");
-        igTextDisabled("Delete removes every selected object");
-        igTextDisabled("Ctrl+C copy, Ctrl+V paste across floors");
-        igTextDisabled("L locks or unlocks the selection");
-        igTextDisabled("Esc deselects then cancels a draft");
-        igTextDisabled("Ctrl+Z undo, Ctrl+Shift+Z redo");
-        igTextDisabled("Ctrl+S save, Ctrl+O open");
-        igTextDisabled("P play mode   Space pause   C center player   Esc stop");
-        igTextDisabled("D in play mode toggles the stair guide drawing");
-        igTextDisabled("Play: click waypoints, double-click to walk");
-        igTextDisabled("Middle-drag or Space+drag pans");
-        igTextDisabled("Wheel zooms around the cursor");
-        igTextDisabled("Ctrl+0 resets the zoom to 100 percent");
+        igTextDisabled("1 Room Color  2 Door Color  3 Visibility");
+        igTextDisabled("P play   Space pause   C center player");
+        igTextDisabled("F fit   Up/Down floors   Esc cancel");
+        igTextDisabled("Ctrl+Z undo  Ctrl+Shift+Z redo  Ctrl+S save");
+        igTextDisabled("Middle/Space+drag pan   Wheel zoom");
         igPopFont();
         igDummy((ImVec2){ 0.0f, 6.0f });
         igTextDisabled("%s", e->current_path);
@@ -9967,8 +10065,8 @@ static void handle_shortcuts(Editor* e) {
                 set_status(e, false, "Line tool locked");
                 return;
             }
-            e->tool = TOOL_SELECT;
-            set_status(e, false, "Select tool");
+            cancel_transient(e);
+            set_status(e, false, "Tool cancelled");
             return;
         }
         if (gesture_is_drag(e)) {
@@ -10175,7 +10273,9 @@ Editor* editor_create(const char* startup_path) {
         path,
     };
     bool have_floors = !startup_path || startup_path[0] == '\0' ||
-                       strcmp(path, "levels/re2-library.lvl") == 0;
+                       strcmp(path, "levels/re2-library.lvl") == 0 ||
+                       strcmp(path, "levels/re2-library-1f.lvl") == 0 ||
+                       strcmp(path, "levels/re2-library-2f.lvl") == 0;
     for (int i = 0; i < FLOOR_MAX && have_floors; i++) {
         have_floors = file_exists(companions[i]);
     }
@@ -10209,12 +10309,12 @@ Editor* editor_create(const char* startup_path) {
             e->player_z =
                 pf->player_z_set ? pf->player_z : (float)e->player_floor;
         }
-        e->floor_index = FLOOR_DEFAULT;
-        e->level = e->floor_levels[FLOOR_DEFAULT];
+        e->floor_index = e->player_floor >= 0 ? e->player_floor : FLOOR_DEFAULT;
+        e->level = e->floor_levels[e->floor_index];
         snprintf(e->current_path, sizeof e->current_path, "%s",
-                 e->floor_paths[FLOOR_DEFAULT]);
+                 e->floor_paths[e->floor_index]);
         snprintf(e->path_buf, sizeof e->path_buf, "%s", e->current_path);
-        loaded = e->floor_loaded[FLOOR_DEFAULT];
+        loaded = e->floor_loaded[e->floor_index];
     } else if (file_exists(path)) {
         LevelError err;
         if (level_load(&e->level, path, &err)) {
@@ -10268,6 +10368,160 @@ static void map_world_line(const Editor* e, Vec2 a, Vec2 b, float width,
     map_render_line(pa.x, pa.y, pb.x, pb.y, width, color);
 }
 
+static void map_blueprint_grid(const Editor* e) {
+    if (!e->show_grid) return;
+    const float step = 18.0f;
+    ImVec2 tl = world_to_screen(e, v2(-400.0f, -400.0f));
+    ImVec2 br = world_to_screen(e, v2(500.0f, 500.0f));
+    (void)tl;
+    (void)br;
+    Vec2 min = screen_to_world(e, (ImVec2){ e->canvas.min.x, e->canvas.min.y });
+    Vec2 max = screen_to_world(e, (ImVec2){ e->canvas.max.x, e->canvas.max.y });
+    float x0 = floorf(min.x / step) * step;
+    float y0 = floorf(min.y / step) * step;
+    unsigned col = map_col(0x1d242b, 0.42f);
+    const float dash = 4.0f, gap = 6.0f;
+    for (float x = x0; x <= max.x; x += step) {
+        ImVec2 p = world_to_screen(e, v2(x, 0.0f));
+        for (float y = e->canvas.min.y; y < e->canvas.max.y; y += dash + gap) {
+            map_render_line_plain(p.x, y, p.x,
+                                  fminf(y + dash, e->canvas.max.y), 1.0f, col);
+        }
+    }
+    for (float y = y0; y <= max.y; y += step) {
+        ImVec2 p = world_to_screen(e, v2(0.0f, y));
+        for (float x = e->canvas.min.x; x < e->canvas.max.x; x += dash + gap) {
+            map_render_line_plain(x, p.y,
+                                  fminf(x + dash, e->canvas.max.x), p.y, 1.0f,
+                                  col);
+        }
+    }
+}
+
+static void map_stair_flight(const Editor* e, const StairwellFlight* fl,
+                             float alpha) {
+    Rect r = fl->rect;
+    bool horiz = stairwell_flight_is_horizontal(fl->dir);
+    int steps = fl->steps > 0 ? fl->steps : 1;
+    bool bright_at_max = fl->dir == STAIR_CLIMB_SOUTH ||
+                         fl->dir == STAIR_CLIMB_EAST;
+    for (int q = 0; q <= steps; q++) {
+        float t = (float)q / (float)steps;
+        float grad = bright_at_max ? t : 1.0f - t;
+        float a = 0.28f + 0.62f * grad;
+        if (horiz) {
+            float x = r.min.x + (r.max.x - r.min.x) * t;
+            map_world_line(e, v2(x, r.min.y), v2(x, r.max.y), 1.2f,
+                           map_col(0xa8adb2, a * alpha));
+        } else {
+            float y = r.min.y + (r.max.y - r.min.y) * t;
+            map_world_line(e, v2(r.min.x, y), v2(r.max.x, y), 1.2f,
+                           map_col(0xa8adb2, a * alpha));
+        }
+    }
+    unsigned rail = map_col(0xd0d4d8, alpha);
+    if (horiz) {
+        map_world_line(e, v2(r.min.x, r.min.y), v2(r.max.x, r.min.y), 1.4f,
+                       rail);
+        map_world_line(e, v2(r.min.x, r.max.y), v2(r.max.x, r.max.y), 1.4f,
+                       rail);
+    } else {
+        map_world_line(e, v2(r.min.x, r.min.y), v2(r.min.x, r.max.y), 1.4f,
+                       rail);
+        map_world_line(e, v2(r.max.x, r.min.y), v2(r.max.x, r.max.y), 1.4f,
+                       rail);
+    }
+    Vec2 c = v2((r.min.x + r.max.x) * 0.5f, (r.min.y + r.max.y) * 0.5f);
+    Vec2 dir = stairwell_flight_dir_vec(fl->dir);
+    Vec2 side = v2(-dir.y, dir.x);
+    Vec2 tip = v2_add(c, v2_scale(dir, 4.0f));
+    Vec2 a = v2_add(v2_sub(c, v2_scale(dir, 1.5f)), v2_scale(side, 2.8f));
+    Vec2 b = v2_add(v2_sub(c, v2_scale(dir, 1.5f)), v2_scale(side, -2.8f));
+    unsigned chev = map_col(0x6f7b8a, 0.85f * alpha);
+    map_world_line(e, tip, a, 1.3f, chev);
+    map_world_line(e, tip, b, 1.3f, chev);
+}
+
+static void map_one_stairwell(const Editor* e, const Stairwell* sw,
+                              float alpha) {
+    if (!sw || alpha <= 0.02f) return;
+    for (int k = 0; k < sw->flight_count; k++) {
+        map_stair_flight(e, &sw->flights[k], alpha);
+    }
+}
+
+static void map_stairwells(const Editor* e) {
+    float view_z = current_view_z(e);
+    const Stairwell* active = NULL;
+    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
+        const Level* lv = level_for_floor_const(e, f);
+        if (!lv) continue;
+        for (int i = 0; i < lv->stairwell_count; i++) {
+            const Stairwell* sw = &lv->stairwells[i];
+            if (e->play_mode && sw_ref(f, i) == e->player_sw_ref) active = sw;
+        }
+    }
+    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
+        const Level* lv = level_for_floor_const(e, f);
+        if (!lv) continue;
+        for (int i = 0; i < lv->stairwell_count; i++) {
+            const Stairwell* sw = &lv->stairwells[i];
+            if (sw == active) continue;
+            if (!e->play_mode && !stairwell_visible_on(sw, e->floor_index)) {
+                continue;
+            }
+            if (e->play_mode) {
+                if (view_z < (float)sw->low_floor - 0.01f ||
+                    view_z > (float)sw->high_floor + 0.01f) {
+                    continue;
+                }
+            }
+            float dist = 0.0f;
+            if (view_z < (float)sw->low_floor) dist = sw->low_floor - view_z;
+            if (view_z > (float)sw->high_floor) dist = view_z - sw->high_floor;
+            float alpha = e->play_mode ? clampf(1.0f - dist, 0.0f, 1.0f) : 1.0f;
+            if (active &&
+                rect_overlaps(stairwell_bounds(sw), stairwell_bounds(active))) {
+                alpha *= 0.35f;
+            }
+            map_one_stairwell(e, sw, alpha);
+        }
+    }
+    if (active) map_one_stairwell(e, active, 1.0f);
+}
+
+static void map_ladders(const Editor* e) {
+    int floor = e->play_mode ? (int)floorf(current_view_z(e)) : e->floor_index;
+    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
+        const Level* lv = level_for_floor_const(e, f);
+        if (!lv) continue;
+        for (int i = 0; i < lv->ladder_count; i++) {
+            const Ladder* ld = &lv->ladders[i];
+            if (!ladder_visible_on(ld, floor)) continue;
+            float w = 5.0f, h = 10.0f;
+            Vec2 p = ld->pos;
+            unsigned back = map_col(0x050506, 0.95f);
+            unsigned col = map_col(0xe4e6e8, 1.0f);
+            map_world_line(e, v2(p.x - w, p.y - h), v2(p.x - w, p.y + h), 4.0f,
+                           back);
+            map_world_line(e, v2(p.x + w, p.y - h), v2(p.x + w, p.y + h), 4.0f,
+                           back);
+            for (int k = 0; k < 4; k++) {
+                float y = p.y - h + (2.0f * h) * (float)k / 3.0f;
+                map_world_line(e, v2(p.x - w, y), v2(p.x + w, y), 3.6f, back);
+            }
+            map_world_line(e, v2(p.x - w, p.y - h), v2(p.x - w, p.y + h), 1.4f,
+                           col);
+            map_world_line(e, v2(p.x + w, p.y - h), v2(p.x + w, p.y + h), 1.4f,
+                           col);
+            for (int k = 0; k < 4; k++) {
+                float y = p.y - h + (2.0f * h) * (float)k / 3.0f;
+                map_world_line(e, v2(p.x - w, y), v2(p.x + w, y), 1.2f, col);
+            }
+        }
+    }
+}
+
 static void map_floor(const Editor* e, const Level* lv, float alpha) {
     if (!lv || alpha <= 0.001f) return;
     int hover_room = -1;
@@ -10280,6 +10534,16 @@ static void map_floor(const Editor* e, const Level* lv, float alpha) {
                        : room->color == ROOM_COLOR_BLUE ? 0x1e3c4e
                                                         : 0x040506;
         float a = room->color == ROOM_COLOR_NONE ? 0.0f : 0.62f * alpha;
+        if (i == hover_room) {
+            for (int k = 0; k < room->rect_count; k++) {
+                Rect hr = room->rects[k];
+                unsigned hc = map_col(0x5aa0c8, 0.9f);
+                map_world_line(e, hr.min, v2(hr.max.x, hr.min.y), 1.8f, hc);
+                map_world_line(e, v2(hr.max.x, hr.min.y), hr.max, 1.8f, hc);
+                map_world_line(e, hr.max, v2(hr.min.x, hr.max.y), 1.8f, hc);
+                map_world_line(e, v2(hr.min.x, hr.max.y), hr.min, 1.8f, hc);
+            }
+        }
         if (a <= 0.0f) continue;
         for (int k = 0; k < room->rect_count; k++) {
             ImVec2 p0 = world_to_screen(e, room->rects[k].min);
@@ -10289,20 +10553,6 @@ static void map_floor(const Editor* e, const Level* lv, float alpha) {
             unsigned edge_rgb = room->color == ROOM_COLOR_RED ? 0x260709
                                 : room->color == ROOM_COLOR_BLUE ? 0x0d1c26
                                                                  : 0x040506;
-            if (i == hover_room) {
-                map_world_line(e, room->rects[k].min,
-                               v2(room->rects[k].max.x, room->rects[k].min.y),
-                               1.8f, map_col(0x5aa0c8, 0.9f));
-                map_world_line(e, v2(room->rects[k].max.x, room->rects[k].min.y),
-                               room->rects[k].max, 1.8f,
-                               map_col(0x5aa0c8, 0.9f));
-                map_world_line(e, room->rects[k].max,
-                               v2(room->rects[k].min.x, room->rects[k].max.y),
-                               1.8f, map_col(0x5aa0c8, 0.9f));
-                map_world_line(e, v2(room->rects[k].min.x, room->rects[k].max.y),
-                               room->rects[k].min, 1.8f,
-                               map_col(0x5aa0c8, 0.9f));
-            }
             for (int band = 0; band < 8; band++) {
                 float e0 = 1.5f * (float)band;
                 float e1 = e0 + 1.5f;
@@ -10371,49 +10621,6 @@ static void map_floor(const Editor* e, const Level* lv, float alpha) {
             }
         }
     }
-    for (int si = 0; si < lv->stairwell_count; si++) {
-        const Stairwell* sw = &lv->stairwells[si];
-        if (!stairwell_visible_on(sw, e->floor_index) && !e->play_mode) {
-            continue;
-        }
-        for (int k = 0; k < sw->flight_count; k++) {
-            const StairwellFlight* fl = &sw->flights[k];
-            Rect r = fl->rect;
-            bool horiz = stairwell_flight_is_horizontal(fl->dir);
-            int steps = fl->steps > 0 ? fl->steps : 1;
-            for (int q = 0; q <= steps; q++) {
-                float t = (float)q / (float)steps;
-                float a = 0.28f + 0.62f * t;
-                if (horiz) {
-                    float x = r.min.x + (r.max.x - r.min.x) * t;
-                    map_world_line(e, v2(x, r.min.y), v2(x, r.max.y), 1.2f,
-                                   map_col(0xa8adb2, a * alpha));
-                } else {
-                    float y = r.min.y + (r.max.y - r.min.y) * t;
-                    map_world_line(e, v2(r.min.x, y), v2(r.max.x, y), 1.2f,
-                                   map_col(0xa8adb2, a * alpha));
-                }
-            }
-            unsigned rail = map_col(0xd0d4d8, alpha);
-            map_world_line(e, r.min, v2(r.max.x, r.min.y), 1.4f, rail);
-            map_world_line(e, v2(r.min.x, r.max.y), r.max, 1.4f, rail);
-        }
-    }
-    for (int i = 0; i < lv->ladder_count; i++) {
-        const Ladder* ld = &lv->ladders[i];
-        if (!ladder_visible_on(ld, e->floor_index) && !e->play_mode) continue;
-        float w = 5.0f, h = 10.0f;
-        Vec2 p = ld->pos;
-        unsigned col = map_col(0xe4e6e8, alpha);
-        map_world_line(e, v2(p.x - w, p.y - h), v2(p.x - w, p.y + h), 1.4f,
-                       col);
-        map_world_line(e, v2(p.x + w, p.y - h), v2(p.x + w, p.y + h), 1.4f,
-                       col);
-        for (int k = 0; k < 4; k++) {
-            float y = p.y - h + (2.0f * h) * (float)k / 3.0f;
-            map_world_line(e, v2(p.x - w, y), v2(p.x + w, y), 1.2f, col);
-        }
-    }
 }
 
 void editor_render_map(Editor* e) {
@@ -10421,6 +10628,7 @@ void editor_render_map(Editor* e) {
     Rect canvas = e->canvas;
     if (canvas.max.x - canvas.min.x < 4.0f) return;
     map_render_begin(canvas, sapp_dpi_scale());
+    map_blueprint_grid(e);
     if (e->play_mode && e->player_floor >= 0) {
         float lo_a = 1.0f, hi_a = 0.0f;
         crossfade_alphas(e, &lo_a, &hi_a);
@@ -10439,9 +10647,11 @@ void editor_render_map(Editor* e) {
                       e->onion_alpha);
         }
     }
-    if ((e->play_mode || e->preview_hidden) && e->level.vis.initialized) {
+    map_stairwells(e);
+    map_ladders(e);
+    if (e->level.vis.initialized) {
         const VisGrid* vis = &e->level.vis;
-        float alpha = e->play_mode ? 1.0f : 0.55f;
+        float alpha = (e->play_mode || e->preview_hidden) ? 1.0f : 0.22f;
         unsigned mask = map_col(0x040506, alpha);
         for (int r = 0; r < vis->rows; r++) {
             for (int c = 0; c < vis->cols; c++) {
@@ -10455,7 +10665,8 @@ void editor_render_map(Editor* e) {
                 map_render_quad(p0.x, p0.y, p1.x, p1.y, mask, mask, mask,
                                 mask);
                 if (!e->play_mode) {
-                    unsigned hatch = map_col(0x1d242b, 0.42f);
+                    unsigned hatch = map_col(0x1d242b,
+                                             e->preview_hidden ? 0.20f : 0.42f);
                     map_render_line(p0.x, p1.y, p1.x, p0.y, 1.0f, hatch);
                 }
             }
@@ -10466,15 +10677,26 @@ void editor_render_map(Editor* e) {
         if (owner && owner->player_present &&
             fabsf(e->player_z - current_view_z(e)) < 0.99f) {
             ImVec2 c = world_to_screen(e, owner->player_pos);
-            float rad = 28.0f;
-            for (int k = 0; k < 16; k++) {
-                float a0 = (float)k / 16.0f * 6.2831853f;
-                float a1 = (float)(k + 1) / 16.0f * 6.2831853f;
-                map_render_tri(c.x, c.y, map_col(0xfff1c4, 0.28f),
-                               c.x + cosf(a0) * rad, c.y + sinf(a0) * rad,
-                               map_col(0xfff1c4, 0.0f),
-                               c.x + cosf(a1) * rad, c.y + sinf(a1) * rad,
-                               map_col(0xfff1c4, 0.0f));
+            float rad = 30.0f;
+            for (int ring = 0; ring < 8; ring++) {
+                float r0 = rad * (float)ring / 8.0f;
+                float r1 = rad * (float)(ring + 1) / 8.0f;
+                float a0 = expf(-3.2f * (r0 / rad) * (r0 / rad)) * 0.22f;
+                float a1 = expf(-3.2f * (r1 / rad) * (r1 / rad)) * 0.22f;
+                for (int k = 0; k < 20; k++) {
+                    float t0 = (float)k / 20.0f * 6.2831853f;
+                    float t1 = (float)(k + 1) / 20.0f * 6.2831853f;
+                    Vec2 p00 = v2(c.x + cosf(t0) * r0, c.y + sinf(t0) * r0);
+                    Vec2 p10 = v2(c.x + cosf(t1) * r0, c.y + sinf(t1) * r0);
+                    Vec2 p01 = v2(c.x + cosf(t0) * r1, c.y + sinf(t0) * r1);
+                    Vec2 p11 = v2(c.x + cosf(t1) * r1, c.y + sinf(t1) * r1);
+                    unsigned ca = map_col(0xfff1c4, a0);
+                    unsigned cb = map_col(0xfff1c4, a1);
+                    map_render_tri(p00.x, p00.y, ca, p10.x, p10.y, ca,
+                                   p11.x, p11.y, cb);
+                    map_render_tri(p00.x, p00.y, ca, p11.x, p11.y, cb,
+                                   p01.x, p01.y, cb);
+                }
             }
             float hd = owner->player_heading;
             Vec2 fwd = v2(sinf(hd), -cosf(hd));
@@ -10492,6 +10714,11 @@ void editor_render_map(Editor* e) {
             map_render_tri(tip.x, tip.y, map_col(0xffe999, 1.0f), mid.x, mid.y,
                            map_col(0xffe999, 1.0f), r.x, r.y,
                            map_col(0xd8b35a, 1.0f));
+            unsigned outl = map_col(0x181006, 1.0f);
+            map_render_line(tip.x, tip.y, l.x, l.y, 3.0f, outl);
+            map_render_line(l.x, l.y, mid.x, mid.y, 3.0f, outl);
+            map_render_line(mid.x, mid.y, r.x, r.y, 3.0f, outl);
+            map_render_line(r.x, r.y, tip.x, tip.y, 3.0f, outl);
         }
     }
     map_render_finish();
