@@ -4054,19 +4054,19 @@ static void draw_left_panel(Editor* e) {
                     if (sizes[i] == e->vis_brush) idx = i;
                 }
                 igSetNextItemWidth(104.0f);
-                if (igCombo("Brush##vis", &idx, "1x1\03x3\05x5\09x9\0")) {
+                if (igCombo("Brush##vis", &idx, "1x1\0" "3x3\0" "5x5\0" "9x9\0")) {
                     e->vis_brush = sizes[idx];
                 }
             }
-            igCheckbox("Preview hidden in Edit", &e->preview_hidden);
-            if (igCheckbox("Block hidden nav (Play mode)",
+            igCheckbox("Preview hidden", &e->preview_hidden);
+            if (igCheckbox("Block hidden nav",
                            &e->block_hidden_nav)) {
                 for (int f = 0; f < FLOOR_MAX; f++) e->floor_nav_valid[f] = false;
                 e->nav_ready = false;
             }
             int visible = 0, total = 0;
             level_vis_counts(&e->level, &visible, &total);
-            igTextDisabled("%d / %d cells visible", visible, total);
+            igTextDisabled("%d/%d visible", visible, total);
             if (igButtonEx("Show all (floor)", (ImVec2){ -FLT_MIN, 22.0f })) {
                 level_vis_set_all(&e->level, true);
                 e->floor_nav_valid[e->floor_index] = false;

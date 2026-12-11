@@ -38,6 +38,7 @@ static struct {
     sg_image vis_img[3];
     sg_view vis_view[3];
     sg_sampler vis_smp;
+    sg_sampler dist_smp;
     sg_image fallback_img;
     sg_view fallback_view;
     uint8_t fallback_byte;
@@ -62,7 +63,7 @@ static struct {
     int band_count;
     int band_start;
     int band_floor;
-    uint8_t dist_data[20000 * 4];
+    uint8_t dist_data[420 * 360 * 4];
     sg_shader player_shader;
     sg_pipeline player_pip;
     sg_pipeline glow_pip;
@@ -126,7 +127,7 @@ static const char* BG_FS =
     "uniform sampler2D u_vis_tex;\n"
     "out vec4 frag_color;\n"
     "void main(){\n"
-    " vec2 screen = v_uv * u_canvas.zw;\n"
+    " vec2 screen = vec2(v_uv.x * u_canvas.z, (1.0 - v_uv.y) * u_canvas.w);\n"
     " vec2 world = u_cam.xy + (screen - u_canvas.zw * 0.5) / u_cam.z;\n"
     " vec3 base = vec3(4.0,5.0,6.0)/255.0;\n"
     " vec3 col = base;\n"
@@ -340,6 +341,12 @@ static void m_init(void) {
     bpd.sample_count = pd.sample_count;
     bpd.colors[0].blend.enabled = false;
     mr.bg_pip = sg_make_pipeline(&bpd);
+    mr.dist_smp = sg_make_sampler(&(sg_sampler_desc){
+        .min_filter = SG_FILTER_LINEAR,
+        .mag_filter = SG_FILTER_LINEAR,
+        .wrap_u = SG_WRAP_CLAMP_TO_EDGE,
+        .wrap_v = SG_WRAP_CLAMP_TO_EDGE,
+    });
     mr.vis_smp = sg_make_sampler(&(sg_sampler_desc){
         .min_filter = SG_FILTER_NEAREST,
         .mag_filter = SG_FILTER_NEAREST,
@@ -568,12 +575,16 @@ void map_render_line(float x0, float y0, float x1, float y1, float width,
 static void build_dist(int floor, const Level* level) {
     if (mr.dist_ready[floor] || !level || !level->vis.initialized) return;
     const VisGrid* vis = &level->vis;
-    int total = vis->cols * vis->rows;
-    if (total <= 0 || total > 20000) return;
+    float extent_x = vis->cols * vis->cell;
+    float extent_y = vis->rows * vis->cell;
+    int dcols = (int)(extent_x / 3.0f);
+    int drows = (int)(extent_y / 3.0f);
+    if (dcols < 1 || drows < 1 || dcols > 420 || drows > 360) return;
+    int total = dcols * drows;
     for (int i = 0; i < total; i++) {
-        int c = i % vis->cols, r = i / vis->cols;
-        Vec2 p = v2(vis->origin.x + (c + 0.5f) * vis->cell,
-                    vis->origin.y + (r + 0.5f) * vis->cell);
+        int c = i % dcols, r = i / dcols;
+        Vec2 p = v2(vis->origin.x + (c + 0.5f) * 3.0f,
+                    vis->origin.y + (r + 0.5f) * 3.0f);
         float best = 18.0f;
         for (int wi = 0; wi < level->wall_count; wi++) {
             const Wall* w = &level->walls[wi];
@@ -591,8 +602,8 @@ static void build_dist(int floor, const Level* level) {
     sg_image_desc id;
     memset(&id, 0, sizeof id);
     id.type = SG_IMAGETYPE_2D;
-    id.width = vis->cols;
-    id.height = vis->rows;
+    id.width = dcols;
+    id.height = drows;
     id.num_mipmaps = 1;
     id.pixel_format = SG_PIXELFORMAT_RGBA8;
     id.usage.write_unsealed = true;
@@ -601,7 +612,7 @@ static void build_dist(int floor, const Level* level) {
         .src = { .data = { .ptr = mr.dist_data,
                            .size = (size_t)total * 4 } },
         .dst = { .image = mr.dist_img[floor], .mip_level = 0 },
-        .size = { .width = vis->cols, .height = vis->rows, .num_slices = 1 },
+        .size = { .width = dcols, .height = drows, .num_slices = 1 },
     });
     sg_seal_image(mr.dist_img[floor]);
     mr.dist_view[floor] =
@@ -748,6 +759,7 @@ void map_render_draw(void) {
                 .views[0] = mr.vis_view[b->floor],
                 .views[1] = mr.dist_view[b->floor],
                 .samplers[0] = mr.vis_smp,
+                .samplers[1] = mr.dist_smp,
             });
             sg_apply_uniforms(0, &(sg_range){ cv, sizeof cv });
             sg_apply_uniforms(1, &(sg_range){ fu, sizeof fu });
@@ -796,6 +808,7 @@ void map_render_shutdown(void) {
     }
     if (mr.fallback_view.id) sg_destroy_view(mr.fallback_view);
     if (mr.fallback_img.id) sg_destroy_image(mr.fallback_img);
+    sg_destroy_sampler(mr.dist_smp);
     sg_destroy_sampler(mr.vis_smp);
     for (int i = 0; i < 3; i++) {
         if (mr.dist_view[i].id) sg_destroy_view(mr.dist_view[i]);
