@@ -120,8 +120,8 @@ void map_render_quad(float x0, float y0, float x1, float y1, unsigned c00,
     map_render_tri(x0, y0, c00, x1, y1, c11, x0, y1, c01);
 }
 
-void map_render_line(float x0, float y0, float x1, float y1, float width,
-                     unsigned color) {
+static void line_quad(float x0, float y0, float x1, float y1, float width,
+                      unsigned color) {
     float dx = x1 - x0, dy = y1 - y0;
     float len = sqrtf(dx * dx + dy * dy);
     if (len < 0.001f) return;
@@ -133,6 +133,14 @@ void map_render_line(float x0, float y0, float x1, float y1, float width,
     float ex = x0 - nx, ey = y0 - ny;
     map_render_tri(ax, ay, color, bx, by, color, cx, cy, color);
     map_render_tri(ax, ay, color, cx, cy, color, ex, ey, color);
+}
+
+void map_render_line(float x0, float y0, float x1, float y1, float width,
+                     unsigned color) {
+    unsigned a = (color >> 24) & 0xffu;
+    unsigned halo = (color & 0x00ffffffu) | ((a * 3u / 10u) << 24);
+    line_quad(x0, y0, x1, y1, width + 2.0f, halo);
+    line_quad(x0, y0, x1, y1, width, color);
 }
 
 void map_render_finish(void) {

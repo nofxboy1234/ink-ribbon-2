@@ -10303,10 +10303,10 @@ static void map_floor(const Editor* e, const Level* lv, float alpha) {
                                room->rects[k].min, 1.8f,
                                map_col(0x5aa0c8, 0.9f));
             }
-            for (int band = 0; band < 3; band++) {
-                float e0 = 3.0f * (float)band;
-                float e1 = e0 + 3.0f;
-                unsigned shade = map_col(edge_rgb, a * 0.18f);
+            for (int band = 0; band < 8; band++) {
+                float e0 = 1.5f * (float)band;
+                float e1 = e0 + 1.5f;
+                unsigned shade = map_col(edge_rgb, a * 0.08f);
                 map_render_quad(p0.x + e0, p0.y + e0, p1.x - e0, p0.y + e1,
                                 shade, shade, shade, shade);
                 map_render_quad(p0.x + e0, p1.y - e1, p1.x - e0, p1.y - e0,
