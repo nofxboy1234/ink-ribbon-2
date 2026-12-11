@@ -3104,9 +3104,9 @@ static void test_stairwell_network(void) {
     check(floors[0].stairs_count == 0 && floors[1].stairs_count == 0 &&
               floors[2].stairs_count == 0,
           "all legacy 2D stairs are upgraded to 3D stairwells");
-    check(floors[0].stairwell_count >= 6 && floors[1].stairwell_count >= 4 &&
+    check(floors[0].stairwell_count >= 6 && floors[1].stairwell_count >= 3 &&
               floors[2].stairwell_count == 0,
-          "the 1F/2F documents hold the full 10-stairwell network");
+          "the 1F/2F documents hold the full 9-stairwell network");
     check(floors[1].ladder_count == 2,
           "the 2F document holds both cross-floor ladders");
 

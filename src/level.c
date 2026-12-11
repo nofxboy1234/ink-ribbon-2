@@ -2881,17 +2881,17 @@ bool level_load(Level* level, const char* path, LevelError* err) {
                 ok = fail_line(err, line_no, "duplicate wall id");
                 break;
             }
-            if (!wall_ok(a, b)) {
-                bool zero = fabsf(b.x - a.x) <= ORTHO_EPS &&
-                            fabsf(b.y - a.y) <= ORTHO_EPS;
-                ok = fail_line(err, line_no,
-                               zero ? "zero-length wall" : "non-orthogonal wall");
-                break;
-            }
             int detail = 0;
             char* extra = next_token(&save);
             int detail_flag = 0;
             if (extra && parse_int(extra, &detail_flag)) detail = detail_flag;
+            bool zero = fabsf(b.x - a.x) <= ORTHO_EPS &&
+                        fabsf(b.y - a.y) <= ORTHO_EPS;
+            if (zero || (!detail && !wall_ok(a, b))) {
+                ok = fail_line(err, line_no,
+                               zero ? "zero-length wall" : "non-orthogonal wall");
+                break;
+            }
             wall_lines[tmp.wall_count] = line_no;
             tmp.walls[tmp.wall_count++] = (Wall){ id, shape, a, b, false,
                                                   detail != 0 };

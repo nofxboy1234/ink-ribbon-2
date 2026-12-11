@@ -897,7 +897,7 @@ static void set_play_mode(Editor* e, bool on) {
             /* Entering play mode keeps the current pan. The camera pans to
                the player only when a path starts or C is pressed. */
             e->follow_player = false;
-            set_status(e, false, "Play mode: click waypoints; double-click to walk; stair landings change floors");
+            set_status(e, false, "Play mode: click waypoints; double-click to walk; P exits");
         } else if (e->player_floor >= 0 && e->player_floor != e->floor_index) {
             set_status(e, false,
                        "Player on %s; click a cell here to set a target",
@@ -2557,7 +2557,7 @@ static void cross_repro_frame(Editor* e) {
     if (stage == 0) {
         bool reverse = strcmp(mode, "reverse") == 0;
         int target_floor = reverse ? 0 : 2;
-        Vec2 target = reverse ? v2(316.0f, -76.0f) : v2(296.0f, -95.5f);
+        Vec2 target = reverse ? v2(312.0f, -88.0f) : v2(284.0f, -84.0f);
         const char* target_env = getenv("INK_REPRO_TARGET");
         if (target_env && target_env[0]) {
             float tx, ty;

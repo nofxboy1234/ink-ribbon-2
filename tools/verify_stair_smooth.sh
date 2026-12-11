@@ -261,35 +261,35 @@ run_case() {
 }
 
 failures=0
-echo "== forward: 1F (316, -76, 0.0) -> 3F (296, -95.5, 2.0) =="
-run_case "forward" "re2-library-1f.lvl" 316 -76 "" 296 -95.5 2 2.0 2 ||
+echo "== forward: 1F (312, -88, 0.0) -> 3F (284, -84, 2.0) =="
+run_case "forward" "re2-library-1f.lvl" 312 -88 "" 284 -84 2 2.0 2 ||
     failures=1
-echo "== reverse: 3F (296, -95.5, 2.0) -> 1F (316, -76, 0.0) =="
-run_case "reverse" "re2-library.lvl" 296 -95.5 2.0 316 -76 0 0.0 0 ||
+echo "== reverse: 3F (284, -84, 2.0) -> 1F (312, -88, 0.0) =="
+run_case "reverse" "re2-library.lvl" 284 -84 2.0 312 -88 0 0.0 0 ||
     failures=1
-echo "== interactive double-click: 1F (316, -76) -> 3F =="
-run_case "interactive_forward" "re2-library-1f.lvl" 316 -76 "" 296 -95.5 2 \
+echo "== interactive double-click: 1F (312, -88) -> 3F =="
+run_case "interactive_forward" "re2-library-1f.lvl" 312 -88 "" 284 -84 2 \
     2.0 2 || failures=1
-echo "== mid-landing stop: 1F -> 1.5F landing (328, -140, 0.5) =="
-run_case "landing_stop" "re2-library-1f.lvl" 316 -76 "" 328 -140 0 0.5 1 ||
+echo "== mid-landing stop: 1F -> 1.5F landing (321, -153, 0.5) =="
+run_case "landing_stop" "re2-library-1f.lvl" 312 -88 "" 321 -153 0 0.5 1 ||
     failures=1
-echo "== mid-flight stop: 1F -> z=0.25 at (320, -110) =="
-run_case "mid_flight_stop" "re2-library-1f.lvl" 316 -76 "" 320 -110 0 0.25 0 ||
+echo "== mid-flight stop: 1F -> z=0.25 at (312, -122.5) =="
+run_case "mid_flight_stop" "re2-library-1f.lvl" 312 -88 "" 312 -122.5 0 0.25 0 ||
     failures=1
-echo "== mid-landing up: 1.5F (328, -140, 0.5) -> 3F (296, -95.5, 2.0) =="
-run_case "landing_up" "re2-library-1f.lvl" 328 -140 0.5 296 -95.5 2 2.0 2 ||
+echo "== mid-landing up: 1.5F (321, -153, 0.5) -> 3F (284, -84, 2.0) =="
+run_case "landing_up" "re2-library-1f.lvl" 321 -153 0.5 284 -84 2 2.0 2 ||
     failures=1
-echo "== mid-landing down: 1.5F (328, -140, 0.5) -> 1F (316, -76, 0.0) =="
-run_case "landing_down" "re2-library-1f.lvl" 328 -140 0.5 316 -76 0 0.0 0 ||
+echo "== mid-landing down: 1.5F (321, -153, 0.5) -> 1F (312, -88, 0.0) =="
+run_case "landing_down" "re2-library-1f.lvl" 321 -153 0.5 312 -88 0 0.0 0 ||
     failures=1
-echo "== upper landing down: 2.5F (328, -140, 1.5) -> 1F (316, -76, 0.0) =="
-run_case "upper_landing_down" "re2-library-2f.lvl" 328 -140 1.5 316 -76 0 0.0 0 ||
+echo "== upper landing down: 2.5F (321, -153, 1.5) -> 1F (312, -88, 0.0) =="
+run_case "upper_landing_down" "re2-library-2f.lvl" 321 -153 1.5 312 -88 0 0.0 0 ||
     failures=1
-echo "== ladder up: 2F Library (-212, -60, 1.0) -> 3F Library (-280, 20, 2.0) =="
-run_case "ladder_up" "re2-library-2f.lvl" -212 -60 1.0 -280 20 2 2.0 2 ||
+echo "== ladder up: 2F Library (-204, -64, 1.0) -> 3F Library (-234, 20, 2.0) =="
+run_case "ladder_up" "re2-library-2f.lvl" -204 -64 1.0 -234 20 2 2.0 2 ||
     failures=1
-echo "== ladder down: 3F Library (-280, 20, 2.0) -> 2F Library (-212, -60, 1.0) =="
-run_case "ladder_down" "re2-library.lvl" -280 20 2.0 -212 -60 1 1.0 1 ||
+echo "== ladder down: 3F Library (-234, 20, 2.0) -> 2F Library (-204, -64, 1.0) =="
+run_case "ladder_down" "re2-library.lvl" -234 20 2.0 -204 -64 1 1.0 1 ||
     failures=1
 
 if [ "$failures" -ne 0 ]; then
