@@ -30,6 +30,9 @@ static struct {
     sg_image vis_img[3];
     sg_view vis_view[3];
     sg_sampler vis_smp;
+    sg_image fallback_img;
+    sg_view fallback_view;
+    uint8_t fallback_byte;
     uint32_t vis_hash[3];
     int vis_cols[3], vis_rows[3];
     Vec2 vis_origin[3];
@@ -48,13 +51,41 @@ static MapVert map_verts[MAP_MAX_VERTS];
 static const char* VS =
     "#version 410\n"
     "uniform vec4 u_canvas;\n"
+    "uniform vec4 u_cam;\n"
+    "uniform vec4 u_vis;\n"
+    "uniform vec4 u_flags;\n"
     "in vec2 position;\n"
     "in vec4 color0;\n"
     "out vec4 v_color;\n"
+    "out vec2 v_screen;\n"
     "void main(){\n"
     " vec2 p=(position-u_canvas.xy)/u_canvas.zw;\n"
     " gl_Position=vec4(p.x*2.0-1.0, 1.0-p.y*2.0, 0.0, 1.0);\n"
-    " v_color=color0;\n}\n";
+    " v_color=color0;\n"
+    " v_screen=position;\n}\n";
+static const char* FS =
+    "#version 410\n"
+    "in vec4 v_color;\n"
+    "in vec2 v_screen;\n"
+    "uniform vec4 u_canvas;\n"
+    "uniform vec4 u_cam;\n"
+    "uniform vec4 u_vis;\n"
+    "uniform vec4 u_flags;\n"
+    "uniform sampler2D u_vis_tex;\n"
+    "out vec4 frag_color;\n"
+    "void main(){\n"
+    " vec2 world = u_cam.xy + (v_screen - u_canvas.xy - u_canvas.zw*0.5)/u_cam.z;\n"
+    " vec2 uv = (world - u_vis.xy) / (u_vis.z * vec2(u_flags.z,u_flags.w));\n"
+    " float vis = 1.0;\n"
+    " if (uv.x>=0.0 && uv.y>=0.0 && uv.x<=1.0 && uv.y<=1.0) {\n"
+    "   vis = texture(u_vis_tex, uv).r;\n"
+    " }\n"
+    " float a = v_color.a;\n"
+    " if (vis < 0.5) {\n"
+    "   if (u_flags.y > 0.5) discard;\n"
+    "   a *= 0.22;\n"
+    " }\n"
+    " frag_color = vec4(v_color.rgb, a);\n}\n";
 static const char* BG_VS =
     "#version 410\n"
     "out vec2 v_uv;\n"
@@ -95,12 +126,6 @@ static const char* BG_FS =
     "   }\n"
     " }\n"
     " frag_color = vec4(col, 1.0);\n}\n";
-static const char* FS =
-    "#version 410\n"
-    "in vec4 v_color;\n"
-    "out vec4 frag_color;\n"
-    "void main(){ frag_color=v_color; }\n";
-
 static void m_init(void) {
     if (mr.valid) return;
     memset(&mr, 0, sizeof mr);
@@ -112,11 +137,24 @@ static void m_init(void) {
     sd.fragment_func.entry = "main";
     sd.attrs[0].glsl_name = "position";
     sd.attrs[1].glsl_name = "color0";
-    sd.uniform_blocks[0].stage = SG_SHADERSTAGE_VERTEX;
-    sd.uniform_blocks[0].size = sizeof(float) * 4;
-    sd.uniform_blocks[0].glsl_uniforms[0].glsl_name = "u_canvas";
-    sd.uniform_blocks[0].glsl_uniforms[0].type = SG_UNIFORMTYPE_FLOAT4;
-    sd.uniform_blocks[0].glsl_uniforms[0].array_count = 1;
+    sd.uniform_blocks[0].stage = SG_SHADERSTAGE_FRAGMENT;
+    sd.uniform_blocks[0].size = sizeof bg_uniforms;
+    for (int i = 0; i < 4; i++) {
+        sd.uniform_blocks[0].glsl_uniforms[i].glsl_name =
+            i == 0 ? "u_canvas" : i == 1 ? "u_cam" : i == 2 ? "u_vis"
+                                                           : "u_flags";
+        sd.uniform_blocks[0].glsl_uniforms[i].type = SG_UNIFORMTYPE_FLOAT4;
+        sd.uniform_blocks[0].glsl_uniforms[i].array_count = 1;
+    }
+    sd.views[0].texture.stage = SG_SHADERSTAGE_FRAGMENT;
+    sd.views[0].texture.image_type = SG_IMAGETYPE_2D;
+    sd.views[0].texture.sample_type = SG_IMAGESAMPLETYPE_FLOAT;
+    sd.samplers[0].stage = SG_SHADERSTAGE_FRAGMENT;
+    sd.samplers[0].sampler_type = SG_SAMPLERTYPE_FILTERING;
+    sd.texture_sampler_pairs[0].stage = SG_SHADERSTAGE_FRAGMENT;
+    sd.texture_sampler_pairs[0].view_slot = 0;
+    sd.texture_sampler_pairs[0].sampler_slot = 0;
+    sd.texture_sampler_pairs[0].glsl_name = "u_vis_tex";
     mr.shader = sg_make_shader(&sd);
     sg_pipeline_desc pd;
     memset(&pd, 0, sizeof pd);
@@ -196,6 +234,17 @@ static void m_init(void) {
         .wrap_u = SG_WRAP_CLAMP_TO_EDGE,
         .wrap_v = SG_WRAP_CLAMP_TO_EDGE,
     });
+    mr.fallback_byte = 255;
+    mr.fallback_img = sg_make_image(&(sg_image_desc){
+        .type = SG_IMAGETYPE_2D,
+        .width = 1,
+        .height = 1,
+        .num_mipmaps = 1,
+        .pixel_format = SG_PIXELFORMAT_R8,
+        .data = { &mr.fallback_byte, 1 },
+    });
+    mr.fallback_view =
+        sg_make_view(&(sg_view_desc){ .texture.image = mr.fallback_img });
     mr.valid = true;
 }
 
@@ -325,7 +374,7 @@ void map_render_draw(void) {
     if (mr.bg_valid && mr.vis_view[mr.bg_floor].id) {
         sg_apply_pipeline(mr.bg_pip);
         sg_apply_bindings(&(sg_bindings){
-            .views[0] = mr.vis_view[mr.bg_floor],
+            .views[0] = mr.fallback_view,
             .samplers[0] = mr.vis_smp,
         });
         bg_uniforms[0] = cv[0];
@@ -348,8 +397,20 @@ void map_render_draw(void) {
         sg_draw(0, 3, 1);
     }
     sg_apply_pipeline(mr.pip);
-    sg_apply_bindings(&(sg_bindings){ .vertex_buffers[0] = mr.vbuf });
-    sg_apply_uniforms(0, &(sg_range){ cv, sizeof cv });
+    sg_apply_bindings(&(sg_bindings){
+        .vertex_buffers[0] = mr.vbuf,
+        .views[0] = mr.fallback_view,
+        .samplers[0] = mr.vis_smp,
+    });
+    if (mr.bg_valid) {
+        sg_apply_uniforms(0, &(sg_range){ bg_uniforms, sizeof bg_uniforms });
+    } else {
+        float u[16] = { cv[0], cv[1], cv[2], cv[3],
+                        0.0f, 0.0f, 1.0f, 0.0f,
+                        0.0f, 0.0f, 8.0f, 0.0f,
+                        0.0f, 0.0f, 1.0f, 1.0f };
+        sg_apply_uniforms(0, &(sg_range){ u, sizeof u });
+    }
     sg_draw(0, mr.count, 1);
 }
 
@@ -362,6 +423,8 @@ void map_render_shutdown(void) {
         if (mr.vis_view[i].id) sg_destroy_view(mr.vis_view[i]);
         if (mr.vis_img[i].id) sg_destroy_image(mr.vis_img[i]);
     }
+    if (mr.fallback_view.id) sg_destroy_view(mr.fallback_view);
+    if (mr.fallback_img.id) sg_destroy_image(mr.fallback_img);
     sg_destroy_sampler(mr.vis_smp);
     sg_destroy_pipeline(mr.bg_pip);
     sg_destroy_shader(mr.bg_shader);
