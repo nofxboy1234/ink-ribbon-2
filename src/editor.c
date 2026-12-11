@@ -241,6 +241,8 @@ struct Editor {
     int vis_mode; /* 0 brush, 1 room */
     bool preview_hidden;
     bool block_hidden_nav;
+    bool show_reference_walls;
+    bool reference_map;
     bool vis_box_active;
     bool vis_box_inverse;
     bool vis_paint_active;
@@ -4349,7 +4351,7 @@ static void draw_canvas(Editor* e, ImVec2 mouse, bool have_pointer) {
     handle_canvas_input(e, hovered && inside && !over_floors, have_pointer);
 
     ImDrawList* dl = igGetWindowDrawList();
-    draw_labels(e);
+    if (!e->reference_map) draw_labels(e);
     draw_player_path(e);
     draw_waypoints(e);
     if (!e->play_mode && e->tool == TOOL_VISIBILITY && e->vis_mode == 0 &&
@@ -5248,6 +5250,8 @@ Editor* editor_create(const char* startup_path) {
     e->vis_mode = 0;
     e->preview_hidden = false;
     e->block_hidden_nav = false;
+    e->show_reference_walls = true;
+    e->reference_map = true;
     e->grid_size = 8.0f;
     e->grid_alpha = 46.0f / 255.0f;
     e->grid_color[0] = (float)((0x333b45 >> 16) & 0xff) / 255.0f;
@@ -5547,20 +5551,21 @@ static void map_floor(const Editor* e, const Level* lv, float alpha) {
         }
     }
     float wall_px = fmaxf(2.0f, e->camera.zoom * 0.35f);
-    for (int i = 0; i < lv->wall_count; i++) {
+    for (int i = 0; i < lv->wall_count && !e->reference_map; i++) {
         const Wall* w = &lv->walls[i];
+        if (e->show_reference_walls && !w->detail) continue;
         float t0[LEVEL_MAX_DOORS + 1], t1[LEVEL_MAX_DOORS + 1];
         int n = level_wall_solid_spans_ex(lv, w->id, 0.0f, true, t0, t1,
                                           LEVEL_MAX_DOORS + 1);
-        unsigned col = map_col(w->detail ? 0xb4b4ae : 0xdcdcd6,
-                               (w->detail ? 0.62f : 1.0f) * alpha);
+        unsigned col = map_col(w->detail ? 0xdcdcd6 : 0xb4b4ae,
+                               (w->detail ? 1.0f : 0.62f) * alpha);
         for (int k = 0; k < n; k++) {
             Vec2 a = segment_point(w->a, w->b, t0[k]);
             Vec2 b = segment_point(w->a, w->b, t1[k]);
             map_world_line(e, a, b, w->detail ? wall_px * 0.7f : wall_px, col);
         }
     }
-    for (int i = 0; i < lv->door_count; i++) {
+    for (int i = 0; i < lv->door_count && !e->reference_map; i++) {
         const Door* d = &lv->doors[i];
         if (d->hidden) continue;
         const Wall* w = level_wall_by_id_const(lv, d->wall);
@@ -5580,7 +5585,7 @@ static void map_floor(const Editor* e, const Level* lv, float alpha) {
                            map_col(0x5aa0c8, 0.8f));
         }
     }
-    for (int s = 0; s < lv->stairs_count; s++) {
+    for (int s = 0; s < lv->stairs_count && !e->reference_map; s++) {
         const Stairs* st = &lv->stairs[s];
         Rect r = level_stairs_rect(st);
         bool horiz = st->dir == STAIRS_H;
@@ -5627,6 +5632,16 @@ void editor_render_map(Editor* e) {
         const Level* active_rooms = level_for_floor_const(e, e->floor_index);
         if (active_rooms) map_render_rooms(e->floor_index, active_rooms, 1.0f);
     }
+    {
+        const char* suffix = bg_floor == 0 ? "1f"
+                             : bg_floor == 1 ? "2f"
+                                             : "3f";
+        char ref_path[256];
+        snprintf(ref_path, sizeof ref_path,
+                 "docs/re2-overhaul/ref/aligned_%s.png", suffix);
+        map_render_reference(bg_floor, ref_path,
+                             v2(-1280.0f / 3.0f, -1200.0f / 3.0f), 3.0f);
+    }
     if (e->play_mode && e->player_floor >= 0) {
         float lo_a = 1.0f, hi_a = 0.0f;
         crossfade_alphas(e, &lo_a, &hi_a);
@@ -5645,8 +5660,10 @@ void editor_render_map(Editor* e) {
                       e->onion_alpha);
         }
     }
-    map_stairwells(e);
-    map_ladders(e);
+    if (!e->reference_map) {
+        map_stairwells(e);
+        map_ladders(e);
+    }
     if (e->player_floor >= 0) {
         const Level* owner = level_for_floor_const(e, e->player_floor);
         if (owner && owner->player_present &&
