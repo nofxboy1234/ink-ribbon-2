@@ -601,7 +601,8 @@ static int floor_of_z(const Editor* e, float z) {
 /* The elevation the canvas is actually showing. While the view follows the
    player this is the continuous player_z, not the nearest whole floor. */
 static float current_view_z(const Editor* e) {
-    if (e->play_mode && !e->view_manual_floor && e->player_floor >= 0) {
+    if (e->play_mode && !e->view_manual_floor && e->player_floor >= 0 &&
+        e->floor_index == e->player_floor) {
         return e->player_z;
     }
     return (float)e->floor_index;
@@ -2379,7 +2380,13 @@ static void update_waypoint_progress(Editor* e, Vec2 from, Vec2 to) {
 
 /* The cross-fade weights used by both rendering and the runtime trace. */
 static void crossfade_alphas(const Editor* e, float* out_lo, float* out_hi) {
-    float view_z = current_view_z(e);
+    const Level* player_owner =
+        e->player_floor >= 0 ? level_for_floor_const(e, e->player_floor)
+                             : NULL;
+    float view_z = (float)e->floor_index;
+    if (player_owner && player_owner->player_present) {
+        view_z = current_view_z(e);
+    }
     int f_lo = (int)floorf(view_z);
     if (f_lo < 0) f_lo = 0;
     if (f_lo > e->floor_count - 1) f_lo = e->floor_count - 1;
