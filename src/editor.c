@@ -4557,49 +4557,6 @@ static void draw_dashed_line(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col,
     }
 }
 
-static __attribute__((unused)) void draw_grid(Editor* e) {
-    if (!e->show_grid) return;
-    ImDrawList* dl = igGetWindowDrawList();
-    Vec2 w0 = screen_to_world(e, (ImVec2){ e->canvas.min.x, e->canvas.min.y });
-    Vec2 w1 = screen_to_world(e, (ImVec2){ e->canvas.max.x, e->canvas.max.y });
-    float minx = w0.x < w1.x ? w0.x : w1.x;
-    float maxx = w0.x > w1.x ? w0.x : w1.x;
-    float miny = w0.y < w1.y ? w0.y : w1.y;
-    float maxy = w0.y > w1.y ? w0.y : w1.y;
-    /* The drawn lattice is a multiple of the snap lattice, so every line is a
-       position an object can land on. It gets coarser only when the fine lines
-       would smear together at this zoom. */
-    float step = e->grid_size > 0.0f ? e->grid_size : 32.0f;
-    while (step * e->camera.zoom < 4.0f) step *= 4.0f;
-    int i0 = (int)floorf(minx / step);
-    int i1 = (int)ceilf(maxx / step);
-    int j0 = (int)floorf(miny / step);
-    int j1 = (int)ceilf(maxy / step);
-    if (i1 - i0 > 2000 || j1 - j0 > 2000) return;
-    unsigned alpha = (unsigned)(clampf(e->grid_alpha, 0.0f, 1.0f) * 255.0f +
-                                0.5f);
-    if (alpha == 0) return;
-    unsigned rgb =
-        ((unsigned)(clampf(e->grid_color[0], 0.0f, 1.0f) * 255.0f + 0.5f)
-         << 16) |
-        ((unsigned)(clampf(e->grid_color[1], 0.0f, 1.0f) * 255.0f + 0.5f)
-         << 8) |
-        (unsigned)(clampf(e->grid_color[2], 0.0f, 1.0f) * 255.0f + 0.5f);
-    ImU32 col = col32a(rgb, alpha);
-    for (int i = i0; i <= i1; i++) {
-        float x = i * step;
-        ImVec2 a = world_to_screen(e, v2(x, miny));
-        ImDrawList_AddLineVEx(dl, a.x, e->canvas.min.y, e->canvas.max.y, col,
-                              1.0f, 0);
-    }
-    for (int j = j0; j <= j1; j++) {
-        float y = j * step;
-        ImVec2 a = world_to_screen(e, v2(minx, y));
-        ImDrawList_AddLineHEx(dl, e->canvas.min.x, e->canvas.max.x, a.y, col,
-                              1.0f, 0);
-    }
-}
-
 /* Tread lines across a stair box, faint at the start of the fade and
    brighter at the far end. bottom says the fade starts at the min end of the
    run; the Flip setting moves it to the max end. */
@@ -7624,27 +7581,6 @@ static bool floor_tab_rect(const Editor* e, int index, ImVec2* out_min,
     return true;
 }
 
-static bool floor_check_rect(const Editor* e, int index, ImVec2* out_min,
-                            ImVec2* out_max) {
-    ImVec2 a, b;
-    if (!floor_tab_rect(e, index, &a, &b)) return false;
-    float cy = (a.y + b.y) * 0.5f;
-    *out_min = (ImVec2){ a.x - FLOOR_CHECK_GAP - FLOOR_CHECK_W,
-                         cy - FLOOR_CHECK_W * 0.5f };
-    *out_max = (ImVec2){ a.x - FLOOR_CHECK_GAP,
-                         cy + FLOOR_CHECK_W * 0.5f };
-    return true;
-}
-
-static int floor_check_at(const Editor* e, ImVec2 p) {
-    for (int i = 0; i < e->floor_count; i++) {
-        ImVec2 a, b;
-        if (!floor_check_rect(e, i, &a, &b)) continue;
-        if (p.x >= a.x && p.x <= b.x && p.y >= a.y && p.y <= b.y) return i;
-    }
-    return -1;
-}
-
 static int floor_tab_at(const Editor* e, ImVec2 p) {
     for (int i = 0; i < e->floor_count; i++) {
         ImVec2 a, b;
@@ -7658,9 +7594,6 @@ static void draw_floor_selector(Editor* e, ImVec2 mouse, bool have_pointer) {
     if (e->floor_count <= 1) return;
     ImDrawList* dl = igGetWindowDrawList();
     int hover = have_pointer ? floor_tab_at(e, mouse) : -1;
-    int check_hover = have_pointer && !e->play_mode
-                          ? floor_check_at(e, mouse)
-                          : -1;
     ImFont* font = igGetFont();
     bool crossfading = e->play_mode && !e->view_manual_floor &&
                        e->player_floor >= 0;
@@ -7711,25 +7644,6 @@ static void draw_floor_selector(Editor* e, ImVec2 mouse, bool have_pointer) {
         }
 
         continue;
-        ImVec2 ca, cb;
-        if (e->play_mode) continue;
-        if (!floor_check_rect(e, i, &ca, &cb)) continue;
-        bool checked = e->onion_floor == i;
-        bool check_lit = checked || i == check_hover;
-        ImU32 box_fill = checked ? col32a(ACCENT_UI, 230)
-                                 : col32a(0x0d0f12, 210);
-        ImU32 box_border = checked ? col32(ACCENT_COL)
-                                   : (check_lit ? col32(0x8b9097)
-                                                : col32(0x3a4048));
-        ImDrawList_AddRectFilled(dl, ca, cb, box_fill);
-        ImDrawList_AddRectEx(dl, ca, cb, box_border, 3.0f, 1.0f, 0);
-        if (checked) {
-            ImVec2 c0 = { ca.x + 4.0f, ca.y + 9.0f };
-            ImVec2 c1 = { ca.x + 7.0f, ca.y + 13.0f };
-            ImVec2 c2 = { ca.x + 14.0f, ca.y + 5.0f };
-            ImDrawList_AddLineEx(dl, c0, c1, col32(0xf3f3f3), 2.2f, 0);
-            ImDrawList_AddLineEx(dl, c1, c2, col32(0xf3f3f3), 2.2f, 0);
-        }
     }
     if (crossfading && frac > 0.02f && frac < 0.98f) {
         ImVec2 top_a, top_b;
@@ -7769,215 +7683,6 @@ typedef struct {
     ImU32 edge;
     float edge_px;
 } Poly3D;
-
-static void draw_stairs_level(const Editor* e, const Level* level,
-                              float alpha_scale) {
-    ImDrawList* dl = igGetWindowDrawList();
-    for (int i = 0; i < level->stairs_count; i++) {
-        const Stairs* s = &level->stairs[i];
-        stair_treads(e, dl, level_stairs_rect(s), s->dir, s->steps, s->bottom,
-                     s->fade, s->min_alpha * alpha_scale,
-                     s->max_alpha * alpha_scale, STAIR_COL);
-    }
-}
-
-static __attribute__((unused)) void draw_stairs(const Editor* e) {
-    draw_stairs_level(e, &e->level, 1.0f);
-}
-
-static __attribute__((unused)) void draw_stairwells_for_floor(const Editor* e, int floor,
-                                      float alpha_scale, bool selected_ok) {
-    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-        const Level* lv = level_for_floor_const(e, f);
-        if (!lv) continue;
-        for (int i = 0; i < lv->stairwell_count; i++) {
-            const Stairwell* sw = &lv->stairwells[i];
-            if (!stairwell_visible_on(sw, floor)) continue;
-            int ref = sw_ref(f, i);
-            bool selected =
-                selected_ok && sel_has(&e->selection, SEL_STAIRWELL, ref);
-            bool guides = e->play_mode ? e->play_debug : true;
-            draw_stairwell(e, sw, alpha_scale, selected, guides);
-        }
-    }
-}
-
-static void draw_wall_segment(const Editor* e, ImDrawList* dl,
-                              const Wall* wall, float t0, float t1,
-                              ImU32 col, float thickness) {
-    if (t1 - t0 <= 0.00001f) return;
-    Vec2 a = segment_point(wall->a, wall->b, t0);
-    Vec2 b = segment_point(wall->a, wall->b, t1);
-    ImDrawList_AddLineEx(dl, world_to_screen(e, a), world_to_screen(e, b),
-                         col, thickness, 0);
-}
-
-static void draw_walls_level(const Editor* e, const Level* level,
-                             float alpha_scale) {
-    ImDrawList* dl = igGetWindowDrawList();
-    float wall_px = 2.0f;
-    bool nav_on = level == &e->level && !e->play_mode && e->show_nav_cells;
-    unsigned rgb = nav_on ? WALL_NAV_COL : WALL_COL;
-    unsigned alpha = (unsigned)(
-        WALL_ALPHA * alpha_scale * (nav_on ? 2.0f : 1.0f) + 0.5f);
-    ImU32 wall_col = col32a(rgb, alpha);
-    for (int i = 0; i < level->wall_count; i++) {
-        const Wall* w = &level->walls[i];
-        float t0[LEVEL_MAX_DOORS + 1];
-        float t1[LEVEL_MAX_DOORS + 1];
-        int n = level_wall_solid_spans_ex(level, w->id, 0.0f, true, t0, t1,
-                                          LEVEL_MAX_DOORS + 1);
-        for (int k = 0; k < n; k++) {
-            draw_wall_segment(e, dl, w, t0[k], t1[k], wall_col, wall_px);
-        }
-    }
-}
-
-static __attribute__((unused)) void draw_walls(const Editor* e) {
-    draw_walls_level(e, &e->level, 1.0f);
-}
-
-static void draw_doors_level(const Editor* e, const Level* level,
-                             float alpha_scale) {
-    ImDrawList* dl = igGetWindowDrawList();
-    unsigned alpha = (unsigned)(255.0f * alpha_scale + 0.5f);
-    for (int i = 0; i < level->door_count; i++) {
-        const Door* d = &level->doors[i];
-        if (d->hidden) continue;
-        const Wall* w = level_wall_by_id_const(level, d->wall);
-        if (!w) continue;
-        Vec2 a, b;
-        level_door_span(level, d, &a, &b);
-        draw_door_bar(dl, e, w, a, b, col32a(DOOR_WHITE_COL, alpha), 0.0f);
-    }
-}
-
-static __attribute__((unused)) void draw_doors(const Editor* e) {
-    draw_doors_level(e, &e->level, 1.0f);
-}
-
-static __attribute__((unused)) void draw_onion_skin(const Editor* e) {
-    if (e->play_mode || e->floor_count <= 1) return;
-    if (e->onion_floor < 0 || e->onion_floor >= e->floor_count ||
-        e->onion_floor == e->floor_index) {
-        return;
-    }
-    if (!e->floor_loaded[e->onion_floor]) return;
-    const Level* skin = &e->floor_levels[e->onion_floor];
-    float a = clampf(e->onion_alpha, 0.0f, 1.0f);
-    if (a <= 0.0f) return;
-    draw_stairs_level(e, skin, a);
-    draw_walls_level(e, skin, a);
-    draw_doors_level(e, skin, a);
-    draw_labels_level(e, skin, a);
-}
-
-static __attribute__((unused)) void draw_play_floors_crossfade(Editor* e) {
-    bool crossfading = e->play_mode && !e->view_manual_floor &&
-                       e->player_floor >= 0 && e->floor_count > 1;
-    float view_z = current_view_z(e);
-    int f_lo = (int)floorf(view_z);
-    if (f_lo < 0) f_lo = 0;
-    if (f_lo > e->floor_count - 1) f_lo = e->floor_count - 1;
-    int f_hi = f_lo + 1;
-    if (f_hi > e->floor_count - 1) f_hi = e->floor_count - 1;
-    float frac = f_lo == f_hi ? 0.0f : clampf(view_z - (float)f_lo, 0.0f, 1.0f);
-    if (frac <= 0.001f) {
-        const Level* lv = level_for_floor_const(e, f_lo);
-        if (lv) {
-            draw_stairs_level(e, lv, 1.0f);
-            draw_walls_level(e, lv, 1.0f);
-            draw_doors_level(e, lv, 1.0f);
-            draw_labels_level(e, lv, 1.0f);
-        }
-    } else {
-        const Level* lo = level_for_floor_const(e, f_lo);
-        const Level* hi = level_for_floor_const(e, f_hi);
-        if (lo) {
-            draw_stairs_level(e, lo, 1.0f - frac);
-            draw_walls_level(e, lo, 1.0f - frac);
-            draw_doors_level(e, lo, 1.0f - frac);
-            draw_labels_level(e, lo, 1.0f - frac);
-        }
-        if (hi) {
-            draw_stairs_level(e, hi, frac);
-            draw_walls_level(e, hi, frac);
-            draw_doors_level(e, hi, frac);
-            draw_labels_level(e, hi, frac);
-        }
-    }
-
-    const Stairwell* active_sw = NULL;
-    int active_stored_floor = -1;
-    if (crossfading && e->player_sw_ref >= 0) {
-        int af = sw_ref_floor(e->player_sw_ref);
-        int ai = sw_ref_index(e->player_sw_ref);
-        const Level* alv = level_for_floor_const(e, af);
-        if (alv && ai >= 0 && ai < alv->stairwell_count) {
-            active_sw = &alv->stairwells[ai];
-            active_stored_floor = af;
-        }
-    }
-    /* Pass 1: every non-active spanning stairwell, dimmed with elevation and
-       further damped when it overlaps the active stacked flight. */
-    for (int f = 0; f < e->floor_count && f < FLOOR_MAX; f++) {
-        const Level* lv = level_for_floor_const(e, f);
-        if (!lv) continue;
-        for (int i = 0; i < lv->stairwell_count; i++) {
-            const Stairwell* sw = &lv->stairwells[i];
-            if (sw == active_sw) continue;
-            bool spans = sw->low_floor <= f_hi && sw->high_floor >= f_lo;
-            if (!spans) continue;
-            float dist = 0.0f;
-            if (view_z < (float)sw->low_floor) {
-                dist = (float)sw->low_floor - view_z;
-            } else if (view_z > (float)sw->high_floor) {
-                dist = view_z - (float)sw->high_floor;
-            }
-            float alpha = clampf(1.0f - dist, 0.0f, 1.0f);
-            if (active_sw &&
-                rect_overlaps(stairwell_bounds(sw), stairwell_bounds(active_sw))) {
-                alpha *= 0.45f;
-            }
-            draw_stairwell(e, sw, alpha, false, e->play_debug);
-        }
-    }
-    (void)active_stored_floor;
-    /* Pass 2: the stairwell under the player stays crisp on top. */
-    if (active_sw) {
-        draw_stairwell(e, active_sw, 1.0f, false, e->play_debug);
-    }
-}
-
-static __attribute__((unused)) void draw_player(const Editor* e) {
-
-    if (!e->player_texture) return;
-    const Level* owner =
-        e->player_floor >= 0 ? level_for_floor_const(e, e->player_floor) : NULL;
-    if (!owner || !owner->player_present) return;
-    if (fabsf(e->player_z - current_view_z(e)) >= 0.99f) return;
-    ImDrawList* dl = igGetWindowDrawList();
-    Vec2 pos = owner->player_pos;
-    float heading = owner->player_heading;
-    Vec2 fwd = v2(sinf(heading), -cosf(heading));
-    Vec2 right = v2(cosf(heading), sinf(heading));
-    float half = PLAYER_SPRITE_WORLD * ZOOM_MAX * 0.5f;
-    ImVec2 c = world_to_screen(e, pos);
-    ImVec2 sf = { fwd.x, fwd.y };
-    ImVec2 sr = { right.x, right.y };
-    ImVec2 p[4] = {
-        { c.x + sf.x * half - sr.x * half, c.y + sf.y * half - sr.y * half },
-        { c.x + sf.x * half + sr.x * half, c.y + sf.y * half + sr.y * half },
-        { c.x - sf.x * half + sr.x * half, c.y - sf.y * half + sr.y * half },
-        { c.x - sf.x * half - sr.x * half, c.y - sf.y * half - sr.y * half },
-    };
-    ImTextureRef tex = { 0 };
-    tex._TexID = e->player_texture;
-    ImDrawList_AddImageQuadEx(dl, tex, p[0], p[1], p[2], p[3],
-                              (ImVec2){ 0, 0 }, (ImVec2){ 1, 0 },
-                              (ImVec2){ 1, 1 }, (ImVec2){ 0, 1 },
-                              IM_COL32_WHITE);
-}
 
 static void draw_floor_cue(ImDrawList* dl, ImFont* font, ImVec2 p,
                            const char* text, ImU32 color) {
@@ -10292,36 +9997,6 @@ static void map_world_line(const Editor* e, Vec2 a, Vec2 b, float width,
     ImVec2 pa = world_to_screen(e, a);
     ImVec2 pb = world_to_screen(e, b);
     map_render_line(pa.x, pa.y, pb.x, pb.y, width, color);
-}
-
-static __attribute__((unused)) void map_blueprint_grid(const Editor* e) {
-    if (!e->show_grid) return;
-    const float step = 18.0f;
-    ImVec2 tl = world_to_screen(e, v2(-400.0f, -400.0f));
-    ImVec2 br = world_to_screen(e, v2(500.0f, 500.0f));
-    (void)tl;
-    (void)br;
-    Vec2 min = screen_to_world(e, (ImVec2){ e->canvas.min.x, e->canvas.min.y });
-    Vec2 max = screen_to_world(e, (ImVec2){ e->canvas.max.x, e->canvas.max.y });
-    float x0 = floorf(min.x / step) * step;
-    float y0 = floorf(min.y / step) * step;
-    unsigned col = map_col(0x1d242b, 0.42f);
-    const float dash = 4.0f, gap = 6.0f;
-    for (float x = x0; x <= max.x; x += step) {
-        ImVec2 p = world_to_screen(e, v2(x, 0.0f));
-        for (float y = e->canvas.min.y; y < e->canvas.max.y; y += dash + gap) {
-            map_render_line_plain(p.x, y, p.x,
-                                  fminf(y + dash, e->canvas.max.y), 1.0f, col);
-        }
-    }
-    for (float y = y0; y <= max.y; y += step) {
-        ImVec2 p = world_to_screen(e, v2(0.0f, y));
-        for (float x = e->canvas.min.x; x < e->canvas.max.x; x += dash + gap) {
-            map_render_line_plain(x, p.y,
-                                  fminf(x + dash, e->canvas.max.x), p.y, 1.0f,
-                                  col);
-        }
-    }
 }
 
 static void map_stair_flight(const Editor* e, const StairwellFlight* fl,
