@@ -10404,7 +10404,7 @@ static void map_world_line(const Editor* e, Vec2 a, Vec2 b, float width,
     map_render_line(pa.x, pa.y, pb.x, pb.y, width, color);
 }
 
-static void map_blueprint_grid(const Editor* e) {
+static __attribute__((unused)) void map_blueprint_grid(const Editor* e) {
     if (!e->show_grid) return;
     const float step = 18.0f;
     ImVec2 tl = world_to_screen(e, v2(-400.0f, -400.0f));
@@ -10664,7 +10664,6 @@ void editor_render_map(Editor* e) {
     Rect canvas = e->canvas;
     if (canvas.max.x - canvas.min.x < 4.0f) return;
     map_render_begin(canvas, sapp_dpi_scale());
-    map_blueprint_grid(e);
     int bg_floor = e->floor_index;
     if (e->play_mode && e->player_floor >= 0) {
         bg_floor = (int)floorf(current_view_z(e));
@@ -10677,7 +10676,7 @@ void editor_render_map(Editor* e) {
                               bg_lv->vis.rows, bg_lv->vis.origin,
                               bg_lv->vis.cell, e->camera.center,
                               e->camera.zoom, e->play_mode,
-                              e->preview_hidden, false);
+                              e->preview_hidden, e->show_grid);
     }
     if (e->play_mode && e->player_floor >= 0) {
         float lo_a = 1.0f, hi_a = 0.0f;
@@ -10699,30 +10698,6 @@ void editor_render_map(Editor* e) {
     }
     map_stairwells(e);
     map_ladders(e);
-    const Level* mask_lv = level_for_floor_const(e, e->floor_index);
-    if (mask_lv && mask_lv->vis.initialized) {
-        const VisGrid* vis = &mask_lv->vis;
-        float alpha = (e->play_mode || e->preview_hidden) ? 1.0f : 0.22f;
-        unsigned mask = map_col(0x040506, alpha);
-        for (int r = 0; r < vis->rows; r++) {
-            for (int c = 0; c < vis->cols; c++) {
-                if (vis->visible[r * vis->cols + c]) continue;
-                ImVec2 p0 = world_to_screen(
-                    e, v2(vis->origin.x + c * vis->cell,
-                          vis->origin.y + r * vis->cell));
-                ImVec2 p1 = world_to_screen(
-                    e, v2(vis->origin.x + (c + 1) * vis->cell,
-                          vis->origin.y + (r + 1) * vis->cell));
-                map_render_quad(p0.x, p0.y, p1.x, p1.y, mask, mask, mask,
-                                mask);
-                if (!e->play_mode) {
-                    unsigned hatch = map_col(0x1d242b, 0.42f);
-                    map_render_line_plain(p0.x, p1.y, p1.x, p0.y, 1.0f,
-                                          hatch);
-                }
-            }
-        }
-    }
     if (e->player_floor >= 0) {
         const Level* owner = level_for_floor_const(e, e->player_floor);
         if (owner && owner->player_present &&

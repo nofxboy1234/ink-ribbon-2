@@ -281,6 +281,7 @@ void map_render_background(int floor, const uint8_t* visible, int cols,
         id.height = rows;
         id.num_mipmaps = 1;
         id.pixel_format = SG_PIXELFORMAT_RGBA8;
+        id.usage.write_unsealed = true;
         for (int i = 0; i < total; i++) {
             uint8_t v = visible[i] ? 255 : 0;
             vis_rgba[i * 4 + 0] = v;
@@ -288,8 +289,14 @@ void map_render_background(int floor, const uint8_t* visible, int cols,
             vis_rgba[i * 4 + 2] = v;
             vis_rgba[i * 4 + 3] = 255;
         }
-        id.data = (sg_range){ vis_rgba, (size_t)total * 4 };
         mr.vis_img[floor] = sg_make_image(&id);
+        sg_write_image_unsealed(&(sg_write_image_desc){
+            .src = { .data = { .ptr = vis_rgba,
+                               .size = (size_t)total * 4 } },
+            .dst = { .image = mr.vis_img[floor], .mip_level = 0 },
+            .size = { .width = cols, .height = rows, .num_slices = 1 },
+        });
+        sg_seal_image(mr.vis_img[floor]);
         mr.vis_view[floor] =
             sg_make_view(&(sg_view_desc){ .texture.image = mr.vis_img[floor] });
         mr.vis_hash[floor] = hash;
@@ -382,7 +389,7 @@ void map_render_draw(void) {
     if (mr.bg_valid && mr.vis_view[mr.bg_floor].id) {
         sg_apply_pipeline(mr.bg_pip);
         sg_apply_bindings(&(sg_bindings){
-            .views[0] = mr.fallback_view,
+            .views[0] = mr.vis_view[mr.bg_floor],
             .samplers[0] = mr.vis_smp,
         });
         bg_uniforms[0] = cv[0];
@@ -407,7 +414,9 @@ void map_render_draw(void) {
     sg_apply_pipeline(mr.pip);
     sg_apply_bindings(&(sg_bindings){
         .vertex_buffers[0] = mr.vbuf,
-        .views[0] = mr.fallback_view,
+        .views[0] = mr.bg_valid && mr.vis_view[mr.bg_floor].id
+                        ? mr.vis_view[mr.bg_floor]
+                        : mr.fallback_view,
         .samplers[0] = mr.vis_smp,
     });
     if (mr.bg_valid) {
