@@ -2,6 +2,7 @@
 
 #include "sokol_app.h"
 #include "sokol_gfx.h"
+#include "level.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -43,6 +44,14 @@ static struct {
     Vec2 bg_center;
     float bg_zoom;
     bool bg_play, bg_preview, bg_grid;
+    sg_shader room_shader;
+    sg_pipeline room_pip;
+    sg_image dist_img[3];
+    sg_view dist_view[3];
+    bool dist_ready[3];
+    bool room_ready[3];
+    int room_end;
+    uint8_t dist_data[20000 * 4];
     sg_shader player_shader;
     sg_pipeline player_pip;
     sg_pipeline glow_pip;
@@ -132,6 +141,41 @@ static const char* BG_FS =
     "   }\n"
     " }\n"
     " frag_color = vec4(col, 1.0);\n}\n";
+static const char* ROOM_VS =
+    "#version 410\n"
+    "uniform vec4 u_canvas;\n"
+    "in vec2 position;\n"
+    "in vec4 color0;\n"
+    "out vec4 v_color;\n"
+    "out vec2 v_screen;\n"
+    "void main(){\n"
+    " vec2 p=(position-u_canvas.xy)/u_canvas.zw;\n"
+    " gl_Position=vec4(p.x*2.0-1.0, 1.0-p.y*2.0, 0.0, 1.0);\n"
+    " v_color=color0;\n"
+    " v_screen=position;\n}\n";
+static const char* ROOM_FS =
+    "#version 410\n"
+    "in vec4 v_color;\n"
+    "in vec2 v_screen;\n"
+    "uniform vec4 u_canvas;\n"
+    "uniform vec4 u_cam;\n"
+    "uniform vec4 u_vis;\n"
+    "uniform vec4 u_flags;\n"
+    "uniform sampler2D u_vis_tex;\n"
+    "uniform sampler2D u_dist_tex;\n"
+    "out vec4 frag_color;\n"
+    "void main(){\n"
+    " vec2 world = u_cam.xy + (v_screen - u_canvas.xy - u_canvas.zw*0.5)/u_cam.z;\n"
+    " vec2 uv = (world - u_vis.xy) / (u_vis.z * vec2(u_flags.z,u_flags.w));\n"
+    " float vis = 1.0; float d = 1.0;\n"
+    " if (uv.x>=0.0 && uv.y>=0.0 && uv.x<=1.0 && uv.y<=1.0) {\n"
+    "   vis = texture(u_vis_tex, uv).r;\n"
+    "   d = texture(u_dist_tex, uv).r;\n"
+    " }\n"
+    " float a = v_color.a;\n"
+    " if (vis < 0.5) { if (u_flags.y > 0.5) discard; a *= 0.22; }\n"
+    " float vig = smoothstep(0.0,0.85,d)*0.58 + 0.42;\n"
+    " frag_color = vec4(v_color.rgb * vig, a);\n}\n";
 static const char* PLAYER_VS =
     "#version 410\n"
     "out vec2 v_uv;\n"
@@ -293,6 +337,59 @@ static void m_init(void) {
     });
     mr.fallback_view =
         sg_make_view(&(sg_view_desc){ .texture.image = mr.fallback_img });
+    sg_shader_desc rsd;
+    memset(&rsd, 0, sizeof rsd);
+    rsd.vertex_func.source = ROOM_VS;
+    rsd.vertex_func.entry = "main";
+    rsd.fragment_func.source = ROOM_FS;
+    rsd.fragment_func.entry = "main";
+    rsd.attrs[0].glsl_name = "position";
+    rsd.attrs[1].glsl_name = "color0";
+    rsd.uniform_blocks[0].stage = SG_SHADERSTAGE_FRAGMENT;
+    rsd.uniform_blocks[0].size = sizeof bg_uniforms;
+    for (int i = 0; i < 4; i++) {
+        rsd.uniform_blocks[0].glsl_uniforms[i].glsl_name =
+            i == 0 ? "u_canvas" : i == 1 ? "u_cam" : i == 2 ? "u_vis"
+                                                           : "u_flags";
+        rsd.uniform_blocks[0].glsl_uniforms[i].type = SG_UNIFORMTYPE_FLOAT4;
+        rsd.uniform_blocks[0].glsl_uniforms[i].array_count = 1;
+    }
+    rsd.views[0].texture.stage = SG_SHADERSTAGE_FRAGMENT;
+    rsd.views[0].texture.image_type = SG_IMAGETYPE_2D;
+    rsd.views[0].texture.sample_type = SG_IMAGESAMPLETYPE_FLOAT;
+    rsd.views[1].texture.stage = SG_SHADERSTAGE_FRAGMENT;
+    rsd.views[1].texture.image_type = SG_IMAGETYPE_2D;
+    rsd.views[1].texture.sample_type = SG_IMAGESAMPLETYPE_FLOAT;
+    rsd.samplers[0].stage = SG_SHADERSTAGE_FRAGMENT;
+    rsd.samplers[0].sampler_type = SG_SAMPLERTYPE_FILTERING;
+    rsd.texture_sampler_pairs[0].stage = SG_SHADERSTAGE_FRAGMENT;
+    rsd.texture_sampler_pairs[0].view_slot = 0;
+    rsd.texture_sampler_pairs[0].sampler_slot = 0;
+    rsd.texture_sampler_pairs[0].glsl_name = "u_vis_tex";
+    rsd.texture_sampler_pairs[1].stage = SG_SHADERSTAGE_FRAGMENT;
+    rsd.texture_sampler_pairs[1].view_slot = 1;
+    rsd.texture_sampler_pairs[1].sampler_slot = 0;
+    rsd.texture_sampler_pairs[1].glsl_name = "u_dist_tex";
+    mr.room_shader = sg_make_shader(&rsd);
+    sg_pipeline_desc rpd;
+    memset(&rpd, 0, sizeof rpd);
+    rpd.shader = mr.room_shader;
+    rpd.layout.buffers[0].stride = sizeof(MapVert);
+    rpd.layout.attrs[0].offset = offsetof(MapVert, x);
+    rpd.layout.attrs[0].format = SG_VERTEXFORMAT_FLOAT2;
+    rpd.layout.attrs[1].offset = offsetof(MapVert, col);
+    rpd.layout.attrs[1].format = SG_VERTEXFORMAT_UBYTE4N;
+    rpd.index_type = SG_INDEXTYPE_NONE;
+    rpd.primitive_type = SG_PRIMITIVETYPE_TRIANGLES;
+    rpd.cull_mode = SG_CULLMODE_NONE;
+    rpd.sample_count = pd.sample_count;
+    rpd.colors[0].blend.enabled = true;
+    rpd.colors[0].blend.src_factor_rgb = SG_BLENDFACTOR_SRC_ALPHA;
+    rpd.colors[0].blend.dst_factor_rgb = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    rpd.colors[0].blend.src_factor_alpha = SG_BLENDFACTOR_ONE;
+    rpd.colors[0].blend.dst_factor_alpha = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    mr.room_pip = sg_make_pipeline(&rpd);
+
     sg_shader_desc psd;
     memset(&psd, 0, sizeof psd);
     psd.vertex_func.source = PLAYER_VS;
@@ -440,6 +537,93 @@ void map_render_line(float x0, float y0, float x1, float y1, float width,
     line_quad(x0, y0, x1, y1, width, color);
 }
 
+static void build_dist(int floor, const Level* level) {
+    if (mr.dist_ready[floor] || !level || !level->vis.initialized) return;
+    const VisGrid* vis = &level->vis;
+    int total = vis->cols * vis->rows;
+    if (total <= 0 || total > 20000) return;
+    for (int i = 0; i < total; i++) {
+        int c = i % vis->cols, r = i / vis->cols;
+        Vec2 p = v2(vis->origin.x + (c + 0.5f) * vis->cell,
+                    vis->origin.y + (r + 0.5f) * vis->cell);
+        float best = 18.0f;
+        for (int wi = 0; wi < level->wall_count; wi++) {
+            const Wall* w = &level->walls[wi];
+            if (w->detail) continue;
+            float d = point_segment_dist(p, w->a, w->b);
+            if (d < best) best = d;
+            if (best <= 0.01f) break;
+        }
+        uint8_t v = (uint8_t)clampf(255.0f * best / 18.0f, 0.0f, 255.0f);
+        mr.dist_data[i * 4 + 0] = v;
+        mr.dist_data[i * 4 + 1] = v;
+        mr.dist_data[i * 4 + 2] = v;
+        mr.dist_data[i * 4 + 3] = 255;
+    }
+    sg_image_desc id;
+    memset(&id, 0, sizeof id);
+    id.type = SG_IMAGETYPE_2D;
+    id.width = vis->cols;
+    id.height = vis->rows;
+    id.num_mipmaps = 1;
+    id.pixel_format = SG_PIXELFORMAT_RGBA8;
+    id.usage.write_unsealed = true;
+    mr.dist_img[floor] = sg_make_image(&id);
+    sg_write_image_unsealed(&(sg_write_image_desc){
+        .src = { .data = { .ptr = mr.dist_data,
+                           .size = (size_t)total * 4 } },
+        .dst = { .image = mr.dist_img[floor], .mip_level = 0 },
+        .size = { .width = vis->cols, .height = vis->rows, .num_slices = 1 },
+    });
+    sg_seal_image(mr.dist_img[floor]);
+    mr.dist_view[floor] =
+        sg_make_view(&(sg_view_desc){ .texture.image = mr.dist_img[floor] });
+    mr.dist_ready[floor] = true;
+}
+
+void map_render_rooms(int floor, const Level* level, float alpha) {
+    m_init();
+    if (!mr.valid || !level || floor < 0 || floor >= 3 || !mr.bg_valid ||
+        alpha <= 0.001f) {
+        return;
+    }
+    if (!level->vis.initialized) return;
+    build_dist(floor, level);
+    if (!mr.dist_ready[floor]) return;
+    int start = mr.count;
+    for (int i = 0; i < level->room_count; i++) {
+        const RoomRegion* room = &level->rooms[i];
+        unsigned rgb = room->color == ROOM_COLOR_RED   ? 0x5c1619
+                       : room->color == ROOM_COLOR_BLUE ? 0x1e3c4e
+                                                        : 0x040506;
+        float a = room->color == ROOM_COLOR_NONE ? 0.0f : 0.62f * alpha;
+        if (a <= 0.0f) continue;
+        for (int k = 0; k < room->rect_count; k++) {
+            Vec2 lo = room->rects[k].min, hi = room->rects[k].max;
+            float x0 = mr.canvas.min.x +
+                       ((lo.x - mr.bg_center.x) * mr.bg_zoom) +
+                       (mr.canvas.max.x - mr.canvas.min.x) * 0.5f;
+            float y0 = mr.canvas.min.y +
+                       ((lo.y - mr.bg_center.y) * mr.bg_zoom) +
+                       (mr.canvas.max.y - mr.canvas.min.y) * 0.5f;
+            float x1 = mr.canvas.min.x +
+                       ((hi.x - mr.bg_center.x) * mr.bg_zoom) +
+                       (mr.canvas.max.x - mr.canvas.min.x) * 0.5f;
+            float y1 = mr.canvas.min.y +
+                       ((hi.y - mr.bg_center.y) * mr.bg_zoom) +
+                       (mr.canvas.max.y - mr.canvas.min.y) * 0.5f;
+            unsigned rr = (rgb >> 16) & 0xffu;
+            unsigned gg = (rgb >> 8) & 0xffu;
+            unsigned bb = rgb & 0xffu;
+            unsigned col = rr | (gg << 8) | (bb << 16) |
+                           ((unsigned)(a * 255.0f) << 24);
+            map_render_quad(x0, y0, x1, y1, col, col, col, col);
+        }
+    }
+    mr.room_end = mr.count;
+    (void)start;
+}
+
 void map_render_player(float screen_x, float screen_y, float size,
                        float heading) {
     mr.player_valid = true;
@@ -502,6 +686,17 @@ void map_render_draw(void) {
         sg_apply_uniforms(0, &(sg_range){ bg_uniforms, sizeof bg_uniforms });
         sg_draw(0, 3, 1);
     }
+    if (mr.room_end > 0 && mr.dist_ready[mr.bg_floor]) {
+        sg_apply_pipeline(mr.room_pip);
+        sg_apply_bindings(&(sg_bindings){
+            .vertex_buffers[0] = mr.vbuf,
+            .views[0] = mr.vis_view[mr.bg_floor],
+            .views[1] = mr.dist_view[mr.bg_floor],
+            .samplers[0] = mr.vis_smp,
+        });
+        sg_apply_uniforms(0, &(sg_range){ bg_uniforms, sizeof bg_uniforms });
+        sg_draw(0, mr.room_end, 1);
+    }
     sg_apply_pipeline(mr.pip);
     sg_apply_bindings(&(sg_bindings){
         .vertex_buffers[0] = mr.vbuf,
@@ -519,7 +714,13 @@ void map_render_draw(void) {
                         0.0f, 0.0f, 1.0f, 1.0f };
         sg_apply_uniforms(0, &(sg_range){ u, sizeof u });
     }
-    sg_draw(0, mr.count, 1);
+    if (mr.room_end > 0) {
+        if (mr.count > mr.room_end) {
+            sg_draw(mr.room_end, mr.count - mr.room_end, 1);
+        }
+    } else {
+        sg_draw(0, mr.count, 1);
+    }
     if (mr.player_valid) {
         float u[12] = { cv[0], cv[1], cv[2], cv[3],
                         mr.player_x, mr.player_y, mr.player_size,
@@ -552,6 +753,12 @@ void map_render_shutdown(void) {
     if (mr.fallback_view.id) sg_destroy_view(mr.fallback_view);
     if (mr.fallback_img.id) sg_destroy_image(mr.fallback_img);
     sg_destroy_sampler(mr.vis_smp);
+    for (int i = 0; i < 3; i++) {
+        if (mr.dist_view[i].id) sg_destroy_view(mr.dist_view[i]);
+        if (mr.dist_img[i].id) sg_destroy_image(mr.dist_img[i]);
+    }
+    sg_destroy_pipeline(mr.room_pip);
+    sg_destroy_shader(mr.room_shader);
     sg_destroy_pipeline(mr.glow_pip);
     sg_destroy_pipeline(mr.player_pip);
     sg_destroy_shader(mr.player_shader);

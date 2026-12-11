@@ -10564,44 +10564,15 @@ static void map_floor(const Editor* e, const Level* lv, float alpha) {
     if (lv == &e->level && e->tool == TOOL_ROOM_COLOR && e->cursor_valid) {
         hover_room = level_room_at(lv, e->cursor_world);
     }
-    for (int i = 0; i < lv->room_count; i++) {
-        const RoomRegion* room = &lv->rooms[i];
-        unsigned rgb = room->color == ROOM_COLOR_RED   ? 0x5c1619
-                       : room->color == ROOM_COLOR_BLUE ? 0x1e3c4e
-                                                        : 0x040506;
-        float a = room->color == ROOM_COLOR_NONE ? 0.0f : 0.62f * alpha;
-        if (i == hover_room) {
-            for (int k = 0; k < room->rect_count; k++) {
-                Rect hr = room->rects[k];
-                unsigned hc = map_col(0x5aa0c8, 0.9f);
-                map_world_line(e, hr.min, v2(hr.max.x, hr.min.y), 1.8f, hc);
-                map_world_line(e, v2(hr.max.x, hr.min.y), hr.max, 1.8f, hc);
-                map_world_line(e, hr.max, v2(hr.min.x, hr.max.y), 1.8f, hc);
-                map_world_line(e, v2(hr.min.x, hr.max.y), hr.min, 1.8f, hc);
-            }
-        }
-        if (a <= 0.0f) continue;
-        for (int k = 0; k < room->rect_count; k++) {
-            ImVec2 p0 = world_to_screen(e, room->rects[k].min);
-            ImVec2 p1 = world_to_screen(e, room->rects[k].max);
-            map_render_quad(p0.x, p0.y, p1.x, p1.y, map_col(rgb, a),
-                            map_col(rgb, a), map_col(rgb, a), map_col(rgb, a));
-            unsigned edge_rgb = room->color == ROOM_COLOR_RED ? 0x260709
-                                : room->color == ROOM_COLOR_BLUE ? 0x0d1c26
-                                                                 : 0x040506;
-            for (int band = 0; band < 8; band++) {
-                float e0 = 1.5f * (float)band;
-                float e1 = e0 + 1.5f;
-                unsigned shade = map_col(edge_rgb, a * 0.08f);
-                map_render_quad(p0.x + e0, p0.y + e0, p1.x - e0, p0.y + e1,
-                                shade, shade, shade, shade);
-                map_render_quad(p0.x + e0, p1.y - e1, p1.x - e0, p1.y - e0,
-                                shade, shade, shade, shade);
-                map_render_quad(p0.x + e0, p0.y + e1, p0.x + e1, p1.y - e1,
-                                shade, shade, shade, shade);
-                map_render_quad(p1.x - e1, p0.y + e1, p1.x - e0, p1.y - e1,
-                                shade, shade, shade, shade);
-            }
+    if (hover_room >= 0 && hover_room < lv->room_count) {
+        const RoomRegion* hr = &lv->rooms[hover_room];
+        for (int k = 0; k < hr->rect_count; k++) {
+            Rect r = hr->rects[k];
+            unsigned hc = map_col(0x5aa0c8, 0.9f);
+            map_world_line(e, r.min, v2(r.max.x, r.min.y), 1.8f, hc);
+            map_world_line(e, v2(r.max.x, r.min.y), r.max, 1.8f, hc);
+            map_world_line(e, r.max, v2(r.min.x, r.max.y), 1.8f, hc);
+            map_world_line(e, v2(r.min.x, r.max.y), r.min, 1.8f, hc);
         }
     }
     float wall_px = fmaxf(2.0f, e->camera.zoom * 0.35f);
@@ -10677,6 +10648,13 @@ void editor_render_map(Editor* e) {
                               bg_lv->vis.cell, e->camera.center,
                               e->camera.zoom, e->play_mode,
                               e->preview_hidden, e->show_grid);
+    }
+    if (e->play_mode && e->player_floor >= 0) {
+        const Level* lo_rooms = level_for_floor_const(e, bg_floor);
+        if (lo_rooms) map_render_rooms(bg_floor, lo_rooms, 1.0f);
+    } else {
+        const Level* active_rooms = level_for_floor_const(e, e->floor_index);
+        if (active_rooms) map_render_rooms(e->floor_index, active_rooms, 1.0f);
     }
     if (e->play_mode && e->player_floor >= 0) {
         float lo_a = 1.0f, hi_a = 0.0f;
