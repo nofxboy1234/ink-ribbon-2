@@ -17,6 +17,13 @@ typedef struct {
     uint32_t col;
 } MapVert;
 
+typedef struct {
+    int start;
+    int count;
+    int floor;
+    bool room;
+} MapDrawBand;
+
 static struct {
     bool valid;
     sg_shader shader;
@@ -51,6 +58,10 @@ static struct {
     bool dist_ready[3];
     bool room_ready[3];
     int room_end;
+    MapDrawBand bands[16];
+    int band_count;
+    int band_start;
+    int band_floor;
     uint8_t dist_data[20000 * 4];
     sg_shader player_shader;
     sg_pipeline player_pip;
@@ -447,6 +458,8 @@ void map_render_begin(Rect canvas, float dpi_scale) {
     mr.canvas = canvas;
     mr.dpi = dpi_scale > 0.01f ? dpi_scale : 1.0f;
     mr.count = 0;
+    mr.band_count = 0;
+    mr.band_start = 0;
     mr.player_valid = false;
 }
 
@@ -639,6 +652,22 @@ void map_render_rooms(int floor, const Level* level, float alpha) {
     (void)start;
 }
 
+void map_render_begin_band(int floor) {
+    mr.band_start = mr.count;
+    mr.band_floor = floor;
+}
+
+void map_render_end_band(int floor, bool room) {
+    if (mr.band_count < 16 && mr.count > mr.band_start) {
+        mr.bands[mr.band_count].start = mr.band_start;
+        mr.bands[mr.band_count].count = mr.count - mr.band_start;
+        mr.bands[mr.band_count].floor = floor;
+        mr.bands[mr.band_count].room = room;
+        mr.band_count++;
+    }
+    mr.band_start = mr.count;
+}
+
 void map_render_player(float screen_x, float screen_y, float size,
                        float heading) {
     mr.player_valid = true;
@@ -701,42 +730,40 @@ void map_render_draw(void) {
         sg_apply_uniforms(0, &(sg_range){ bg_uniforms, sizeof bg_uniforms });
         sg_draw(0, 3, 1);
     }
-    if (mr.room_end > 0 && mr.dist_ready[mr.bg_floor]) {
-        sg_apply_pipeline(mr.room_pip);
-        sg_apply_bindings(&(sg_bindings){
-            .vertex_buffers[0] = mr.vbuf,
-            .views[0] = mr.vis_view[mr.bg_floor],
-            .views[1] = mr.dist_view[mr.bg_floor],
-            .samplers[0] = mr.vis_smp,
-        });
-        sg_apply_uniforms(0, &(sg_range){ cv, sizeof cv });
-        sg_apply_uniforms(1, &(sg_range){ bg_uniforms, sizeof bg_uniforms });
-        sg_draw(0, mr.room_end, 1);
-    }
-    sg_apply_pipeline(mr.pip);
-    sg_apply_bindings(&(sg_bindings){
-        .vertex_buffers[0] = mr.vbuf,
-        .views[0] = mr.bg_valid && mr.vis_view[mr.bg_floor].id
-                        ? mr.vis_view[mr.bg_floor]
-                        : mr.fallback_view,
-        .samplers[0] = mr.vis_smp,
-    });
-    if (mr.bg_valid) {
-        sg_apply_uniforms(0, &(sg_range){ cv, sizeof cv });
-        sg_apply_uniforms(1, &(sg_range){ bg_uniforms, sizeof bg_uniforms });
-    } else {
-        float u[16] = { cv[0], cv[1], cv[2], cv[3],
-                        0.0f, 0.0f, 1.0f, 0.0f,
-                        0.0f, 0.0f, 8.0f, 0.0f,
-                        0.0f, 0.0f, 1.0f, 1.0f };
-        sg_apply_uniforms(0, &(sg_range){ u, sizeof u });
-    }
-    if (mr.room_end > 0) {
-        if (mr.count > mr.room_end) {
-            sg_draw(mr.room_end, mr.count - mr.room_end, 1);
+    for (int bi = 0; bi < mr.band_count; bi++) {
+        const MapDrawBand* b = &mr.bands[bi];
+        float fu[16] = {
+            cv[0], cv[1], cv[2], cv[3],
+            mr.bg_center.x, mr.bg_center.y, mr.bg_zoom, 0.0f,
+            mr.vis_origin[b->floor].x, mr.vis_origin[b->floor].y,
+            mr.vis_cell[b->floor], 0.0f,
+            mr.bg_grid ? 1.0f : 0.0f,
+            (mr.bg_play || mr.bg_preview) ? 1.0f : 0.0f,
+            (float)mr.vis_cols[b->floor], (float)mr.vis_rows[b->floor],
+        };
+        if (b->room && mr.dist_ready[b->floor]) {
+            sg_apply_pipeline(mr.room_pip);
+            sg_apply_bindings(&(sg_bindings){
+                .vertex_buffers[0] = mr.vbuf,
+                .views[0] = mr.vis_view[b->floor],
+                .views[1] = mr.dist_view[b->floor],
+                .samplers[0] = mr.vis_smp,
+            });
+            sg_apply_uniforms(0, &(sg_range){ cv, sizeof cv });
+            sg_apply_uniforms(1, &(sg_range){ fu, sizeof fu });
+            sg_draw(b->start, b->count, 1);
+        } else if (!b->room) {
+            sg_apply_pipeline(mr.pip);
+            sg_apply_bindings(&(sg_bindings){
+                .vertex_buffers[0] = mr.vbuf,
+                .views[0] = mr.vis_view[b->floor].id ? mr.vis_view[b->floor]
+                                                     : mr.fallback_view,
+                .samplers[0] = mr.vis_smp,
+            });
+            sg_apply_uniforms(0, &(sg_range){ cv, sizeof cv });
+            sg_apply_uniforms(1, &(sg_range){ fu, sizeof fu });
+            sg_draw(b->start, b->count, 1);
         }
-    } else {
-        sg_draw(0, mr.count, 1);
     }
     if (mr.player_valid) {
         float u[12] = { cv[0], cv[1], cv[2], cv[3],

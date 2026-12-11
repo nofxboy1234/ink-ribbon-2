@@ -19,6 +19,8 @@ void map_render_line(float x0, float y0, float x1, float y1, float width,
 void map_render_line_plain(float x0, float y0, float x1, float y1,
                            float width, unsigned color);
 void map_render_rooms(int floor, const Level* level, float alpha);
+void map_render_begin_band(int floor);
+void map_render_end_band(int floor, bool room);
 void map_render_player(float screen_x, float screen_y, float size,
                        float heading);
 void map_render_finish(void);

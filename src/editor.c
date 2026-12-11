@@ -4934,7 +4934,7 @@ static void map_floor(const Editor* e, const Level* lv, float alpha) {
             Vec2 d = v2_sub(b, a);
             float len = sqrtf(d.x * d.x + d.y * d.y);
             if (len > 0.001f) {
-                d = v2_scale(d, 1.5f / len);
+                d = v2_scale(d, 3.0f / len);
                 a = v2_sub(a, d);
                 b = v2_add(b, d);
             }
@@ -5002,13 +5002,6 @@ void editor_render_map(Editor* e) {
                               e->preview_hidden, e->show_grid);
     }
     if (e->play_mode && e->player_floor >= 0) {
-        const Level* lo_rooms = level_for_floor_const(e, bg_floor);
-        if (lo_rooms) map_render_rooms(bg_floor, lo_rooms, 1.0f);
-    } else {
-        const Level* active_rooms = level_for_floor_const(e, e->floor_index);
-        if (active_rooms) map_render_rooms(e->floor_index, active_rooms, 1.0f);
-    }
-    if (e->play_mode && e->player_floor >= 0) {
         float lo_a = 1.0f, hi_a = 0.0f;
         crossfade_alphas(e, &lo_a, &hi_a);
         float vz = current_view_z(e);
@@ -5016,13 +5009,41 @@ void editor_render_map(Editor* e) {
         if (f_lo < 0) f_lo = 0;
         if (f_lo > e->floor_count - 1) f_lo = e->floor_count - 1;
         int f_hi = f_lo + 1 < e->floor_count ? f_lo + 1 : f_lo;
-        map_floor(e, level_for_floor_const(e, f_lo), lo_a);
-        if (f_hi != f_lo) map_floor(e, level_for_floor_const(e, f_hi), hi_a);
+        const Level* lv_lo = level_for_floor_const(e, f_lo);
+        if (lv_lo) {
+            map_render_begin_band(f_lo);
+            map_render_rooms(f_lo, lv_lo, 1.0f);
+            map_render_end_band(f_lo, true);
+            map_render_begin_band(f_lo);
+            map_floor(e, lv_lo, lo_a);
+            map_render_end_band(f_lo, false);
+        }
+        if (f_hi != f_lo) {
+            const Level* lv_hi = level_for_floor_const(e, f_hi);
+            if (lv_hi && hi_a > 0.001f) {
+                map_render_begin_band(f_hi);
+                map_render_rooms(f_hi, lv_hi, 1.0f);
+                map_render_end_band(f_hi, true);
+                map_render_begin_band(f_hi);
+                map_floor(e, lv_hi, hi_a);
+                map_render_end_band(f_hi, false);
+            }
+        }
     } else {
-        map_floor(e, level_for_floor_const(e, e->floor_index), 1.0f);
+        const Level* lv = level_for_floor_const(e, e->floor_index);
+        if (lv) {
+            map_render_begin_band(e->floor_index);
+            map_render_rooms(e->floor_index, lv, 1.0f);
+            map_render_end_band(e->floor_index, true);
+            map_render_begin_band(e->floor_index);
+            map_floor(e, lv, 1.0f);
+            map_render_end_band(e->floor_index, false);
+        }
     }
+    map_render_begin_band(bg_floor);
     map_stairwells(e);
     map_ladders(e);
+    map_render_end_band(bg_floor, false);
     if (e->player_floor >= 0) {
         const Level* owner = level_for_floor_const(e, e->player_floor);
         if (owner && owner->player_present &&
