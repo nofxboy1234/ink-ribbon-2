@@ -4931,6 +4931,13 @@ static void map_floor(const Editor* e, const Level* lv, float alpha) {
         for (int k = 0; k < n; k++) {
             Vec2 a = segment_point(w->a, w->b, t0[k]);
             Vec2 b = segment_point(w->a, w->b, t1[k]);
+            Vec2 d = v2_sub(b, a);
+            float len = sqrtf(d.x * d.x + d.y * d.y);
+            if (len > 0.001f) {
+                d = v2_scale(d, 1.5f / len);
+                a = v2_sub(a, d);
+                b = v2_add(b, d);
+            }
             map_world_line(e, a, b, w->detail ? wall_px * 0.7f : wall_px, col);
         }
     }
